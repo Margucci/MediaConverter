@@ -27,6 +27,14 @@ class Score:
         return {k: round(v, 2) if isinstance(v, float) else v for k, v in asdict(self).items()}
 
 
+DRIFT_PERIOD = 97  # prime, so it shares no factor with any encoder frame pattern
+
+
+def frames_fed(total: int, subsample: int) -> int:
+    """Frames that reach libvmaf out of `total` once the drift drop is applied."""
+    return total - total // DRIFT_PERIOD if subsample > 1 else total
+
+
 def pool(frame_scores: list[float]) -> Score:
     if not frame_scores:
         raise ValueError("no frames were scored")
@@ -45,6 +53,15 @@ def vmaf_frames(distorted: str, reference: str, info: MediaInfo, workdir: str,
     # Frames are paired by index, not by timestamp: container timestamp rounding
     # (Matroska stores milliseconds) would otherwise pair neighbouring frames.
     retime = "settb=AVTB,setpts=N*40000"
+    if subsample > 1:
+        # libvmaf scores frame indexes that are multiples of n_subsample. Encoders repeat
+        # a short frame pattern (5 B-frames is a 6-frame pattern), so a fixed stride can
+        # land on the same, better-coded, frame types every time and read high. Dropping
+        # one frame in every DRIFT_PERIOD from both inputs moves the stride along by one
+        # each time, so every position in the pattern is sampled equally. (Keeping every
+        # Nth frame with a select filter instead is wrong: libvmaf would measure motion
+        # between frames N apart and score several points high.)
+        retime = f"select='not(eq(mod(n\\,{DRIFT_PERIOD})\\,{DRIFT_PERIOD - 1}))'," + retime
     graph = (
         f"[0:v:0]{retime},format=yuv420p10le[d];"
         f"[1:{ref_stream}]{retime},format=yuv420p10le[r];"

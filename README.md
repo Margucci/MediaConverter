@@ -11,8 +11,9 @@ settings are chosen by measurement rather than by preset, and the result is veri
 before it is kept.
 
 - Default codec HEVC, AV1 optional. Output is 10-bit MKV.
-- GPU encoding on NVIDIA (NVENC), Intel (Quick Sync) and AMD (VAAPI), CPU fallback.
-- Audio, subtitles, fonts, chapters and metadata are carried over untouched by default.
+- GPU encoding on NVIDIA (NVENC), Intel (Quick Sync) and AMD (VAAPI). CPU encoding when no GPU encoder works, and as an optional fallback.
+- Audio, subtitles, fonts, chapters and metadata are carried over untouched by default. An optional automatic mode
+  re-encodes a file's lossless audio only when the saving passes a threshold, and never touches Atmos, DTS:X or lossy tracks.
 - Manual queue, watch folders and a schedule window, with selectable concurrency.
 - Every analyzed file is recorded, so scans never analyze or re-encode the same file twice.
 - Space saved is tracked per file, per library folder and per day.

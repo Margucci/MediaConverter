@@ -335,7 +335,8 @@ const showJob = guard(async (id) => {
   }
   if (d.prediction) parts.push(h("h3", {}, "Chosen settings"), kv([["Encoder", d.prediction.encoder], ["Configuration", d.prediction.config], ["Quality parameter", d.prediction.q], ["Sample VMAF", d.prediction.sample_vmaf], ["Predicted size", bytes(d.prediction.predicted_size)], ["Predicted saving", d.prediction.predicted_saving_pct + "%"]]));
   if (d.result) parts.push(h("h3", {}, "Result"), kv([["Output size", bytes(job.output_size)], ["Saving", d.result.saving_pct + "%"], ["VMAF mean", d.result.vmaf_mean], ["VMAF 1% low", d.result.vmaf_p1], ["Output", job.output_path]]));
-  if (d.audio_offer) parts.push(h("h3", {}, "Audio"), h("div", { class: "msg" }, `Re-encoding the lossless audio would save about ${bytes(d.audio_estimate.transparent.saved_bytes)} (${d.audio_estimate.transparent.saved_pct}% of the file). Set the audio mode to Transparent in Settings and retry to apply it.`));
+  if (d.audio_offer) parts.push(h("h3", {}, "Audio"), h("div", { class: "msg" }, `Re-encoding the lossless audio would save about ${bytes(d.audio_estimate.transparent.saved_bytes)} (${d.audio_estimate.transparent.saved_pct}% of the file). Set Audio to Automatic in Settings and retry to apply it.`));
+  if (d.audio_note) parts.push(h("h3", {}, "Audio"), h("div", { class: "msg" }, d.audio_note));
   if (d.checks) parts.push(h("h3", {}, "Verification"), h("div", { class: "checks" }, d.checks.map((c) => h("div", { class: c.ok ? "ok" : "no" }, `${c.name}: ${c.detail}`))));
   if (d.search && d.search.length) {
     parts.push(h("h3", {}, "Quality search"), h("div", { class: "scroll" }, h("table", { style: "min-width:520px" },
@@ -374,6 +375,7 @@ const analyze = guard(async (path) => {
     h("h3", {}, "Audio"), h("div", { class: "scroll" }, h("table", { style: "min-width:520px" },
       h("thead", {}, h("tr", {}, ["Track", "Format", "Plan"].map((t) => h("th", { scope: "col" }, t)))),
       h("tbody", {}, r.audio_plan.map((a) => h("tr", {}, h("td", {}, `${a.position + 1} ${a.title || a.language || ""}`), h("td", {}, `${a.codec} ${a.channels}ch`), h("td", {}, `${a.action}: ${a.reason}`)))))),
+    r.audio_note ? h("div", { class: "msg", style: "margin-top:8px" }, r.audio_note) : null,
     h("div", { class: "msg", style: "margin-top:8px" }, `Possible audio saving: lossless repack ${bytes(r.audio_estimate.lossless.saved_bytes)} (${r.audio_estimate.lossless.saved_pct}%), transparent Opus ${bytes(r.audio_estimate.transparent.saved_bytes)} (${r.audio_estimate.transparent.saved_pct}%).`),
     h("h3", {}, "Other"), kv([["Subtitles", i.subtitles.length], ["Attachments", i.attachments], ["Chapters", i.chapters], ["Already converted", i.converted_by || "no"]]));
 });
@@ -442,7 +444,7 @@ const SETTINGS = [
     ["vmaf_floor", "VMAF floor (worst 1% of frames)", "number", null, "Protects difficult scenes that an average would hide."],
     ["search_depth", "Search depth", "select", [["fast", "Fast: 1 configuration, 4 samples"], ["balanced", "Balanced: 2 configurations, 6 samples"], ["thorough", "Thorough: all configurations, 10 samples"]], "More configurations (B-frames, AQ) and samples take longer and usually find a smaller file."],
     ["min_savings_pct", "Minimum saving (%)", "number", null, "Files predicted to save less than this are left untouched."],
-    ["verify_subsample", "Verification coverage", "select", [[1, "Full: every frame"], [3, "Moderate: every 3rd frame"], [5, "Fast: every 5th frame"]], "How many frames of the finished file are scored with VMAF. Fewer frames verify faster with less coverage. Frame count and every structural check always cover the whole file."],
+    ["verify_subsample", "Verification coverage", "select", [[1, "Full: every frame"], [3, "Moderate: every 3rd frame"], [5, "Fast: every 5th frame"]], "How many frames of the finished file are scored with VMAF. Fewer frames verify faster. A file whose sample result was within 1 point of the worst-1% floor, and every retry, is scored on every frame regardless. Frame count and structural checks always cover the whole file."],
     ["max_attempts", "Encode attempts per file", "number", null, "Each retry raises quality after a failed verification."],
     ["content_override", "Content type", "select", [["auto", "Detect automatically"], ["animation", "Animation"], ["live_action", "Live action"]], ""],
     ["skip_transcoded", "Skip HEVC and AV1 files that were already transcoded (encoder tag such as hevc_nvenc or x265)", "checkbox", null, "Off: such files are analyzed once and re-encoded only if a verified saving exists."],
@@ -453,7 +455,8 @@ const SETTINGS = [
     ["hardware", "Encoder hardware", "select", [["auto", "Automatic"], ["nvidia", "NVIDIA"], ["intel", "Intel"], ["vaapi", "AMD / VAAPI"], ["cpu", "CPU only"]], ""],
     ["cpu_fallback", "Fall back to the CPU encoder when the GPU cannot reach the target", "checkbox", null, ""],
     ["concurrency", "Files processed at once", "number", null, ""],
-    ["audio_mode", "Audio", "select", [["copy", "Copy untouched"], ["lossless", "Repack PCM as FLAC (bit-exact)"], ["transparent", "Lossless tracks to high-bitrate Opus"]], "Atmos, DTS:X and already-lossy tracks are always copied."],
+    ["audio_mode", "Audio", "select", [["copy", "Copy untouched"], ["auto", "Automatic: decide per file by saving"], ["lossless", "Repack PCM as FLAC (bit-exact)"], ["transparent", "Lossless tracks to high-bitrate Opus"]], "Automatic re-encodes a file's lossless tracks to high-bitrate Opus only when that saves at least the threshold, and copies them otherwise. In every mode Atmos, DTS:X and already-lossy tracks are copied, and channel count, language and track order are kept."],
+    ["audio_offer_pct", "Audio saving threshold (% of file)", "number", null, "Automatic applies the audio change at or above this saving. Copy mode only reports it in the job details."],
   ]],
   ["Schedule and appearance", [
     ["schedule_enabled", "Only run between these times", "checkbox", null, ""],

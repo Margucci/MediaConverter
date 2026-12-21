@@ -103,3 +103,27 @@ def test_test_jobs_measure_without_touching_anything(env):
     assert db.ledger_stats() == {} and db.stats()["converted"] == 0
     assert db.add_job(str(src)) is not None, "a tested file is still eligible for conversion"
     assert len(db.list_jobs(kind="test")) == 2
+
+
+def test_automatic_audio_and_partial_verification(env):
+    src, out, _ = env
+    from vc.probe import probe
+    # The low floor leaves a wide margin, so the selected coverage is used instead of being overridden.
+    _, job = run_job(src, {"output_dir": str(out), "audio_mode": "auto", "audio_offer_pct": 0.01,
+                           "verify_subsample": 3, "vmaf_floor": 60.0})
+    assert job["status"] == "done", job["message"]
+    checks = {c["name"]: c for c in job["detail"]["checks"]}
+    assert all(c["ok"] for c in checks.values()), checks
+    assert checks["quality coverage"]["detail"] == "every 3rd frame"
+    # The FLAC track's bitrate is not stated in the file, so it had to be measured to plan anything.
+    assert [a["action"] for a in job["detail"]["audio_plan"]] == ["opus", "copy"]
+    assert "re-encoded" in job["detail"]["audio_note"]
+    assert [a.codec for a in probe(job["output_path"]).audio] == ["opus", "ac3"]
+    # With the default threshold the same file is left alone: the saving is far below 5% of it.
+    from vc import audio
+    info = probe(str(src))
+    assert info.audio[0].bitrate == 0
+    audio.measure_missing_bitrates(info)
+    assert info.audio[0].bitrate > 0
+    plan, note = audio.resolve(info, "auto", 5.0)
+    assert [a["action"] for a in plan] == ["copy", "copy"] and "below" in note

@@ -211,8 +211,10 @@ def analyze(body: PathIn):
     """Inspect one file without converting it."""
     info = probe(checked(body.path))
     settings = db.settings()
+    audio.measure_missing_bitrates(info)
+    plan, note = audio.resolve(info, settings["audio_mode"], float(settings["audio_offer_pct"]))
     return {"info": info.to_dict(), "classification": classify.classify(info),
-            "audio_estimate": audio.estimate(info), "audio_plan": audio.plan(info, settings["audio_mode"])}
+            "audio_estimate": audio.estimate(info), "audio_plan": plan, "audio_note": note}
 
 
 @app.get("/api/browse")

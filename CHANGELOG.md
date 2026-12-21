@@ -14,19 +14,39 @@ The version number lives in the `VERSION` file and is shown in the web UI under 
 - System utilization on the dashboard: CPU and RAM, plus GPU load and VRAM with a two-minute history.
   NVIDIA is read through `nvidia-smi` and also reports encoder load and temperature. AMD is read through sysfs.
   Intel GPU load is not reported.
+- Browser tab icon (viewfinder brackets around a record dot).
 - Per-job timing: search, encode and verification seconds, and encode speed in frames per second.
 - The sample stage now reports progress inside each trial and says whether a sample is being encoded or
   scored. Scoring runs on the CPU, so an idle GPU during this stage is expected and is no longer shown as 0%.
 - GPL-3.0 licence.
 - Dependabot configuration for GitHub Actions, Python packages and the base image.
 
+- Automatic audio mode. Decided per file: lossless tracks are re-encoded to high-bitrate Opus only when that
+  saves at least the audio saving threshold (default 5% of the file); otherwise every track is copied.
+  Atmos, DTS:X and already-lossy tracks are always copied. The default mode stays Copy.
+- Lossless audio tracks whose bitrate the container does not state are measured from three short windows
+  before planning, so the audio estimate no longer reads zero for those files.
+
 ### Changed
 - Settings: "Verify every Nth frame" is now a "Verification coverage" list: Full (every frame),
   Moderate (every 3rd) or Fast (every 5th). The default stays Full.
+- Partial verification no longer scores a fixed stride. One frame in every 97 is dropped from both inputs so
+  the scored frames move through the encoder's repeating frame pattern instead of landing on the same frame
+  types. On a 5 B-frame test encode a fixed every-3rd stride read 0.9 VMAF high; with the drift it read
+  within 0.1 of the every-frame result.
+- A file whose sample 1%-low VMAF was within 1.0 of the floor is verified on every frame whatever the
+  coverage setting, and so is every retry. The search always picks the smallest passing output, so files
+  limited by the floor have no margin; files limited by the mean keep the 0.5 sample margin.
+- "Fall back to the CPU encoder when the GPU cannot reach the target" is now off by default. Installs that
+  never changed the setting pick up the new default. The CPU encoder is still used when no GPU encoder works.
 - README: added a notice that the project is under active development and should not be installed yet,
   a status table, and removed the registry sign-in step now that the image is public.
 - CI: `packages: write` is granted to the image job only, and every action is pinned to a commit.
 - Example paths in `tools/Scan-MediaLibrary.ps1` and the time zone in `docker-compose.yml` are now generic.
+
+### Fixed
+- When the video bitrate had to be derived from the file size, lossless audio with no stated bitrate was
+  counted as video, which made the predicted saving too optimistic.
 
 ## [0.1.0] - 2026-12-20
 

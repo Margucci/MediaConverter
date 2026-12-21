@@ -66,6 +66,7 @@ class MediaInfo:
     color_transfer: str = ""
     color_primaries: str = ""
     video_bitrate: int = 0
+    video_bitrate_derived: bool = False  # worked out as file size minus the audio whose bitrate was known
     frames: int = 0
     hdr: str = "sdr"  # sdr | hdr10 | hdr10plus | hlg | dv
     dv_profile: int = 0
@@ -174,6 +175,7 @@ def probe(path: str) -> MediaInfo:
     if not info.video_bitrate and info.duration > 0:
         total = info.size * 8 / info.duration
         info.video_bitrate = max(0, int(total - known_audio_bits))
+        info.video_bitrate_derived = True
     if not info.frames and info.duration and info.fps:
         info.frames = int(round(info.duration * info.fps))
 

@@ -2,6 +2,8 @@
 
 Modes
   copy         every track is copied bit for bit (default)
+  auto         decided per file: the transparent plan is applied when it saves at
+               least the configured share of the file, otherwise every track is copied
   lossless     PCM tracks are packed as FLAC (bit-exact), everything else copied
   transparent  lossless tracks without object audio are encoded to high-bitrate Opus
 
@@ -12,6 +14,7 @@ sample rates that Opus cannot represent exactly are copied.
 from __future__ import annotations
 
 from .probe import AudioStream, MediaInfo
+from .tools import FFPROBE, ToolError, run
 
 OPUS_BITRATE = {1: 96_000, 2: 160_000, 6: 384_000, 8: 512_000}
 OPUS_LAYOUT = {1: "mono", 2: "stereo", 6: "5.1", 8: "7.1"}
@@ -57,6 +60,55 @@ def plan(info: MediaInfo, mode: str) -> list[dict]:
             act["reason"] = "no exact representation in the target codec"
         actions.append(act)
     return actions
+
+
+def measure_missing_bitrates(info: MediaInfo) -> None:
+    """Fill in the bitrate of lossless tracks the container does not state.
+
+    Many files carry no per-track bitrate (no stream field, no BPS tag). Packet sizes are
+    read from three 20-second windows, which takes about a second and is close enough to
+    decide whether re-encoding is worthwhile.
+    """
+    if info.duration < 90:
+        windows = "0%+60"
+    else:
+        windows = ",".join(f"{info.duration * f:.0f}%+20" for f in (0.15, 0.5, 0.8))
+    for pos, a in enumerate(info.audio):
+        if a.bitrate or not a.lossless or a.codec.startswith("pcm_"):
+            continue
+        try:
+            out = run([FFPROBE, "-v", "error", "-select_streams", f"a:{pos}", "-read_intervals", windows,
+                       "-show_entries", "packet=size,duration_time", "-of", "csv=p=0", info.path], timeout=120).stdout
+        except (ToolError, OSError, TimeoutError):
+            continue
+        size = seconds = 0.0
+        for line in out.splitlines():
+            parts = line.split(",")
+            try:
+                seconds += float(parts[0])
+                size += float(parts[1])
+            except (IndexError, ValueError):
+                continue
+        if seconds > 1:
+            a.bitrate = int(size * 8 / seconds)
+            if info.video_bitrate_derived:  # that estimate had counted this track as video
+                info.video_bitrate = max(0, info.video_bitrate - a.bitrate)
+
+
+def resolve(info: MediaInfo, mode: str, threshold_pct: float) -> tuple[list[dict], str]:
+    """The plan to apply to this file, and a one-line note when the mode decided per file."""
+    if mode != "auto":
+        return plan(info, mode), ""
+    wanted = plan(info, "transparent")
+    saved = sum(a["saved_bytes"] for a in wanted)
+    pct = 100 * saved / info.size if info.size else 0.0
+    if saved and pct >= threshold_pct:
+        return wanted, f"Automatic: lossless tracks re-encoded, saving about {pct:.1f}% of the file (threshold {threshold_pct:g}%)"
+    kept = plan(info, "copy")
+    for act in kept:
+        if act["reason"] == "audio mode is copy":
+            act["reason"] = "saving is below the automatic threshold"
+    return kept, f"Automatic: audio copied, the possible saving of {pct:.1f}% is below the {threshold_pct:g}% threshold"
 
 
 def estimate(info: MediaInfo) -> dict:

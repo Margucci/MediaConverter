@@ -15,6 +15,10 @@ STALE_TAGS = ("BPS", "NUMBER_OF_BYTES", "NUMBER_OF_FRAMES", "DURATION", "_STATIS
               "_STATISTICS_WRITING_DATE_UTC", "_STATISTICS_TAGS")
 
 
+# A sample 1%-low closer than this to the floor forces the full-file check onto every frame.
+CLOSE_CALL_MARGIN = 1.0
+
+
 class Skip(Exception):
     """The file is left as it is, for a stated reason. Not an error."""
 
@@ -102,7 +106,10 @@ class Pipeline:
         self.detail["content"] = content
         animation = content == "animation"
 
-        plan = audio.plan(info, s["audio_mode"])
+        audio.measure_missing_bitrates(info)
+        plan, audio_note = audio.resolve(info, s["audio_mode"], float(s["audio_offer_pct"]))
+        if audio_note:
+            self.detail["audio_note"] = audio_note
         self.detail["audio_plan"] = [{k: a[k] for k in ("position", "codec", "title", "action", "reason", "saved_bytes")} for a in plan]
         est = audio.estimate(info)
         self.detail["audio_estimate"] = est
@@ -248,8 +255,9 @@ class Pipeline:
             t0 = time.time()
             self._encode_full(info, cand, q, plan)
             t1 = time.time()
-            self.report("verifying", 0, "Verifying output")
-            checks, score = self._verify(info, plan)
+            sub, coverage = self._coverage(best, attempt)
+            self.report("verifying", 0, f"Verifying output, {coverage.split(':')[0]}")
+            checks, score = self._verify(info, plan, sub, coverage)
             timing = self.detail.setdefault("timing", {})
             timing["encode_seconds"], timing["verify_seconds"] = round(t1 - t0, 1), round(time.time() - t1, 1)
             if info.frames and t1 > t0:
@@ -274,6 +282,28 @@ class Pipeline:
                 break
             q -= 2
         return f"{spec.label} did not reach the quality target on the full file"
+
+    def _coverage(self, best, attempt: int) -> tuple[int, str]:
+        """How many frames the full-file quality check scores, and why.
+
+        The search always picks the smallest output that still passes, so the chosen
+        setting sits close to a limit by design. When that limit is the worst-1% floor
+        there is no margin, and a tail statistic is the one that fewer frames estimate
+        worst, so those files are checked on every frame whatever the setting says. So
+        is every retry. Files limited by the mean keep the 0.5 sample margin and are
+        checked at the selected coverage.
+        """
+        sub = max(1, int(self.s["verify_subsample"]))
+        if sub == 1:
+            return 1, "every frame"
+        chosen = f"every {sub}{'rd' if sub == 3 else 'th'} frame"
+        if attempt > 1:
+            return 1, f"every frame: retry after a failed quality check (setting: {chosen})"
+        margin = best.score.p1 - float(self.s["vmaf_floor"])
+        if margin < CLOSE_CALL_MARGIN:
+            return 1, (f"every frame: the sample 1% low was {best.score.p1:.2f}, within {CLOSE_CALL_MARGIN:g} "
+                       f"of the floor (setting: {chosen})")
+        return sub, chosen
 
     def _finish_test(self, info: MediaInfo, out_size: int, cand: Candidate, q: int, score) -> None:
         """Record what a full test encode achieved, then discard the output."""
@@ -306,7 +336,7 @@ class Pipeline:
         cmd += ["-max_muxing_queue_size", "4096", "-f", "matroska", self.temp_out]
         run_ffmpeg(cmd, duration=info.duration, on_progress=self._stage_progress, cancel=self.cancel)
 
-    def _verify(self, info: MediaInfo, plan: list[dict]):
+    def _verify(self, info: MediaInfo, plan: list[dict], sub: int = 1, coverage: str = "every frame"):
         s = self.s
         checks: list[dict] = []
 
@@ -338,14 +368,16 @@ class Pipeline:
 
         score = None
         if all(c["ok"] for c in checks):  # only spend the time on a full comparison when the structure is right
-            sub = max(1, int(s["verify_subsample"]))
             frames = quality.vmaf_frames(self.temp_out, info.path, info, self.workdir, subsample=sub,
                                          on_progress=self._stage_progress, cancel=self.cancel,
                                          duration=info.duration, ref_stream=str(info.v_index))
             score = quality.pool(frames)
             if info.frames:
-                scored = len(frames) * sub
-                check("frame count", abs(scored - info.frames) <= max(2 * sub, info.frames * 0.002), f"{scored} vs {info.frames}")
+                # Every frame is decoded and counted even when only some are scored.
+                scored, expected = len(frames) * sub, quality.frames_fed(info.frames, sub)
+                shown = scored if sub == 1 else f"about {round(scored * info.frames / max(1, expected))}"
+                check("frame count", abs(scored - expected) <= max(2 * sub, info.frames * 0.002), f"{shown} vs {info.frames}")
+            check("quality coverage", True, coverage)
             check("quality", score.passes(s["vmaf_target"], s["vmaf_floor"]),
                   f"VMAF mean {score.mean:.2f} (target {s['vmaf_target']:g}), 1% low {score.p1:.2f} (floor {s['vmaf_floor']:g})")
         return checks, score
