@@ -25,8 +25,18 @@ The version number lives in the `VERSION` file and is shown in the web UI under 
   in the data folder (rotating, five files of 2 MB) and to the container log.
 
 ### Changed
+- Test bench files that the current settings would skip outright (for example Dolby Vision while converting
+  it is off) are left out of the set, and the selection message says how many and why.
 - The image now includes `dovi_tool`, `hdr10plus_tool` and MKVToolNix.
 - The skip message for Dolby Vision and HDR10+ sources names the setting that converts them.
+
+### Fixed
+- Test bench selection on a library dominated by one codec picked only that codec: it served the most
+  detailed groups holding the most data first, and a mostly-HEVC library has more such groups than a test
+  set has places. The set is now balanced on every trait at once, source codec first, then resolution,
+  dynamic range, bitrate, earlier transcodes and audio type.
+- Work folders and unfinished outputs left by a container restart or crash in the middle of a job are
+  removed at the next start. Before, only a job that ended normally cleaned up after itself.
 
 ### Removed
 - `tools/Scan-MediaLibrary.ps1`, which is no longer needed.

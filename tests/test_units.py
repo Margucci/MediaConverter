@@ -77,17 +77,31 @@ def test_earlier_transcodes_are_recognised():
     assert not previously_transcoded("") and not previously_transcoded("mkvmerge v58.0.0")
 
 
-def test_test_set_covers_every_kind_before_repeating():
+def test_test_set_is_balanced_even_when_one_codec_dominates():
     import random
+    from collections import Counter
     from vc import testbench
-    kinds = [dict(codec="h264", height=1080, width=1920, video_bitrate=8_000_000),
-             dict(codec="hevc", height=2160, width=3840, video_bitrate=50_000_000, hdr="hdr10"),
-             dict(codec="hevc", height=1080, width=1920, video_bitrate=7_000_000, video_encoder="Lavc60 hevc_nvenc")]
-    infos = [info(path=f"/media/{k}_{n}.mkv", **kind) for k, kind in enumerate(kinds) for n in range(20)]
-    picked = testbench.choose(infos, 6, random.Random(1))
-    groups = [group for _, group in picked]
-    assert len(picked) == 6 and len(set(groups[:3])) == 3 and len(set(groups)) == 3
-    assert any("transcode" in g for g in groups) and any("2160p · HDR10 · high bitrate" in g for g in groups)
+    rng = random.Random(7)
+    # A library that is nine tenths HEVC in more than fifty varieties, like a real one. The old
+    # selection served the varieties holding the most data first and never reached the rest.
+    infos = []
+    for n in range(900):
+        infos.append(info(path=f"/media/hevc_{n}.mkv", codec="hevc", size=rng.randint(5, 60) * 10**9,
+                          height=rng.choice([2160, 1080, 720]), width=rng.choice([3840, 1920, 1280]),
+                          video_bitrate=rng.choice([2, 8, 20, 60]) * 10**6, hdr=rng.choice(["sdr", "hdr10", "hdr10plus", "dv"]),
+                          video_encoder=rng.choice(["", "Lavc60 hevc_nvenc"]),
+                          audio=[track(rng.choice(["truehd", "eac3", "flac"]), 6)]))
+    infos += [info(path=f"/media/h264_{n}.mkv", codec="h264", size=10**9, height=1080, width=1920, video_bitrate=8_000_000, audio=[track("aac")]) for n in range(80)]
+    infos += [info(path=f"/media/xvid_{n}.avi", codec="mpeg4", size=7 * 10**8, height=480, width=720, video_bitrate=1_200_000, audio=[track("mp3")]) for n in range(20)]
+    picked = testbench.choose(infos, 50, random.Random(1))
+    codecs = Counter(group.split(" · ")[0] for _, group in picked)
+    assert len(picked) == 50 and len({i.path for i, _ in picked}) == 50
+    assert set(codecs) == {"HEVC", "H.264", "MPEG-4"} and min(codecs.values()) >= 8, codecs
+    labels = " | ".join(group for _, group in picked)
+    for wanted in ("2160p", "1080p", "720p", "SD", "SDR", "HDR10", "HDR10+", "Dolby Vision", "transcode", "original",
+                   "high bitrate", "low bitrate", "lossless audio", "lossy audio"):
+        assert wanted in labels, wanted
+    assert testbench.choose(infos[:3], 10, random.Random(1)).__len__() == 3, "never more than there is"
 
 
 def test_automatic_audio_applies_only_above_the_threshold():
@@ -160,3 +174,33 @@ def test_dynamic_hdr_support_is_limited_to_what_can_be_proven(monkeypatch):
     assert not dynamic.present(info(hdr="hdr10", **hdr))
     monkeypatch.setattr(dynamic, "installed", lambda tool: "dovi" not in tool)
     assert "dovi_tool" in dynamic.unsupported(p81, "hevc") and dynamic.unsupported(info(hdr="hdr10plus", hdr10plus=True, **hdr), "hevc") is None
+
+
+def test_startup_removes_what_an_interrupted_job_left_behind(tmp_path, monkeypatch):
+    from vc import config
+    from vc.db import Database
+    from vc.pipeline import purge_leftovers
+    monkeypatch.setattr(config, "DATA_DIR", str(tmp_path / "cfg"))
+    monkeypatch.setattr(config, "TEMP_DIR", str(tmp_path / "cfg" / "tmp"))
+    media, out = tmp_path / "media" / "Show", tmp_path / "out" / "Show"
+    media.mkdir(parents=True), out.mkdir(parents=True)
+    (media / "Episode 01.mp4").write_bytes(b"source")
+    (media / "Episode 02.mp4").write_bytes(b"source")
+    db = Database()
+    db.update_settings({"output_dir": str(tmp_path / "out")})
+    running = db.add_job(str(media / "Episode 01.mp4"), root=str(tmp_path / "media"))
+    db.add_job(str(media / "Episode 02.mp4"), root=str(tmp_path / "media"))  # still queued: nothing of its own to remove
+    db.update_job(running, status="encoding")
+    work = tmp_path / "cfg" / "tmp" / f"job_{running}"
+    (work / "samples").mkdir(parents=True)
+    (work / "samples" / "s0.mkv").write_bytes(b"x")
+    partial = out / ".Episode 01.mkv.vcpart"
+    partial.write_bytes(b"half an encode")
+    (out / ".Episode 01.mkv.vcpart.dyn").mkdir()
+    (out / ".Episode 01.mkv.vcpart.dyn" / "video.hevc").write_bytes(b"x")
+    finished = out / "Episode 00.mkv"
+    finished.write_bytes(b"a finished output")
+    assert purge_leftovers(db) == 3
+    assert not work.exists() and not partial.exists() and not (out / ".Episode 01.mkv.vcpart.dyn").exists()
+    assert finished.exists() and (media / "Episode 01.mp4").exists() and (media / "Episode 02.mp4").exists()
+    assert purge_leftovers(db) == 0

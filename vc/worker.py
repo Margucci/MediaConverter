@@ -7,7 +7,7 @@ import time
 
 from . import scanner
 from .log import log
-from .pipeline import Pipeline
+from .pipeline import Pipeline, purge_leftovers
 
 
 def in_schedule(settings: dict, now: dt.datetime | None = None) -> bool:
@@ -32,6 +32,10 @@ class Manager:
         self._thread: threading.Thread | None = None
 
     def start(self) -> None:
+        try:
+            purge_leftovers(self.db)
+        except Exception:  # cleanup must never stop the app from starting
+            log.exception("Startup cleanup failed")
         self.db.requeue_interrupted()
         self._thread = threading.Thread(target=self._loop, name="vc-manager", daemon=True)
         self._thread.start()

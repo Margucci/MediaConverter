@@ -11,6 +11,7 @@ import threading
 from concurrent.futures import ThreadPoolExecutor
 
 from . import scanner
+from . import config
 from .probe import MediaInfo, previously_transcoded, probe
 
 _state_lock = threading.Lock()
@@ -31,32 +32,59 @@ def _n(count: int, noun: str) -> str:
     return f"{count} {noun}" if count == 1 else f"{count} {noun}s"
 
 
-def describe(info: MediaInfo) -> tuple[str, str, str, str, str]:
-    """Characteristics that decide how a file encodes: one group per combination."""
+CODEC_LABELS = {"h264": "H.264", "hevc": "HEVC", "av1": "AV1", "vp9": "VP9", "mpeg2video": "MPEG-2", "vc1": "VC-1",
+                "mpeg4": "MPEG-4", "msmpeg4v3": "MPEG-4", "msmpeg4v2": "MPEG-4", "wmv3": "WMV"}
+RANGE_LABELS = {"sdr": "SDR", "hdr10": "HDR10", "hdr10plus": "HDR10+", "hlg": "HLG", "dv": "Dolby Vision"}
+# What a file is described by, and how much each trait counts when balancing a test set.
+# Source codec decides which conversion is being tested, so it counts most.
+TRAITS = (("codec", 4.0), ("resolution", 2.0), ("range", 2.0), ("bitrate", 1.5), ("origin", 1.5), ("audio", 1.0))
+
+
+def traits(info: MediaInfo) -> dict[str, str]:
+    """Characteristics that decide how a file is converted."""
     height = info.height if info.width <= info.height * 2.5 else round(info.width * 9 / 16)  # letterboxed scope titles
-    res = "2160p" if height >= 1800 else "1080p" if height >= 900 else "720p" if height >= 650 else "SD"
     pixels = info.width * info.height * (info.fps or 24)
     bpp = info.video_bitrate / pixels if pixels else 0
-    tier = "high bitrate" if bpp >= 0.16 else "medium bitrate" if bpp >= 0.08 else "low bitrate"
-    origin = "transcode" if previously_transcoded(info.video_encoder) else "original"
-    return info.codec, res, info.hdr.upper(), tier, origin
+    return {
+        "codec": CODEC_LABELS.get(info.codec, info.codec.upper() or "unknown"),
+        "resolution": "2160p" if height >= 1800 else "1080p" if height >= 900 else "720p" if height >= 650 else "SD",
+        "range": RANGE_LABELS.get(info.hdr, info.hdr.upper()) + (" with HDR10+" if info.hdr == "dv" and info.hdr10plus else ""),
+        "bitrate": "high bitrate" if bpp >= 0.16 else "medium bitrate" if bpp >= 0.08 else "low bitrate",
+        "origin": "transcode" if previously_transcoded(info.video_encoder) else "original",
+        "audio": ("no audio" if not info.audio else "object audio" if any(a.object_audio for a in info.audio)
+                  else "lossless audio" if any(a.lossless for a in info.audio) else "lossy audio"),
+    }
+
+
+def describe(info: MediaInfo) -> str:
+    return " · ".join(traits(info).values())
 
 
 def choose(infos: list[MediaInfo], count: int, rng: random.Random) -> list[tuple[MediaInfo, str]]:
-    """Round-robin across groups so every kind of file is represented before any repeats."""
-    groups: dict[tuple, list[MediaInfo]] = {}
-    for info in infos:
-        groups.setdefault(describe(info), []).append(info)
-    for members in groups.values():
-        rng.shuffle(members)
-    # Groups holding the most bytes first: they matter most for savings.
-    ordered = sorted(groups.items(), key=lambda kv: -sum(i.size for i in kv[1]))
+    """Pick a set that is balanced on every trait at once.
+
+    Each pick is the file whose traits are least represented so far. A library that is
+    nine tenths one codec therefore still yields a set spread across its codecs, and
+    within those across resolutions, dynamic range, bitrate, origin and audio.
+    """
+    pool = [(info, traits(info)) for info in infos]
+    rng.shuffle(pool)  # ties fall to chance, not to file order
+    seen: dict[str, dict[str, int]] = {name: {} for name, _ in TRAITS}
     picked: list[tuple[MediaInfo, str]] = []
-    while len(picked) < count and any(members for _, members in ordered):
-        for key, members in ordered:
-            if members and len(picked) < count:
-                picked.append((members.pop(), " · ".join(key)))
+    while pool and len(picked) < count:
+        best = max(range(len(pool)), key=lambda i: sum(weight / (1 + seen[name].get(pool[i][1][name], 0)) for name, weight in TRAITS))
+        info, found = pool.pop(best)
+        for name, _ in TRAITS:
+            seen[name][found[name]] = seen[name].get(found[name], 0) + 1
+        picked.append((info, " · ".join(found.values())))
     return picked
+
+
+def _tally(labels: list[str]) -> str:
+    counts: dict[str, int] = {}
+    for label in labels:
+        counts[label] = counts.get(label, 0) + 1
+    return ", ".join(f"{label} {n}" for label, n in sorted(counts.items(), key=lambda kv: -kv[1]))
 
 
 def _probe_safely(path: str) -> MediaInfo | None:
@@ -86,7 +114,17 @@ def select_and_queue(db, paths: list[str], count: int = 12, pool: int = 300, dep
                 if info is not None:
                     infos.append(info)
                 _set(probed=state()["probed"] + 1)
-        picked = choose(infos, count, rng)
+        # A file the current settings skip outright teaches nothing as a test, so it does not take a place in the set.
+        from .pipeline import Failed, Skip, check_supported
+        settings = {**db.settings(), **{k: v for k, v in (options or {}).items() if k in config.DEFAULTS}}
+        usable, left_out = [], []
+        for info in infos:
+            try:
+                check_supported(info, settings, test=True)
+                usable.append(info)
+            except (Skip, Failed):
+                left_out.append(traits(info)["range"] if info.hdr in ("dv", "hdr10plus") else "other unsupported")
+        picked = choose(usable, count, rng)
         queued = 0
         for info, group in picked:
             root = next((p for p in paths if info.path.startswith(p.rstrip("/") + "/")), os.path.dirname(info.path))
@@ -94,9 +132,11 @@ def select_and_queue(db, paths: list[str], count: int = 12, pool: int = 300, dep
             if db.add_job(info.path, root=root, options=job_options, kind="test") is not None:
                 queued += 1
         distinct = sorted({group for _, group in picked})
-        _set(queued=queued, groups=distinct,
-             message=(f"Queued {_n(queued, 'test file')} covering "
-                      f"{_n(len(distinct), 'kind')} of source, from {_n(len(infos), 'file')} read."))
+        message = (f"Queued {_n(queued, 'test file')} from {_n(len(infos), 'file')} read. "
+                   f"By source codec: {_tally([group.split(' · ')[0] for _, group in picked]) or 'none'}.")
+        if left_out:
+            message += f" Left out {_n(len(left_out), 'file')} the current settings skip ({_tally(left_out)})."
+        _set(queued=queued, groups=distinct, message=message)
     except Exception as exc:
         _set(message=f"Selection failed: {exc!r}")
     finally:

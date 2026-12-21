@@ -6,6 +6,7 @@ import shutil
 import time
 
 from . import __version__, audio, audiocheck, classify, config, dynamic, hardware, quality
+from .db import ACTIVE
 from .encoders import SPECS, Candidate, candidates, video_args
 from .log import log
 from .redact import quote
@@ -27,6 +28,86 @@ class Skip(Exception):
 
 class Failed(Exception):
     """The conversion could not be completed. The original is untouched."""
+
+
+def check_supported(info: MediaInfo, s: dict, test: bool = False) -> None:
+    """Raise Skip (or Failed) when this file is not converted under these settings. The file itself is not read."""
+    codec = s["codec"]
+    if info.converted_by and not test:
+        raise Skip(f"Already converted by MediaConverter {info.converted_by}")
+    if dynamic.present(info):
+        kind = dynamic.describe(info)
+        if s["dynamic_hdr"] != "carry":
+            raise Skip(f"{kind} source; original kept so the dynamic metadata is not lost. "
+                       f"Converting these files can be turned on in Settings")
+        reason = dynamic.unsupported(info, codec)
+        if reason:
+            raise Skip(f"{reason}; original kept")
+    if info.interlaced:
+        raise Skip("Interlaced video is not supported yet")
+    if info.bit_depth > 10:
+        raise Skip(f"{info.bit_depth}-bit video is not supported")
+    if info.codec == "av1" and codec == "hevc":
+        raise Skip("Source is AV1, which is already more efficient than HEVC")
+    if info.extra_video:
+        raise Skip("File has more than one video stream; original kept so none is dropped")
+    if s["skip_transcoded"] and info.codec in ("hevc", "av1") and previously_transcoded(info.video_encoder):
+        raise Skip(f"Already the product of a lossy transcode ({info.video_encoder}); a second generation would lose quality")
+    if info.codec == CODEC_NAMES[codec]:
+        if s["skip_same_codec"]:
+            raise Skip(f"Source is already {codec.upper()}")
+        pixels = info.width * info.height * (info.fps or 24)
+        bpp = info.video_bitrate / pixels if pixels else 0
+        floor = float(s["same_codec_min_bpp"])
+        if floor and bpp < floor:
+            raise Skip(f"Source is already {codec.upper()} at {bpp:.3f} bits per pixel, below the {floor:g} floor; little to gain")
+    if info.duration < 20:
+        raise Skip("Shorter than 20 seconds")
+    if info.video_bitrate <= 0:
+        raise Failed("could not determine the source video bitrate")
+
+
+def temp_name(dest: str) -> str:
+    """Where an output is written until it has passed verification."""
+    folder, name = os.path.split(dest)
+    return os.path.join(folder, f".{name}.vcpart")
+
+
+def purge_leftovers(db) -> int:
+    """Delete what an interrupted run left behind. Call at startup, before any job runs.
+
+    A job normally removes its own work folder and unfinished output when it ends. A
+    container restart or crash in the middle of a job skips that, so the next start does it:
+    every work folder under the temp folder, and the unfinished output of each job that was
+    running, with the intermediate files beside it. Returns the number of items removed.
+    """
+    removed = 0
+    try:
+        names = os.listdir(config.TEMP_DIR)
+    except OSError:
+        names = []
+    for name in names:
+        if name.startswith("job_"):
+            shutil.rmtree(os.path.join(config.TEMP_DIR, name), ignore_errors=True)
+            removed += 1
+    settings = db.settings()
+    for job in db.list_jobs(list(ACTIVE), 1000, 0):
+        if job.get("kind") == "test":
+            continue  # test output lives in the work folder, already gone
+        try:
+            temp = temp_name(Pipeline(db, job, settings, None)._destination())
+        except Exception:
+            continue
+        for path in (temp, temp + ".audio"):
+            if os.path.isfile(path):
+                os.remove(path)
+                removed += 1
+        if os.path.isdir(temp + ".dyn"):
+            shutil.rmtree(temp + ".dyn", ignore_errors=True)
+            removed += 1
+    if removed:
+        log.info("Startup: removed %d leftover temp item(s) from an interrupted run", removed)
+    return removed
 
 
 class Pipeline:
@@ -182,38 +263,7 @@ class Pipeline:
 
     # stages -----------------------------------------------------------------
     def _check_supported(self, info: MediaInfo, codec: str) -> None:
-        if info.converted_by and not self.test:
-            raise Skip(f"Already converted by MediaConverter {info.converted_by}")
-        if dynamic.present(info):
-            kind = dynamic.describe(info)
-            if self.s["dynamic_hdr"] != "carry":
-                raise Skip(f"{kind} source; original kept so the dynamic metadata is not lost. "
-                           f"Converting these files can be turned on in Settings")
-            reason = dynamic.unsupported(info, codec)
-            if reason:
-                raise Skip(f"{reason}; original kept")
-        if info.interlaced:
-            raise Skip("Interlaced video is not supported yet")
-        if info.bit_depth > 10:
-            raise Skip(f"{info.bit_depth}-bit video is not supported")
-        if info.codec == "av1" and codec == "hevc":
-            raise Skip("Source is AV1, which is already more efficient than HEVC")
-        if info.extra_video:
-            raise Skip("File has more than one video stream; original kept so none is dropped")
-        if self.s["skip_transcoded"] and info.codec in ("hevc", "av1") and previously_transcoded(info.video_encoder):
-            raise Skip(f"Already the product of a lossy transcode ({info.video_encoder}); a second generation would lose quality")
-        if info.codec == CODEC_NAMES[codec]:
-            if self.s["skip_same_codec"]:
-                raise Skip(f"Source is already {codec.upper()}")
-            pixels = info.width * info.height * (info.fps or 24)
-            bpp = info.video_bitrate / pixels if pixels else 0
-            floor = float(self.s["same_codec_min_bpp"])
-            if floor and bpp < floor:
-                raise Skip(f"Source is already {codec.upper()} at {bpp:.3f} bits per pixel, below the {floor:g} floor; little to gain")
-        if info.duration < 20:
-            raise Skip("Shorter than 20 seconds")
-        if info.video_bitrate <= 0:
-            raise Failed("could not determine the source video bitrate")
+        check_supported(info, {**self.s, "codec": codec}, self.test)
 
     def _search(self, encoder: str, samples: list[str], info: MediaInfo, animation: bool, budget: float | None = None):
         s = self.s
@@ -260,9 +310,8 @@ class Pipeline:
         return best
 
     def _temp_path(self, dest: str) -> str:
-        folder, name = os.path.split(dest)
-        os.makedirs(folder, exist_ok=True)
-        return os.path.join(folder, f".{name}.vcpart")
+        os.makedirs(os.path.dirname(dest), exist_ok=True)
+        return temp_name(dest)
 
     def _destination(self) -> str:
         src = self.job["path"]

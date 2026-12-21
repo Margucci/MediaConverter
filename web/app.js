@@ -272,7 +272,9 @@ function viewTests() {
   const saving = (j) => (j.detail.result ? j.detail.result.saving_pct : j.detail.prediction ? j.detail.prediction.predicted_saving_pct : null);
   const vmaf = (j) => (j.detail.result ? j.detail.result.vmaf_mean : j.detail.prediction ? j.detail.prediction.sample_vmaf : null);
   const groups = {};
-  for (const j of t.jobs) if (j.status === "done") (groups[j.options.test_group || "other"] = groups[j.options.test_group || "other"] || []).push(j);
+  // Summarized by what decides the conversion most: source codec, resolution and dynamic range.
+  const kind = (j) => (j.options.test_group || "other").split(" · ").slice(0, 3).join(" · ");
+  for (const j of t.jobs) if (j.status === "done") (groups[kind(j)] = groups[kind(j)] || []).push(j);
   const rows = t.jobs.map((j) => {
     const d = j.detail, p = d.prediction || {}, tm = d.timing || {};
     return h("tr", { class: "click", onclick: () => showJob(j.id) },
@@ -289,7 +291,7 @@ function viewTests() {
     h("section", { class: "panel block" },
       h("div", { class: "between" }, h("span", { class: "label" }, "Test bench"),
         h("button", { onclick: start, disabled: sel.running }, sel.running ? "Selecting…" : "Select and queue test set")),
-      h("div", { class: "msg", style: "padding:0 12px 12px" }, "Reads a random pool of files from the chosen folders, then picks a varied set from it (by codec, resolution, dynamic range, bitrate and whether they were transcoded before), then runs the analysis on each. Originals are never modified and test output is discarded. Nothing is added to the analysis record or the space-saved totals."),
+      h("div", { class: "msg", style: "padding:0 12px 12px" }, "Reads a random pool of files from the chosen folders, then picks a set balanced across source codec first, then resolution, dynamic range, bitrate, earlier transcodes and audio type, so a library that is mostly one codec still gets every kind of conversion tested. Files the current settings would skip are left out. Originals are never modified and test output is discarded. Nothing is added to the analysis record or the space-saved totals."),
       h("div", { class: "form" },
         h("div", { class: "field" }, h("span", { class: "label" }, "Folders to draw from"),
           tb.paths.length ? h("div", { class: "chips" }, tb.paths.map((p) => h("span", { class: "chip" }, p,
@@ -306,7 +308,7 @@ function viewTests() {
     Object.keys(groups).length ? h("section", { class: "panel block" },
       h("div", { class: "between" }, h("span", { class: "label" }, "Results by kind of source")),
       h("div", { class: "scroll" }, h("table", {}, h("thead", {}, h("tr", {}, ["Source", "Tests", "Median saving", "Median VMAF", "Median q"].map((x) => h("th", { scope: "col" }, x)))),
-        h("tbody", {}, Object.entries(groups).map(([g, js]) => h("tr", {}, h("td", {}, g), h("td", { class: "mono" }, js.length),
+        h("tbody", {}, Object.entries(groups).sort(([a], [b]) => a.localeCompare(b)).map(([g, js]) => h("tr", {}, h("td", {}, g), h("td", { class: "mono" }, js.length),
           h("td", { class: "mono" }, `${median(js.map(saving).filter((v) => v !== null))}%`), h("td", { class: "mono" }, median(js.map(vmaf).filter((v) => v !== null))),
           h("td", { class: "mono" }, median(js.map((j) => (j.detail.prediction || {}).q).filter((v) => v !== undefined))))))))) : null,
     h("section", { class: "panel block" },
