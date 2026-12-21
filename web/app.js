@@ -446,6 +446,7 @@ const showJob = guard(async (id) => {
     parts.push(h("h3", {}, title), h("div", { class: "msg" }, report.summary),
       ...list("Damaged data", report.damage), ...list("Timestamp faults", report.timestamps), ...list("Minor notes", report.notes));
   };
+  if (d.decode) parts.push(h("h3", {}, "Decoding"), kv([["Encode", d.decode.encode], ["Quality measurement", d.decode.measure], ["Self-test", d.decode.self_test]]));
   if (d.health) healthPart(`File health · ${d.health.depth} check`, d.health);
   if (d.source_health) healthPart("Source health during conversion", d.source_health);
   if (d.audio_offer) parts.push(h("h3", {}, "Audio"), h("div", { class: "msg" }, `Re-encoding the lossless audio would save about ${bytes(d.audio_estimate.transparent.saved_bytes)} (${d.audio_estimate.transparent.saved_pct}% of the file). Set Audio to Automatic in Settings and retry to apply it.`));
@@ -596,6 +597,8 @@ const SETTINGS = [
   ["Hardware and audio", [
     ["hardware", "Encoder hardware", "select", [["auto", "Automatic"], ["nvidia", "NVIDIA"], ["intel", "Intel"], ["vaapi", "AMD / VAAPI"], ["cpu", "CPU only"]], ""],
     ["cpu_fallback", "Fall back to the CPU encoder when the GPU cannot reach the target", "checkbox", null, ""],
+    ["hw_decode", "Decode on the GPU (NVIDIA)", "checkbox", null, "The GPU decodes the source for encodes and for quality measurement, which frees the CPU. It is used only if a self-test decodes test clips identically on the GPU and on the CPU. A GPU decoder does not report damaged data, so the damage check during conversion stops; the health check before converting replaces it."],
+    ["source_check", "Health check before converting", "select", [["off", "Off"], ["quick", "Quick: read every packet"], ["thorough", "Thorough: decode everything on the CPU"]], "Runs before the quality search. A damaged file is handled as set under Sources with damaged data."],
     ["concurrency", "Files processed at once", "number", null, ""],
     ["lookahead", "Analyze the next file while the current one encodes", "checkbox", null, "The next file's analysis and quality search run during the current file's encode and verification, then it waits its turn to encode. Saves time between files, mostly with a GPU encoder. Both files appear on the Queue page."],
     ["queue_order", "Queue order", "select", [["added", "In the order added"], ["savings", "Biggest expected saving first"]], "Expected saving is the file's size times the share that similar earlier files saved (same codec, resolution, dynamic range and bitrate range). Before any file has finished, the largest files go first. Files the settings would leave untouched go last. It only ranks the queue; every file is still measured."],
@@ -610,12 +613,20 @@ const SETTINGS = [
   ]],
 ];
 
+const systemNotices = (s, sys) => [
+  sys && !sys.libvmaf ? h("div", { class: "st bad", style: "padding:10px 12px" }, "ffmpeg was built without libvmaf. Quality measurement will fail.") : null,
+  sys && s.dynamic_hdr === "carry" && sys.dynamic_tools_missing && sys.dynamic_tools_missing.length ? h("div", { class: "st bad", style: "padding:10px 12px" }, `Dolby Vision and HDR10+ sources are left untouched: ${sys.dynamic_tools_missing.join(", ")} not installed.`) : null,
+  sys && s.hw_decode && sys.gpu_decode && !(sys.gpu_decode.available && sys.gpu_decode.measure) ? h("div", { class: "st bad", style: "padding:10px 12px" }, `GPU decoding is on but ${sys.gpu_decode.available ? "only encodes use it" : "the CPU decoder is in use"}: ${sys.gpu_decode.detail}.`) : null,
+  sys && sys.audio_metric === false ? h("div", { class: "st bad", style: "padding:10px 12px" }, "The audio quality metric (Zimtohrli) is not installed. Audio is copied instead of re-encoded to Opus.") : null].filter(Boolean);
+
 function viewSettings() {
   const st = state.status;
   if (!st) return [h("div", { class: "panel empty" }, "Connecting…")];
   if (!state.system) api("/system").then((s) => { state.system = s; render(); }).catch((e) => toast(e.message));
   const s = st.settings;
-  const save = guard(async (key, value) => { await api("/settings", "PUT", { [key]: value }); await refresh(); toast("Saved."); });
+  const save = guard(async (key, value) => { await api("/settings", "PUT", { [key]: value }); await refresh(); toast("Saved.");
+    const box = document.getElementById("sysnotices");  // the page is not redrawn under the cursor, so refresh the notices alone
+    if (box) box.replaceChildren(...systemNotices(state.status.settings, state.system)); });
   const depthFallback = { fast: [1, 4], balanced: [2, 6], extended: [3, 8], thorough: [null, 10] };
   const depthLabel = (level, name) => {
     const d = state.system && state.system.search_depths && state.system.search_depths.levels ? state.system.search_depths.levels[level] : null;
@@ -625,7 +636,8 @@ function viewSettings() {
   const field = ([key, label, type, options, help]) => {
     const id = "set-" + key;
     if (key === "search_depth") options = options.map(([v, t]) => [v, depthLabel(v, t)]);
-    if (type === "checkbox") return h("div", { class: "field check" }, h("input", { id, type, checked: s[key], onchange: (e) => save(key, e.target.checked) }), h("label", { for: id }, label));
+    if (type === "checkbox") return h("div", { class: "field check" }, h("input", { id, type, checked: s[key], onchange: (e) => save(key, e.target.checked) }),
+      help ? h("div", { class: "checktext" }, h("label", { for: id }, label), h("span", { class: "help" }, help)) : h("label", { for: id }, label));
     let input;
     if (type === "select") {
       const numeric = typeof options[0][0] === "number";
@@ -652,9 +664,7 @@ function viewSettings() {
       h("div", { class: "actions" },
         h("button", { class: "quiet small", onclick: guard(async () => { const r = await api("/ledger/clear?outcome=failed", "POST"); toast(`${r.deleted} failed records forgotten.`); refresh(); }) }, "Forget failed"),
         h("button", { class: "quiet small", onclick: guard(async () => { if (!confirm("Forget every analysis record? All files become eligible for analysis again.")) return; const r = await api("/ledger/clear", "POST"); toast(`${r.deleted} records forgotten.`); refresh(); }) }, "Forget all"))),
-    sys && !sys.libvmaf ? h("div", { class: "st bad", style: "padding:10px 12px" }, "ffmpeg was built without libvmaf. Quality measurement will fail.") : null,
-    sys && s.dynamic_hdr === "carry" && sys.dynamic_tools_missing && sys.dynamic_tools_missing.length ? h("div", { class: "st bad", style: "padding:10px 12px" }, `Dolby Vision and HDR10+ sources are left untouched: ${sys.dynamic_tools_missing.join(", ")} not installed.`) : null,
-    sys && sys.audio_metric === false ? h("div", { class: "st bad", style: "padding:10px 12px" }, "The audio quality metric (Zimtohrli) is not installed. Audio is copied instead of re-encoded to Opus.") : null));
+    h("div", { id: "sysnotices" }, systemNotices(s, sys))));
   return sections;
 }
 

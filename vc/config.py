@@ -27,6 +27,8 @@ DEFAULTS: dict = {
     "output_mode": "directory",      # directory | replace
     "output_dir": "/output",
     "backup_dir": "",                # replace mode: move originals here instead of deleting
+    "hw_decode": False,              # decode on the NVIDIA GPU for encodes and quality measurement
+    "source_check": "off",           # off | quick | thorough: health check before a file is converted
     "concurrency": 1,
     "lookahead": True,               # analyze the next file while the current one encodes and verifies
     "queue_order": "added",          # added | savings (biggest expected saving first)

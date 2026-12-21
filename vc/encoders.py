@@ -111,6 +111,9 @@ def candidates(encoder: str, depth: str, animation: bool) -> list[Candidate]:
     return c[:count]
 
 
+GPU_DECODE = ["-hwaccel", "cuda"]
+
+
 @dataclass
 class VideoArgs:
     pre_input: list[str]   # placed before -i
@@ -127,6 +130,10 @@ def video_args(cand: Candidate, q: int, info: MediaInfo) -> VideoArgs:
     a: list[str] = ["-c:v:0", enc]
 
     if enc in ("hevc_nvenc", "av1_nvenc"):
+        if info.gpu_decode:
+            # Decoded on the GPU and handed back as ordinary frames. A codec or profile the card
+            # cannot decode falls back to the CPU decoder by itself, so every source still works.
+            pre += GPU_DECODE
         a += ["-preset", "p7", "-tune", "hq", "-rc", "vbr", "-cq", str(q), "-b:v", "0", "-pix_fmt", "p010le"]
         if enc == "hevc_nvenc":
             a += ["-profile:v", "main10"]

@@ -99,7 +99,7 @@ def _depths(encoders: dict) -> dict:
 def system(refresh: bool = False):
     encoders = hardware.detect(force=refresh)
     return {"version": __version__, "encoders": encoders, "search_depths": _depths(encoders), "libvmaf": hardware.has_libvmaf(), "audio_metric": audiocheck.available(),
-            "dynamic_tools_missing": dynamic.missing_tools(),
+            "dynamic_tools_missing": dynamic.missing_tools(), "gpu_decode": hardware.gpu_decode(force=refresh),
             "gpus": hardware.gpu_stats(), "media_roots": config.MEDIA_ROOTS, "running": manager.running_ids()}
 
 

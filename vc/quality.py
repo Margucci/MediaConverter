@@ -6,7 +6,7 @@ import os
 import statistics
 from dataclasses import asdict, dataclass
 
-from .encoders import Candidate, video_args
+from .encoders import GPU_DECODE, Candidate, video_args
 from .probe import MediaInfo
 from .tools import FFMPEG_VMAF, run_ffmpeg
 
@@ -68,7 +68,8 @@ def vmaf_frames(distorted: str, reference: str, info: MediaInfo, workdir: str,
         f"[d][r]libvmaf={opts}"
     )
     try:
-        run_ffmpeg(["-i", distorted, "-i", reference, "-lavfi", graph, "-f", "null", "-"],
+        decode = GPU_DECODE if info.gpu_measure else []  # decoders are exact, so the scores do not depend on where they run
+        run_ffmpeg([*decode, "-i", distorted, *decode, "-i", reference, "-lavfi", graph, "-f", "null", "-"],
                    duration=duration, on_progress=on_progress, cancel=cancel, binary=FFMPEG_VMAF)
         with open(log) as fh:
             data = json.load(fh)

@@ -454,3 +454,41 @@ def test_utilisation_history_keeps_longer_ranges_as_averages(monkeypatch):
     assert quarter["events"] == [{"t": 1_000_382.0, "label": "Encoding", "job": 7}]
     assert len(day["points"]) == 1 and day["points"][0]["gpu"] == 40.0, "the span still filling is included"
     assert sampler.history("nonsense")["range"] == "2m"
+
+
+def test_gpu_decoding_is_only_used_where_it_was_asked_for_and_proven(monkeypatch):
+    from vc import hardware
+    from vc.encoders import Candidate
+    plain, on_gpu = info(codec="h264"), info(codec="h264", gpu_decode=True)
+    assert video_args(Candidate("hevc_nvenc", "x"), 24, plain).pre_input == []
+    assert video_args(Candidate("hevc_nvenc", "x"), 24, on_gpu).pre_input == ["-hwaccel", "cuda"]
+    assert video_args(Candidate("libx265", "x"), 24, on_gpu).pre_input == [], "the CPU encoder keeps the CPU decoder"
+    # No NVIDIA encoder here: the self-test says so and nothing is switched on.
+    monkeypatch.setattr(hardware, "_decode", None)
+    monkeypatch.setattr(hardware, "detect", lambda force=False: {"libx265": {"available": True}, "hevc_nvenc": {"available": False}})
+    tested = hardware.gpu_decode()
+    assert tested == {"available": False, "measure": False, "detail": "no working NVIDIA encoder on this system"}
+
+
+def test_the_decode_self_test_compares_pictures_and_refuses_a_mismatch(monkeypatch):
+    from vc import hardware
+    monkeypatch.setattr(hardware, "_decode", None)
+    monkeypatch.setattr(hardware, "detect", lambda force=False: {"hevc_nvenc": {"available": True}})
+    calls = []
+
+    class Done:
+        stdout = "MD5=same"
+
+    def fake_run(cmd, timeout=0):
+        calls.append(cmd)
+        out = Done()
+        # The measurement build "decodes differently" on the GPU in this scenario.
+        if cmd[0] == hardware.FFMPEG_VMAF and "-hwaccel" in cmd and "md5" in cmd:
+            out.stdout = "MD5=different"
+        return out
+    monkeypatch.setattr(hardware, "run", fake_run)
+    monkeypatch.setattr(hardware, "FFMPEG", "/enc/ffmpeg")
+    monkeypatch.setattr(hardware, "FFMPEG_VMAF", "/vmaf/ffmpeg")
+    tested = hardware.gpu_decode()
+    assert tested["available"] is True and tested["measure"] is False and "pictures differ" in tested["detail"]
+    assert any(c[0] == "/enc/ffmpeg" and "-hwaccel" in c and "hevc_nvenc" in c for c in calls), "the encode path itself is tried too"

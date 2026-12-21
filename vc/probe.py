@@ -88,6 +88,9 @@ class MediaInfo:
     video_encoder: str = ""  # ENCODER tag of the video stream, e.g. "Lavc60.31.102 hevc_nvenc"
     data_streams: int = 0
     converted_by: str = ""  # value of the VC_VERSION tag when present
+    # Set per job, not read from the file: decode on the GPU while encoding, and while measuring.
+    gpu_decode: bool = False
+    gpu_measure: bool = False
 
     def to_dict(self) -> dict:
         return asdict(self)

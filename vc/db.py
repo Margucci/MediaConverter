@@ -112,7 +112,7 @@ class Database:
         columns = {r["name"] for r in self._conn.execute("PRAGMA table_info(jobs)")}
         if "kind" not in columns:  # databases created by 0.1.0
             self._conn.execute("ALTER TABLE jobs ADD COLUMN kind TEXT NOT NULL DEFAULT 'convert'")
-        if "predicted_size" not in {r["name"] for r in self._conn.execute("PRAGMA table_info(outcomes)")}:  # 0.3.0
+        if "predicted_size" not in {r["name"] for r in self._conn.execute("PRAGMA table_info(outcomes)")}:  # 0.4.0
             self._conn.execute("ALTER TABLE outcomes ADD COLUMN predicted_size INTEGER NOT NULL DEFAULT 0")
         if "estimate" not in columns:  # databases created before 0.4.0
             self._conn.execute("ALTER TABLE jobs ADD COLUMN facts TEXT")

@@ -208,6 +208,16 @@ class Pipeline:
         info = probe(path)
         self.detail["source"] = source_facts(info)
         self._check_supported(info, codec)
+        if s["hw_decode"]:
+            tested = hardware.gpu_decode()
+            info.gpu_decode, info.gpu_measure = tested["available"], tested["measure"]
+            self.detail["decode"] = {"encode": "GPU" if info.gpu_decode else "CPU", "measure": "GPU" if info.gpu_measure else "CPU", "self_test": tested["detail"]}
+        if s["source_check"] in ("quick", "thorough") and not self.test:
+            self.report("analyzing", 0, "Checking the source for damage" + (" (full decode)" if s["source_check"] == "thorough" else ""))
+            report = health.check(info, s["source_check"], self.cancel, self._stage_progress)
+            self.detail["health"] = report
+            if report["verdict"] == "damaged" and s["damaged_sources"] != "convert":
+                raise Skip("Source is damaged; original kept so the damage is not encoded into a new file. " + report["summary"].split(": ", 1)[1])
 
         content = s["content_override"]
         if content == "auto":
@@ -511,12 +521,15 @@ class Pipeline:
 
     def _source_read(self, errors: ErrorLines, hardware_decode: bool) -> None:
         """Act on what the decoder reported while the whole source was read for the encode."""
-        report = health.during_conversion(errors, "hardware" if hardware_decode else "software")
-        # A hardware decoder conceals damage without reporting it, so silence from one proves nothing.
-        self.detail["source_health"] = report or {"depth": "conversion", "decoder": "hardware" if hardware_decode else "software",
-                                                  "verdict": "unknown" if hardware_decode else "healthy",
-                                                  "summary": "Not checked: the GPU decoder does not report damaged data" if hardware_decode
-                                                  else "Healthy: the decoder reported nothing while reading the whole file"}
+        if hardware_decode:
+            # A hardware decoder conceals damage without reporting it, and what it does print is
+            # about the hardware. Its silence proves nothing and its messages are not about the file.
+            self.detail["source_health"] = {"depth": "conversion", "decoder": "hardware", "verdict": "unknown", "damage": [], "timestamps": [],
+                                            "notes": [], "summary": "Not checked during the encode: the GPU decoder does not report damaged data"}
+            return
+        report = health.during_conversion(errors, "software")
+        self.detail["source_health"] = report or {"depth": "conversion", "decoder": "software", "verdict": "healthy", "damage": [], "timestamps": [],
+                                                  "notes": [], "summary": "Healthy: the decoder reported nothing while reading the whole file"}
         if report and report["verdict"] == "damaged":
             log.warning("Job %d source is damaged: %s", self.job["id"], report["summary"])
             if self.s["damaged_sources"] != "convert" and not self.test:
