@@ -27,6 +27,14 @@ class Score:
         return {k: round(v, 2) if isinstance(v, float) else v for k, v in asdict(self).items()}
 
 
+DRIFT_PERIOD = 97  # prime, so it shares no factor with any encoder frame pattern
+
+
+def frames_fed(total: int, subsample: int) -> int:
+    """Frames that reach libvmaf out of `total` once the drift drop is applied."""
+    return total - total // DRIFT_PERIOD if subsample > 1 else total
+
+
 def pool(frame_scores: list[float]) -> Score:
     if not frame_scores:
         raise ValueError("no frames were scored")
@@ -45,6 +53,15 @@ def vmaf_frames(distorted: str, reference: str, info: MediaInfo, workdir: str,
     # Frames are paired by index, not by timestamp: container timestamp rounding
     # (Matroska stores milliseconds) would otherwise pair neighbouring frames.
     retime = "settb=AVTB,setpts=N*40000"
+    if subsample > 1:
+        # libvmaf scores frame indexes that are multiples of n_subsample. Encoders repeat
+        # a short frame pattern (5 B-frames is a 6-frame pattern), so a fixed stride can
+        # land on the same, better-coded, frame types every time and read high. Dropping
+        # one frame in every DRIFT_PERIOD from both inputs moves the stride along by one
+        # each time, so every position in the pattern is sampled equally. (Keeping every
+        # Nth frame with a select filter instead is wrong: libvmaf would measure motion
+        # between frames N apart and score several points high.)
+        retime = f"select='not(eq(mod(n\\,{DRIFT_PERIOD})\\,{DRIFT_PERIOD - 1}))'," + retime
     graph = (
         f"[0:v:0]{retime},format=yuv420p10le[d];"
         f"[1:{ref_stream}]{retime},format=yuv420p10le[r];"
@@ -116,6 +133,7 @@ class SearchResult:
     score: Score | None
     sample_bytes: int
     trials: list[Trial]
+    no_saving: bool = False  # stopped early: already too large at a quality that is still too low
 
     @property
     def reached(self) -> bool:
@@ -123,7 +141,7 @@ class SearchResult:
 
     def to_dict(self) -> dict:
         return {"encoder": self.candidate.encoder, "config": self.candidate.label, "q": self.q,
-                "reached_target": self.reached,
+                "reached_target": self.reached, "no_saving": self.no_saving,
                 "score": self.score.to_dict() if self.score else None, "sample_bytes": self.sample_bytes,
                 "trials": [{"q": t.q, "vmaf": round(t.score.mean, 2), "p1": round(t.score.p1, 2),
                             "bytes": t.bytes, "passed": t.passed} for t in self.trials]}
@@ -131,10 +149,18 @@ class SearchResult:
 
 def search(samples: list[str], cand: Candidate, info: MediaInfo, workdir: str,
            target: float, floor: float, q_lo: int | None = None, q_hi: int | None = None,
-           q_start: int | None = None, on_trial=None, cancel=None) -> SearchResult:
+           q_start: int | None = None, on_trial=None, on_step=None, cancel=None,
+           max_bytes: float | None = None) -> SearchResult:
     """Binary search for the highest q (smallest output) whose samples meet the target.
 
     The result has q None when even the best quality in range misses the target.
+    `on_step(cand, q, phase, index, count)` is called before each sample is encoded
+    ("encode") and before it is scored ("score"), so callers can show progress
+    inside a trial.
+
+    `max_bytes` is the largest sample output that would still be worth keeping. A trial
+    that misses the target while already above it ends the search: every setting with
+    more quality is larger still, so none can pass and save space.
     """
     spec = cand.spec
     low = spec.q_min if q_lo is None else max(spec.q_min, q_lo)
@@ -147,7 +173,11 @@ def search(samples: list[str], cand: Candidate, info: MediaInfo, workdir: str,
         total = 0
         for i, sample in enumerate(samples):
             out = os.path.join(workdir, f"trial_{i:02d}.mkv")
+            if on_step:
+                on_step(cand, q, "encode", i, len(samples))
             total += encode_video_only(sample, out, cand, q, info, cancel=cancel)
+            if on_step:
+                on_step(cand, q, "score", i, len(samples))
             frames += vmaf_frames(out, sample, info, workdir, cancel=cancel)
             os.remove(out)
         score = pool(frames)
@@ -155,6 +185,8 @@ def search(samples: list[str], cand: Candidate, info: MediaInfo, workdir: str,
         trials.append(trial)
         if on_trial:
             on_trial(cand, trial)
+        if not trial.passed and max_bytes is not None and total > max_bytes:
+            return SearchResult(cand, None, None, 0, trials, no_saving=True)
         if trial.passed:
             best, low = trial, q + 1
         else:

@@ -83,3 +83,65 @@ def test_unreachable_target_keeps_the_original(env):
     db = Database()
     assert db.add_job(str(src)) is None, "a failed file is remembered and not retried on every scan"
     assert db.ledger_clear("failed") == 1 and db.add_job(str(src)) is not None
+
+
+def test_test_jobs_measure_without_touching_anything(env):
+    src, out, _ = env
+    from vc.db import Database
+    from vc.pipeline import Pipeline
+    before = (src.stat().st_size, src.stat().st_mtime)
+    db = Database()
+    db.update_settings({"search_depth": "fast", "sample_seconds": 3, "hardware": "cpu", "output_dir": str(out)})
+    for depth in ("samples", "full"):
+        job_id = db.add_job(str(src), options={"test_depth": depth}, kind="test")
+        Pipeline(db, db.claim_next(), db.settings(), threading.Event()).run()
+        job = db.get_job(job_id)
+        assert job["status"] == "done", job["message"]
+        assert job["detail"]["prediction"]["predicted_saving_pct"] > 0
+        assert ("result" in job["detail"]) == (depth == "full")
+    assert (src.stat().st_size, src.stat().st_mtime) == before and not out.exists()
+    assert db.ledger_stats() == {} and db.stats()["converted"] == 0
+    assert db.add_job(str(src)) is not None, "a tested file is still eligible for conversion"
+    assert len(db.list_jobs(kind="test")) == 2
+
+
+def test_automatic_audio_and_partial_verification(env):
+    src, out, _ = env
+    from vc.probe import probe
+    # The low floor leaves a wide margin, so the selected coverage is used instead of being overridden.
+    _, job = run_job(src, {"output_dir": str(out), "audio_mode": "auto", "audio_offer_pct": 0.01,
+                           "verify_subsample": 3, "vmaf_floor": 60.0})
+    assert job["status"] == "done", job["message"]
+    checks = {c["name"]: c for c in job["detail"]["checks"]}
+    assert all(c["ok"] for c in checks.values()), checks
+    assert checks["quality coverage"]["detail"] == "every 3rd frame"
+    # The FLAC track's bitrate is not stated in the file, so it had to be measured to plan anything.
+    assert [a["action"] for a in job["detail"]["audio_plan"]] == ["opus", "copy"]
+    assert "re-encoded" in job["detail"]["audio_note"]
+    assert [a.codec for a in probe(job["output_path"]).audio] == ["opus", "ac3"]
+    assert "score" in checks["audio track 1 Opus"]["detail"] and "offset 0.0" in checks["audio track 1 Opus"]["detail"]
+    # With the default threshold the same file is left alone: the saving is far below 5% of it.
+    from vc import audio
+    info = probe(str(src))
+    assert info.audio[0].bitrate == 0
+    audio.measure_missing_bitrates(info)
+    assert info.audio[0].bitrate > 0
+    plan, note = audio.resolve(info, "auto", 5.0)
+    assert [a["action"] for a in plan] == ["copy", "copy"] and "below" in note
+
+
+def test_rejected_audio_is_replaced_with_the_original_track(env, monkeypatch):
+    src, out, _ = env
+    from vc import audiocheck
+    from vc.probe import probe
+    monkeypatch.setattr(audiocheck, "MOS_MIN_MEAN", 5.1)  # no lossy track can reach this
+    _, job = run_job(src, {"output_dir": str(out), "audio_mode": "transparent", "vmaf_floor": 60.0})
+    assert job["status"] == "done", job["message"]
+    checks = {c["name"]: c for c in job["detail"]["checks"]}
+    assert all(c["ok"] for c in checks.values()), checks
+    assert "original track kept" in checks["audio track 1 Opus"]["detail"]
+    source, result = probe(str(src)), probe(job["output_path"])
+    assert [a.codec for a in result.audio] == ["flac", "ac3"]
+    assert [(a.language, a.flags) for a in result.audio] == [(a.language, a.flags) for a in source.audio]
+    assert (len(result.subtitles), result.attachments) == (len(source.subtitles), source.attachments)
+    assert job["detail"]["audio_plan"][0]["action"] == "copy"

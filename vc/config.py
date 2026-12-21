@@ -13,11 +13,11 @@ VIDEO_EXTENSIONS = {".mkv", ".mp4", ".m4v", ".avi", ".mov", ".ts", ".m2ts", ".wm
 DEFAULTS: dict = {
     "codec": "hevc",                 # hevc | av1
     "hardware": "auto",              # auto | nvidia | intel | vaapi | cpu
-    "cpu_fallback": True,            # use the CPU encoder when the GPU cannot reach the target
+    "cpu_fallback": False,           # use the CPU encoder when the GPU cannot reach the target
     "vmaf_target": 96.0,             # mean VMAF the output must reach
     "vmaf_floor": 92.0,              # 1st percentile VMAF the output must reach
     "sample_margin": 0.5,            # extra VMAF demanded of samples, absorbs sampling error
-    "search_depth": "balanced",      # fast | balanced | thorough
+    "search_depth": "balanced",      # fast | balanced | extended | thorough
     "sample_seconds": 6,
     "min_savings_pct": 10.0,         # skip files whose predicted saving is below this
     "verify_subsample": 1,           # score every Nth frame in the full-file check
@@ -26,8 +26,8 @@ DEFAULTS: dict = {
     "output_dir": "/output",
     "backup_dir": "",                # replace mode: move originals here instead of deleting
     "concurrency": 1,
-    "audio_mode": "copy",            # copy | lossless | transparent
-    "audio_offer_pct": 5.0,          # flag audio re-encoding as worthwhile above this share of the file
+    "audio_mode": "copy",            # copy | auto | lossless | transparent
+    "audio_offer_pct": 5.0,          # share of the file audio re-encoding must save: applied in auto mode, offered in copy mode
     "content_override": "auto",      # auto | animation | live_action
     "skip_same_codec": False,        # skip every source already in the target codec
     "skip_transcoded": False,        # skip sources that an earlier lossy transcode produced (ENCODER tag)
@@ -39,7 +39,7 @@ DEFAULTS: dict = {
     "theme": "system",               # system | dark | light
 }
 
-SEARCH_SAMPLES = {"fast": 4, "balanced": 6, "thorough": 10}
+SEARCH_SAMPLES = {"fast": 4, "balanced": 6, "extended": 8, "thorough": 10}
 
 
 def in_media_roots(path: str) -> bool:

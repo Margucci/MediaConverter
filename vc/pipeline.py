@@ -5,7 +5,7 @@ import os
 import shutil
 import time
 
-from . import __version__, audio, classify, config, hardware, quality
+from . import __version__, audio, audiocheck, classify, config, hardware, quality
 from .encoders import SPECS, Candidate, candidates, video_args
 from .probe import TAG_MARKER, MediaInfo, previously_transcoded, probe
 from .tools import Cancelled, ToolError, run_ffmpeg
@@ -13,6 +13,10 @@ from .tools import Cancelled, ToolError, run_ffmpeg
 CODEC_NAMES = {"hevc": "hevc", "av1": "av1"}
 STALE_TAGS = ("BPS", "NUMBER_OF_BYTES", "NUMBER_OF_FRAMES", "DURATION", "_STATISTICS_WRITING_APP",
               "_STATISTICS_WRITING_DATE_UTC", "_STATISTICS_TAGS")
+
+
+# A sample 1%-low closer than this to the floor forces the full-file check onto every frame.
+CLOSE_CALL_MARGIN = 1.0
 
 
 class Skip(Exception):
@@ -29,7 +33,10 @@ class Pipeline:
         self.job = job
         self.s = {**settings, **{k: v for k, v in job["options"].items() if k in config.DEFAULTS}}
         self.cancel = cancel
-        self.detail: dict = {}
+        # Test jobs measure and report. They never write to the library, the ledger or the savings totals.
+        self.test = job.get("kind") == "test"
+        self.test_full = self.test and job["options"].get("test_depth") == "full"
+        self.detail: dict = {"test": {"depth": "full" if self.test_full else "samples"}} if self.test else {}
         self.workdir = os.path.join(config.TEMP_DIR, f"job_{job['id']}")
         self.temp_out = ""
         self._last_write = 0.0
@@ -60,7 +67,8 @@ class Pipeline:
             os.makedirs(self.workdir, exist_ok=True)
             self._run()
         except Skip as exc:
-            self.db.ledger_put(self.job["path"], "kept", str(exc), __version__)
+            if not self.test:
+                self.db.ledger_put(self.job["path"], "kept", str(exc), __version__)
             self.db.update_job(job_id, status="skipped", message=str(exc), detail=self.detail, finished=time.time(), progress=1)
         except Cancelled:
             self.db.update_job(job_id, status="cancelled", message="Cancelled", detail=self.detail, finished=time.time())
@@ -68,7 +76,8 @@ class Pipeline:
             text = str(exc)
             if isinstance(exc, ToolError) and exc.stderr:
                 self.detail["error_output"] = exc.stderr
-            self.db.ledger_put(self.job["path"], "failed", text, __version__)
+            if not self.test:
+                self.db.ledger_put(self.job["path"], "failed", text, __version__)
             self.db.update_job(job_id, status="failed", message=text, detail=self.detail, finished=time.time())
         finally:
             self.detail.pop("live", None)
@@ -97,7 +106,16 @@ class Pipeline:
         self.detail["content"] = content
         animation = content == "animation"
 
-        plan = audio.plan(info, s["audio_mode"])
+        audio.measure_missing_bitrates(info)
+        plan, audio_note = audio.resolve(info, s["audio_mode"], float(s["audio_offer_pct"]))
+        if any(a["action"] == "opus" for a in plan) and not audiocheck.available():
+            # An Opus track that cannot be measured is not written at all.
+            for a in plan:
+                if a["action"] == "opus":
+                    a.update(action="copy", args=["copy"], saved_bytes=0, reason="copied: the audio quality metric is not available")
+            audio_note = "Audio copied: the perceptual audio metric is not installed, so Opus output could not be verified"
+        if audio_note:
+            self.detail["audio_note"] = audio_note
         self.detail["audio_plan"] = [{k: a[k] for k in ("position", "codec", "title", "action", "reason", "saved_bytes")} for a in plan]
         est = audio.estimate(info)
         self.detail["audio_estimate"] = est
@@ -105,6 +123,7 @@ class Pipeline:
         audio_saved = sum(a["saved_bytes"] for a in plan)
 
         self.report("sampling", 0, "Extracting samples")
+        started = time.time()
         samples = quality.extract_samples(info, self.workdir, config.SEARCH_SAMPLES.get(s["search_depth"], 6),
                                           float(s["sample_seconds"]), cancel=self.cancel)
         sample_bytes = sum(os.path.getsize(p) for p in samples)
@@ -118,28 +137,41 @@ class Pipeline:
         self.detail["search"] = []
         self.detail["attempts"] = []
         last_reason = "no encoder configuration reached the quality target on the samples"
+        src_video_bytes = info.video_bitrate / 8 * info.duration
+        # Largest sample output that still predicts the minimum saving for the whole file.
+        # Tests measure regardless, so they search without a budget.
+        budget = None
+        if not self.test:
+            budget = sample_bytes * (src_video_bytes + audio_saved - info.size * s["min_savings_pct"] / 100) / src_video_bytes
+        self._no_saving = False
         for encoder in encoders:
-            best = self._search(encoder, samples, info, animation)
+            best = self._search(encoder, samples, info, animation, budget)
             if best is None:
                 continue
-            src_video_bytes = info.video_bitrate / 8 * info.duration
             predicted_video = src_video_bytes * best.sample_bytes / sample_bytes
             predicted_total = max(0.0, info.size - src_video_bytes + predicted_video - audio_saved)
             saving = 100 * (1 - predicted_total / info.size)
             self.detail["prediction"] = {"encoder": encoder, "config": best.candidate.label, "q": best.q,
                                          "predicted_size": int(predicted_total), "predicted_saving_pct": round(saving, 1),
                                          "sample_vmaf": round(best.score.mean, 2)}
-            if saving < s["min_savings_pct"]:
+            self.detail.setdefault("timing", {})["search_seconds"] = round(time.time() - started, 1)
+            if self.test and not self.test_full:
+                self.db.update_job(self.job["id"], status="done", progress=1, detail=self.detail, finished=time.time(),
+                                   message=f"Test (samples): predicted {saving:.0f}% saving at q {best.q}, VMAF {best.score.mean:.1f}")
+                return
+            if saving < s["min_savings_pct"] and not self.test:
                 raise Skip(f"Predicted saving {saving:.1f}% is below the {s['min_savings_pct']:g}% threshold; original kept")
             outcome = self._encode_and_verify(info, best, plan)
             if outcome is True:
                 return
             last_reason = outcome
+        if self._no_saving and last_reason.startswith("no encoder configuration"):
+            raise Skip(f"No setting that meets the quality target would save {s['min_savings_pct']:g}% or more; original kept")
         raise Failed(f"Original kept: {last_reason}")
 
     # stages -----------------------------------------------------------------
     def _check_supported(self, info: MediaInfo, codec: str) -> None:
-        if info.converted_by:
+        if info.converted_by and not self.test:
             raise Skip(f"Already converted by MediaConverter {info.converted_by}")
         if info.hdr == "dv":
             raise Skip("Dolby Vision is not supported yet; original kept so the dynamic metadata is not lost")
@@ -168,7 +200,7 @@ class Pipeline:
         if info.video_bitrate <= 0:
             raise Failed("could not determine the source video bitrate")
 
-    def _search(self, encoder: str, samples: list[str], info: MediaInfo, animation: bool):
+    def _search(self, encoder: str, samples: list[str], info: MediaInfo, animation: bool, budget: float | None = None):
         s = self.s
         target, floor = s["vmaf_target"] + s["sample_margin"], s["vmaf_floor"]
         cands = candidates(encoder, s["search_depth"], animation)
@@ -180,19 +212,31 @@ class Pipeline:
             self.report(progress=min(0.98, trials_done[0] / expected),
                         message=f"{SPECS[encoder].label}: {cand.label}, q {trial.q} scored VMAF {trial.score.mean:.1f}")
 
+        def on_step(cand: Candidate, q: int, phase: str, index: int, count: int):
+            # Scoring runs on the CPU, so the GPU is idle for most of a trial. Say which
+            # half is running so an idle GPU is not mistaken for a stall.
+            within = (index + (0.5 if phase == "score" else 0.0)) / count
+            doing = "encoding" if phase == "encode" else "scoring (VMAF, CPU)"
+            self.report(progress=min(0.98, (trials_done[0] + within) / expected),
+                        message=f"{SPECS[encoder].label}: {cand.label}, q {q}, {doing} sample {index + 1} of {count}")
+
         best = first = None
         for cand in cands:
             self.report(message=f"{SPECS[encoder].label}: testing {cand.label}")
             try:
                 if first is None:
-                    result = quality.search(samples, cand, info, self.workdir, target, floor, on_trial=on_trial, cancel=self.cancel)
+                    result = quality.search(samples, cand, info, self.workdir, target, floor, on_trial=on_trial,
+                                            on_step=on_step, cancel=self.cancel, max_bytes=budget)
                 else:  # later candidates only need the neighbourhood of the first answer
                     result = quality.search(samples, cand, info, self.workdir, target, floor, q_lo=first.q - 3,
-                                            q_hi=first.q + 4, q_start=first.q, on_trial=on_trial, cancel=self.cancel)
+                                            q_hi=first.q + 4, q_start=first.q, on_trial=on_trial,
+                                            on_step=on_step, cancel=self.cancel, max_bytes=budget)
             except ToolError as exc:
                 self.detail["search"].append({"encoder": encoder, "config": cand.label, "error": (exc.stderr or str(exc)).splitlines()[-1:]})
                 continue
             self.detail["search"].append(result.to_dict())
+            if result.no_saving:
+                self._no_saving = True
             if not result.reached:
                 continue
             first = first or result
@@ -208,6 +252,8 @@ class Pipeline:
     def _destination(self) -> str:
         src = self.job["path"]
         stem = os.path.splitext(os.path.basename(src))[0] + ".mkv"
+        if self.test:  # scratch space only; removed when the test ends
+            return os.path.join(self.workdir, "output", stem)
         if self.s["output_mode"] == "replace":
             return os.path.join(os.path.dirname(src), stem)
         root = self.job["root"]
@@ -222,9 +268,17 @@ class Pipeline:
         q = best.q
         for attempt in range(1, int(s["max_attempts"]) + 1):
             self.report("encoding", 0, f"Encoding with {spec.label}, q {q} (attempt {attempt})")
+            t0 = time.time()
             self._encode_full(info, cand, q, plan)
-            self.report("verifying", 0, "Verifying output")
-            checks, score = self._verify(info, plan)
+            t1 = time.time()
+            self._check_audio(info, plan)
+            sub, coverage = self._coverage(best, attempt)
+            self.report("verifying", 0, f"Verifying output, {coverage.split(':')[0]}")
+            checks, score = self._verify(info, plan, sub, coverage)
+            timing = self.detail.setdefault("timing", {})
+            timing["encode_seconds"], timing["verify_seconds"] = round(t1 - t0, 1), round(time.time() - t1, 1)
+            if info.frames and t1 > t0:
+                timing["encode_fps"] = round(info.frames / (t1 - t0), 1)
             out_size = os.path.getsize(self.temp_out)
             self.detail["attempts"].append({"encoder": cand.encoder, "config": cand.label, "q": q, "size": out_size,
                                             "vmaf": score.to_dict() if score else None, "checks": checks})
@@ -234,6 +288,9 @@ class Pipeline:
             if structural:
                 raise Failed("Verification failed: " + "; ".join(f"{c['name']} ({c['detail']})" for c in structural))
             if not failed:
+                if self.test:
+                    self._finish_test(info, out_size, cand, q, score)
+                    return True
                 if out_size >= info.size:
                     raise Skip("Output that meets the quality target is not smaller than the source; original kept")
                 self._finalize(info, dest, out_size, cand, q, score)
@@ -242,6 +299,81 @@ class Pipeline:
                 break
             q -= 2
         return f"{spec.label} did not reach the quality target on the full file"
+
+    def _check_audio(self, info: MediaInfo, plan: list[dict]) -> None:
+        """Measure every re-encoded audio track and put the original back where one fails.
+
+        The plan is changed in place, so a later attempt copies those tracks from the start.
+        """
+        self._audio_rows = []
+        changed = [a for a in plan if a["action"] != "copy"]
+        if not changed:
+            return
+        self.report("verifying", 0, "Verifying audio")
+        failed = []
+        for act in changed:
+            pos = act["position"]
+            result = audiocheck.check(act["action"], info.path, self.temp_out, pos, info.audio[pos].channels, info.duration)
+            label = "FLAC" if act["action"] == "flac" else "Opus"
+            if result["ok"]:
+                self._audio_rows.append({"name": f"audio track {pos + 1} {label}", "ok": True, "detail": result["detail"]})
+            else:
+                failed.append(act)
+                self._audio_rows.append({"name": f"audio track {pos + 1} {label}", "ok": True,
+                                         "detail": f"rejected ({result['detail']}); original track kept"})
+                act.update(action="copy", args=["copy"], saved_bytes=0, reason=f"{label} rejected: {result['detail']}")
+            act["check"] = {k: v for k, v in result.items() if k != "ok"}
+        self.detail["audio_plan"] = [{k: a.get(k) for k in ("position", "codec", "title", "action", "reason", "saved_bytes", "check")}
+                                     for a in plan]
+        if failed:
+            self._restore_audio(info, {a["position"] for a in failed}, len(plan))
+
+    def _restore_audio(self, info: MediaInfo, positions: set[int], tracks: int) -> None:
+        """Rebuild the output with the source's own audio in the given track positions. Nothing is re-encoded."""
+        fixed = self.temp_out + ".audio"
+        cmd = ["-i", self.temp_out, "-i", info.path, "-map", "0:v:0"]
+        for pos in range(tracks):
+            cmd += ["-map", f"{1 if pos in positions else 0}:a:{pos}"]
+        cmd += ["-map", "0:s?", "-map", "0:t?", "-map_metadata", "0", "-map_chapters", "0", "-c", "copy",
+                "-max_muxing_queue_size", "4096", "-default_mode", "passthrough", "-f", "matroska", fixed]
+        try:
+            run_ffmpeg(cmd, cancel=self.cancel)
+            os.replace(fixed, self.temp_out)
+        finally:
+            if os.path.exists(fixed):
+                os.remove(fixed)
+
+    def _coverage(self, best, attempt: int) -> tuple[int, str]:
+        """How many frames the full-file quality check scores, and why.
+
+        The search always picks the smallest output that still passes, so the chosen
+        setting sits close to a limit by design. When that limit is the worst-1% floor
+        there is no margin, and a tail statistic is the one that fewer frames estimate
+        worst, so those files are checked on every frame whatever the setting says. So
+        is every retry. Files limited by the mean keep the 0.5 sample margin and are
+        checked at the selected coverage.
+        """
+        sub = max(1, int(self.s["verify_subsample"]))
+        if sub == 1:
+            return 1, "every frame"
+        chosen = f"every {sub}{'rd' if sub == 3 else 'th'} frame"
+        if attempt > 1:
+            return 1, f"every frame: retry after a failed quality check (setting: {chosen})"
+        margin = best.score.p1 - float(self.s["vmaf_floor"])
+        if margin < CLOSE_CALL_MARGIN:
+            return 1, (f"every frame: the sample 1% low was {best.score.p1:.2f}, within {CLOSE_CALL_MARGIN:g} "
+                       f"of the floor (setting: {chosen})")
+        return sub, chosen
+
+    def _finish_test(self, info: MediaInfo, out_size: int, cand: Candidate, q: int, score) -> None:
+        """Record what a full test encode achieved, then discard the output."""
+        os.remove(self.temp_out)
+        self.temp_out = ""
+        saving = 100 * (1 - out_size / info.size)
+        self.detail["result"] = {"encoder": cand.encoder, "config": cand.label, "q": q,
+                                 "vmaf_mean": round(score.mean, 2), "vmaf_p1": round(score.p1, 2), "saving_pct": round(saving, 1)}
+        self.db.update_job(self.job["id"], status="done", progress=1, output_size=out_size, detail=self.detail, finished=time.time(),
+                           message=f"Test (full): verified, {saving:.0f}% saving at q {q}, VMAF {score.mean:.1f}. Output discarded")
 
     def _encode_full(self, info: MediaInfo, cand: Candidate, q: int, plan: list[dict]) -> None:
         va = video_args(cand, q, info)
@@ -261,10 +393,11 @@ class Pipeline:
             if changed:
                 for tag in STALE_TAGS:
                     cmd += [f"-metadata:s:{spec_}", f"{tag}="]
-        cmd += ["-max_muxing_queue_size", "4096", "-f", "matroska", self.temp_out]
+        # passthrough: a track is marked default only when the source marked it, instead of the muxer guessing
+        cmd += ["-max_muxing_queue_size", "4096", "-default_mode", "passthrough", "-f", "matroska", self.temp_out]
         run_ffmpeg(cmd, duration=info.duration, on_progress=self._stage_progress, cancel=self.cancel)
 
-    def _verify(self, info: MediaInfo, plan: list[dict]):
+    def _verify(self, info: MediaInfo, plan: list[dict], sub: int = 1, coverage: str = "every frame"):
         s = self.s
         checks: list[dict] = []
 
@@ -281,10 +414,12 @@ class Pipeline:
         check("audio tracks", len(out.audio) == len(info.audio), f"{len(out.audio)} of {len(info.audio)}")
         if len(out.audio) == len(info.audio):
             for act, a_in, a_out in zip(plan, info.audio, out.audio):
-                same = a_in.channels == a_out.channels and a_in.language == a_out.language
+                same = (a_in.channels == a_out.channels and a_in.language == a_out.language
+                        and a_in.title == a_out.title and a_in.flags == a_out.flags)
                 if act["action"] == "copy":
                     same = same and a_in.codec == a_out.codec and a_in.profile == a_out.profile
                 check(f"audio track {act['position'] + 1}", same, f"{a_out.codec} {a_out.channels}ch {a_out.language}")
+        checks.extend(getattr(self, "_audio_rows", []))
         check("subtitle tracks", len(out.subtitles) == len(info.subtitles), f"{len(out.subtitles)} of {len(info.subtitles)}")
         check("attachments", out.attachments == info.attachments, f"{out.attachments} of {info.attachments}")
         check("chapters", out.chapters == info.chapters, f"{out.chapters} of {info.chapters}")
@@ -296,14 +431,16 @@ class Pipeline:
 
         score = None
         if all(c["ok"] for c in checks):  # only spend the time on a full comparison when the structure is right
-            sub = max(1, int(s["verify_subsample"]))
             frames = quality.vmaf_frames(self.temp_out, info.path, info, self.workdir, subsample=sub,
                                          on_progress=self._stage_progress, cancel=self.cancel,
                                          duration=info.duration, ref_stream=str(info.v_index))
             score = quality.pool(frames)
             if info.frames:
-                scored = len(frames) * sub
-                check("frame count", abs(scored - info.frames) <= max(2 * sub, info.frames * 0.002), f"{scored} vs {info.frames}")
+                # Every frame is decoded and counted even when only some are scored.
+                scored, expected = len(frames) * sub, quality.frames_fed(info.frames, sub)
+                shown = scored if sub == 1 else f"about {round(scored * info.frames / max(1, expected))}"
+                check("frame count", abs(scored - expected) <= max(2 * sub, info.frames * 0.002), f"{shown} vs {info.frames}")
+            check("quality coverage", True, coverage)
             check("quality", score.passes(s["vmaf_target"], s["vmaf_floor"]),
                   f"VMAF mean {score.mean:.2f} (target {s['vmaf_target']:g}), 1% low {score.p1:.2f} (floor {s['vmaf_floor']:g})")
         return checks, score

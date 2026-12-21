@@ -75,3 +75,71 @@ def test_earlier_transcodes_are_recognised():
     from vc.probe import previously_transcoded
     assert previously_transcoded("Lavc60.31.102 hevc_nvenc") and previously_transcoded("Lavc58 libx265")
     assert not previously_transcoded("") and not previously_transcoded("mkvmerge v58.0.0")
+
+
+def test_test_set_covers_every_kind_before_repeating():
+    import random
+    from vc import testbench
+    kinds = [dict(codec="h264", height=1080, width=1920, video_bitrate=8_000_000),
+             dict(codec="hevc", height=2160, width=3840, video_bitrate=50_000_000, hdr="hdr10"),
+             dict(codec="hevc", height=1080, width=1920, video_bitrate=7_000_000, video_encoder="Lavc60 hevc_nvenc")]
+    infos = [info(path=f"/media/{k}_{n}.mkv", **kind) for k, kind in enumerate(kinds) for n in range(20)]
+    picked = testbench.choose(infos, 6, random.Random(1))
+    groups = [group for _, group in picked]
+    assert len(picked) == 6 and len(set(groups[:3])) == 3 and len(set(groups)) == 3
+    assert any("transcode" in g for g in groups) and any("2160p · HDR10 · high bitrate" in g for g in groups)
+
+
+def test_automatic_audio_applies_only_above_the_threshold():
+    big = info(audio=[track("flac", 6, 3_000_000), track("truehd", 8, 4_000_000, "Dolby TrueHD + Dolby Atmos")])
+    plan, note = audio.resolve(big, "auto", 5.0)      # 5.1 FLAC to Opus saves about 23% of this file
+    assert [a["action"] for a in plan] == ["opus", "copy"] and "re-encoded" in note
+    small = info(audio=[track("flac", 2, 700_000)])   # about 5% possible, below a 10% threshold
+    plan, note = audio.resolve(small, "auto", 10.0)
+    assert [a["action"] for a in plan] == ["copy"] and "below" in note
+    assert audio.ffmpeg_args(plan) == ["-c:a:0", "copy"]
+    assert audio.resolve(big, "copy", 5.0)[1] == ""
+
+
+def test_subsampled_verification_accounts_for_the_drift_drop():
+    assert quality.frames_fed(970, 1) == 970
+    assert quality.frames_fed(970, 3) == 960
+
+
+def test_close_calls_and_retries_are_verified_on_every_frame():
+    from types import SimpleNamespace as NS
+    from vc.pipeline import Pipeline
+    p = Pipeline.__new__(Pipeline)
+    p.s = {"verify_subsample": 3, "vmaf_floor": 92.0}
+    best = lambda p1: NS(score=NS(p1=p1))
+    assert p._coverage(best(95.0), 1) == (3, "every 3rd frame")
+    assert p._coverage(best(92.47), 1)[0] == 1, "sample 1% low within a point of the floor"
+    assert p._coverage(best(95.0), 2)[0] == 1, "a retry follows a failed check"
+    p.s["verify_subsample"] = 1
+    assert p._coverage(best(95.0), 1) == (1, "every frame")
+
+
+def test_search_stops_when_no_passing_setting_could_save_space(monkeypatch, tmp_path):
+    # A stand-in encoder: size and score both fall as q rises, like a real one.
+    last_q = [0]
+
+    def encode(src, dst, cand, q, info, cancel=None):
+        last_q[0] = q
+        open(dst, "w").close()
+        return 4000 - 100 * q
+    monkeypatch.setattr(quality, "encode_video_only", encode)
+    monkeypatch.setattr(quality, "vmaf_frames", lambda *a, **k: [100.0 - last_q[0]] * 200)
+    cand = candidates("libx265", "fast", False)[0]          # q range 12 to 30, first trial at 20
+    # Target 85 needs q <= 15 (2500 bytes). A budget of 1500 can never be met at passing quality.
+    stopped = quality.search(["s"], cand, info(), str(tmp_path), 85.0, 0.0, max_bytes=1500)
+    assert stopped.no_saving and not stopped.reached and len(stopped.trials) == 1
+    # Without a budget the same search runs to the end and finds q 15.
+    full = quality.search(["s"], cand, info(), str(tmp_path), 85.0, 0.0)
+    assert full.q == 15 and not full.no_saving and len(full.trials) > 1
+    # A budget that passing settings can meet changes nothing.
+    assert quality.search(["s"], cand, info(), str(tmp_path), 85.0, 0.0, max_bytes=3000).q == 15
+
+
+def test_extended_depth_sits_between_balanced_and_thorough():
+    counts = [len(candidates("hevc_nvenc", d, False)) for d in ("fast", "balanced", "extended", "thorough")]
+    assert counts == [1, 2, 3, 5]

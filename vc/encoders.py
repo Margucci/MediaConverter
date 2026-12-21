@@ -54,7 +54,7 @@ class Candidate:
 def candidates(encoder: str, depth: str, animation: bool) -> list[Candidate]:
     """Configurations to compare, most likely winner first.
 
-    depth: fast (1 candidate), balanced (2), thorough (all).
+    depth: fast (1 candidate), balanced (2), extended (3), thorough (all).
     """
     c: list[Candidate] = []
     if encoder == "hevc_nvenc":
@@ -107,7 +107,7 @@ def candidates(encoder: str, depth: str, animation: bool) -> list[Candidate]:
         ]
     else:
         raise ValueError(f"unknown encoder {encoder}")
-    count = {"fast": 1, "balanced": 2, "thorough": len(c)}.get(depth, 2)
+    count = {"fast": 1, "balanced": 2, "extended": 3, "thorough": len(c)}.get(depth, 2)
     return c[:count]
 
 

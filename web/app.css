@@ -67,6 +67,10 @@ main{display:flex;flex-direction:column;gap:14px}
 .gauge{display:flex;flex-direction:column;gap:6px}
 .gauge .track{height:12px;background:var(--idle)}
 .gauge .track i{display:block;height:12px;background:var(--ok)}
+.spark{width:100%;height:24px;display:block;margin-top:-8px}
+.spark polyline{fill:none;stroke:var(--accent);stroke-width:1.5;vector-effect:non-scaling-stroke}
+.tag{display:inline-block;margin-right:8px;padding:1px 6px;border:1px solid var(--accent);color:var(--accent);font:600 11px "IBM Plex Sans",sans-serif;letter-spacing:.5px;text-transform:uppercase}
+.btn-link{display:inline-flex;align-items:center;min-height:44px;padding:0 18px;border:2px solid var(--border);color:var(--sec);font-weight:700;font-size:13px;letter-spacing:.6px;text-transform:uppercase;text-decoration:none;border-radius:2px}
 .recovered{border-top:2px solid var(--border);padding-top:12px;display:flex;flex-direction:column;gap:4px}
 .recovered b{font:700 30px "IBM Plex Mono",monospace;color:var(--ok)}
 .block{padding:14px 8px 6px}
@@ -111,3 +115,9 @@ pre{background:var(--bg);border:1px solid var(--line);padding:10px;overflow:auto
 #toast.show{opacity:1}
 @media (max-width:640px){body{padding:10px}.stats{grid-template-columns:repeat(2,minmax(0,1fr))}.big{font-size:52px}}
 @media (prefers-reduced-motion:reduce){#toast{transition:none}}
+
+.filterbar{display:flex;align-items:center;gap:12px;padding:0 12px 10px}
+.filterbar input{flex:0 1 340px}
+.chips{display:flex;flex-wrap:wrap;gap:6px}
+.chip{display:inline-flex;align-items:center;gap:6px;padding:2px 4px 2px 8px;border:1px solid var(--border);font:13px "IBM Plex Mono",monospace}
+tr[hidden]{display:none}

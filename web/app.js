@@ -4,7 +4,8 @@
 
 const $ = (sel) => document.querySelector(sel);
 const main = $("#main");
-const state = { view: "queue", status: null, jobs: [], browsePath: "", selected: new Set(), timer: null };
+const state = { view: "queue", status: null, jobs: [], browsePath: "", selected: new Set(), timer: null,
+  filter: "", tb: { paths: [], count: 50, pool: 1000, depth: "samples", codec: "hevc" } };
 
 // ---------- helpers ----------
 function h(tag, attrs, ...children) {
@@ -67,6 +68,7 @@ function statusCell(job) {
   const s = job.status;
   if (STAGES.includes(s)) return h("span", { class: "st run" }, `● ${STAGE_LABEL[STAGES.indexOf(s)]} ${Math.round(job.progress * 100)}%`);
   if (s === "queued") return h("span", { class: "st wait" }, "○ Standby");
+  if (s === "done" && job.kind === "test") return h("span", { class: "st ok" }, "✓ Test complete");
   if (s === "done") return h("span", { class: "st ok" }, `✓ Verified −${Math.round(100 * (1 - job.output_size / job.source_size))}%`);
   if (s === "skipped") return h("span", { class: "st skip" }, "■ Kept original");
   if (s === "cancelled") return h("span", { class: "st wait" }, "■ Cancelled");
@@ -117,7 +119,7 @@ function programPanel(job, n, settings) {
   }
   const encoder = d.prediction ? d.prediction.encoder.replace("_", " ").toUpperCase() : "";
   return h("section", { class: "panel program" },
-    h("div", { class: "between label" }, h("span", {}, `Program · Channel ${n}`),
+    h("div", { class: "between label" }, h("span", {}, `${job.kind === "test" ? "Test" : "Program"} · Channel ${n}`),
       h("span", { class: "accent" }, [codecName(job.options.codec || settings.codec) + " 10-bit", encoder].filter(Boolean).join(" · "))),
     h("div", { class: "file mono" }, base(job.path)),
     h("div", { class: "stages" }, STAGE_LABEL.map((name, i) => h("div", { class: "stage" + (i < idx ? " done" : i === idx ? " now" : "") }, name))),
@@ -145,19 +147,41 @@ function gauge(label, value, pct) {
     h("div", { class: "track" }, h("i", { style: `width:${Math.max(0, Math.min(100, pct || 0))}%` })));
 }
 
+function spark(history, key) {
+  // Last two minutes of one metric as a small line, 0 to 100%.
+  const pts = history.map((p) => p[key]).filter((v) => v !== null && v !== undefined);
+  if (pts.length < 2) return null;
+  const step = 100 / (pts.length - 1);
+  const line = pts.map((v, i) => `${(i * step).toFixed(1)},${(24 - 0.24 * Math.max(0, Math.min(100, v))).toFixed(1)}`).join(" ");
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("viewBox", "0 0 100 24");
+  svg.setAttribute("preserveAspectRatio", "none");
+  svg.setAttribute("aria-hidden", "true");
+  svg.setAttribute("class", "spark");
+  const poly = document.createElementNS("http://www.w3.org/2000/svg", "polyline");
+  poly.setAttribute("points", line);
+  svg.append(poly);
+  return svg;
+}
+
 function sidePanel(st) {
-  const gpu = st.gpus[0];
+  const sys = st.system || { gpus: st.gpus, history: [] };
+  const gpu = sys.gpus[0];
   const counts = st.stats.counts;
   const total = Object.values(counts).reduce((a, b) => a + b, 0);
-  const kids = [];
+  const gb = (b) => (b / 1073741824).toFixed(1);
+  const pct = (v) => (v === null || v === undefined ? "n/a" : `${Math.round(v)}%`);
+  const kids = [h("div", { class: "label" }, gpu ? `System · ${gpu.name}` : "System")];
   if (gpu) {
-    kids.push(h("div", { class: "label" }, `GPU · ${gpu.name}`),
-      gauge("Encoder load", gpu.encoder_load === null ? "n/a" : `${gpu.encoder_load}%`, gpu.encoder_load),
-      gauge("VRAM", `${(gpu.mem_used_mb / 1024).toFixed(1)} / ${(gpu.mem_total_mb / 1024).toFixed(0)} GB`, 100 * gpu.mem_used_mb / gpu.mem_total_mb),
-      gauge("Temperature", `${gpu.temp_c} °C`, gpu.temp_c));
+    kids.push(gauge("GPU", pct(gpu.load), gpu.load), spark(sys.history, "gpu"),
+      gauge("VRAM", `${(gpu.mem_used_mb / 1024).toFixed(1)} / ${(gpu.mem_total_mb / 1024).toFixed(0)} GB`, 100 * gpu.mem_used_mb / gpu.mem_total_mb));
+    if (gpu.encoder_load !== null && gpu.encoder_load !== undefined) kids.push(gauge("GPU encoder", pct(gpu.encoder_load), gpu.encoder_load));
+    if (gpu.temp_c !== null && gpu.temp_c !== undefined) kids.push(gauge("GPU temperature", `${gpu.temp_c} °C`, gpu.temp_c));
   } else {
-    kids.push(h("div", { class: "label" }, "GPU"), h("div", { class: "msg" }, "No live GPU telemetry. Telemetry is available for NVIDIA cards; encoder availability is listed under Settings."));
+    kids.push(h("div", { class: "msg" }, "No GPU telemetry. Load and VRAM are reported for NVIDIA cards (nvidia-smi) and AMD cards (sysfs). Intel does not expose them here."));
   }
+  kids.push(gauge("CPU", pct(sys.cpu), sys.cpu), spark(sys.history, "cpu"),
+    gauge("RAM", sys.ram_total ? `${gb(sys.ram_used)} / ${gb(sys.ram_total)} GB` : "n/a", sys.ram_total ? 100 * sys.ram_used / sys.ram_total : 0));
   kids.push(h("div", { class: "recovered" },
     h("span", { class: "label" }, "Space recovered"), h("b", {}, bytes(st.stats.saved_bytes)),
     h("span", {}, `${(counts.done || 0).toLocaleString()} converted · ${(counts.skipped || 0).toLocaleString()} kept · ${(counts.failed || 0).toLocaleString()} failed · ${total.toLocaleString()} total`)));
@@ -168,7 +192,7 @@ function jobTable(jobs, settings, history) {
   if (!jobs.length) return h("div", { class: "empty" }, history ? "Nothing has finished yet." : "The queue is empty. Add files or folders to begin.");
   const rows = jobs.map((job, i) => h("tr", { class: "click", onclick: () => showJob(job.id) },
     h("td", { class: "mono", style: "font-size:13px" }, pad(i + 1)),
-    h("td", { class: "name" }, base(job.path)),
+    h("td", { class: "name" }, job.kind === "test" ? h("span", { class: "tag" }, "Test") : null, base(job.path)),
     h("td", {}, conversion(job, settings)),
     h("td", { class: "mono", style: "font-size:13px" }, qualityText(job)),
     h("td", { class: "mono", style: "font-size:13px;white-space:nowrap" }, job.status === "done" ? `${bytes(job.source_size)} → ${bytes(job.output_size)}` : bytes(job.source_size)),
@@ -230,6 +254,71 @@ function viewHistory() {
     jobTable(state.jobs, st ? st.settings : null, true))];
 }
 
+// ---------- test bench ----------
+const median = (xs) => { const s = [...xs].sort((a, b) => a - b); return s.length ? s[Math.floor(s.length / 2)] : null; };
+
+function viewTests() {
+  const t = state.tests;
+  if (!t) return [h("div", { class: "panel empty" }, "Loading…")];
+  const sel = t.selection;
+  const tb = state.tb;
+  const keep = (key) => (e) => { tb[key] = e.target.value; };
+  const start = guard(async () => {
+    await api("/tests/select", "POST", { paths: tb.paths, count: Number(tb.count) || 50,
+      pool: Number(tb.pool) || 1000, depth: tb.depth, options: { codec: tb.codec } });
+    toast("Selecting test files.");
+    refresh();
+  });
+  const saving = (j) => (j.detail.result ? j.detail.result.saving_pct : j.detail.prediction ? j.detail.prediction.predicted_saving_pct : null);
+  const vmaf = (j) => (j.detail.result ? j.detail.result.vmaf_mean : j.detail.prediction ? j.detail.prediction.sample_vmaf : null);
+  const groups = {};
+  for (const j of t.jobs) if (j.status === "done") (groups[j.options.test_group || "other"] = groups[j.options.test_group || "other"] || []).push(j);
+  const rows = t.jobs.map((j) => {
+    const d = j.detail, p = d.prediction || {}, tm = d.timing || {};
+    return h("tr", { class: "click", onclick: () => showJob(j.id) },
+      h("td", { class: "name" }, base(j.path)),
+      h("td", {}, j.options.test_group || ""),
+      h("td", {}, p.encoder ? `${p.encoder} · ${p.config}` : ""),
+      h("td", { class: "mono" }, p.q !== undefined ? p.q : ""),
+      h("td", { class: "mono" }, vmaf(j) !== null ? vmaf(j).toFixed(1) : ""),
+      h("td", { class: "mono" }, saving(j) !== null ? `${saving(j)}%${d.result ? "" : " est."}` : ""),
+      h("td", { class: "mono" }, tm.encode_fps ? `${tm.encode_fps} fps` : tm.search_seconds ? `${tm.search_seconds}s search` : ""),
+      h("td", {}, statusCell(j), j.status !== "done" && j.message ? h("div", { class: "msg", style: "max-width:300px" }, j.message) : null));
+  });
+  return [
+    h("section", { class: "panel block" },
+      h("div", { class: "between" }, h("span", { class: "label" }, "Test bench"),
+        h("button", { onclick: start, disabled: sel.running }, sel.running ? "Selecting…" : "Select and queue test set")),
+      h("div", { class: "msg", style: "padding:0 12px 12px" }, "Reads a random pool of files from the chosen folders, then picks a varied set from it (by codec, resolution, dynamic range, bitrate and whether they were transcoded before), then runs the analysis on each. Originals are never modified and test output is discarded. Nothing is added to the analysis record or the space-saved totals."),
+      h("div", { class: "form" },
+        h("div", { class: "field" }, h("span", { class: "label" }, "Folders to draw from"),
+          tb.paths.length ? h("div", { class: "chips" }, tb.paths.map((p) => h("span", { class: "chip" }, p,
+            h("button", { class: "quiet small", style: "min-height:0;padding:0 6px;border:0", "aria-label": `Remove ${p}`, onclick: () => { tb.paths = tb.paths.filter((x) => x !== p); render(); } }, "×"))))
+            : h("span", { class: "mono", style: "font-size:13px" }, "Whole library"),
+          h("div", { class: "actions" }, h("button", { class: "quiet small", onclick: () => { location.hash = "library"; } }, "Choose folders in Library"),
+            tb.paths.length ? h("button", { class: "quiet small", onclick: () => { tb.paths = []; render(); } }, "Use whole library") : null),
+          h("span", { class: "help" }, "In Library, tick the folders to sample and press Test selected folders.")),
+        h("div", { class: "field" }, h("label", { class: "label", for: "tb-count" }, "Files to test"), h("input", { id: "tb-count", type: "number", min: 1, max: 200, value: tb.count, oninput: keep("count") })),
+        h("div", { class: "field" }, h("label", { class: "label", for: "tb-pool" }, "Files read to choose from"), h("input", { id: "tb-pool", type: "number", min: 10, max: 5000, value: tb.pool, oninput: keep("pool") }), h("span", { class: "help" }, "A random pool is read with ffprobe; the test set is chosen from it.")),
+        h("div", { class: "field" }, h("label", { class: "label", for: "tb-depth" }, "Depth"), h("select", { id: "tb-depth", onchange: keep("depth") }, h("option", { value: "samples", selected: tb.depth === "samples" }, "Samples only: settings and predicted saving (fast)"), h("option", { value: "full", selected: tb.depth === "full" }, "Full encode and verification (slow, needs temp space)"))),
+        h("div", { class: "field" }, h("label", { class: "label", for: "tb-codec" }, "Codec"), h("select", { id: "tb-codec", onchange: keep("codec") }, h("option", { value: "hevc", selected: tb.codec === "hevc" }, "HEVC"), h("option", { value: "av1", selected: tb.codec === "av1" }, "AV1")))),
+      sel.message ? h("div", { class: "msg", style: "padding:0 12px 12px" }, sel.running ? `${sel.message} (${sel.probed} of ${sel.pool})` : sel.message) : null),
+    Object.keys(groups).length ? h("section", { class: "panel block" },
+      h("div", { class: "between" }, h("span", { class: "label" }, "Results by kind of source")),
+      h("div", { class: "scroll" }, h("table", {}, h("thead", {}, h("tr", {}, ["Source", "Tests", "Median saving", "Median VMAF", "Median q"].map((x) => h("th", { scope: "col" }, x)))),
+        h("tbody", {}, Object.entries(groups).map(([g, js]) => h("tr", {}, h("td", {}, g), h("td", { class: "mono" }, js.length),
+          h("td", { class: "mono" }, `${median(js.map(saving).filter((v) => v !== null))}%`), h("td", { class: "mono" }, median(js.map(vmaf).filter((v) => v !== null))),
+          h("td", { class: "mono" }, median(js.map((j) => (j.detail.prediction || {}).q).filter((v) => v !== undefined))))))))) : null,
+    h("section", { class: "panel block" },
+      h("div", { class: "between" }, h("span", { class: "label" }, `Tests · ${t.jobs.length}`),
+        h("div", { class: "actions" },
+          h("a", { class: "btn-link", href: "/api/tests/export", download: "mediaconverter-tests.json" }, "Export results (JSON)"),
+          h("button", { class: "quiet", onclick: guard(() => api("/tests/clear", "POST").then(refresh)) }, "Clear tests"))),
+      t.jobs.length ? h("div", { class: "scroll" }, h("table", {}, h("thead", {}, h("tr", {}, ["File", "Source", "Chosen configuration", "q", "VMAF", "Saving", "Speed", "Status"].map((x) => h("th", { scope: "col" }, x)))), h("tbody", {}, rows)))
+        : h("div", { class: "empty" }, "No tests yet.")),
+  ];
+}
+
 // ---------- job detail dialog ----------
 function openDialog(...children) {
   const body = $("#dialog-body");
@@ -251,7 +340,8 @@ const showJob = guard(async (id) => {
   }
   if (d.prediction) parts.push(h("h3", {}, "Chosen settings"), kv([["Encoder", d.prediction.encoder], ["Configuration", d.prediction.config], ["Quality parameter", d.prediction.q], ["Sample VMAF", d.prediction.sample_vmaf], ["Predicted size", bytes(d.prediction.predicted_size)], ["Predicted saving", d.prediction.predicted_saving_pct + "%"]]));
   if (d.result) parts.push(h("h3", {}, "Result"), kv([["Output size", bytes(job.output_size)], ["Saving", d.result.saving_pct + "%"], ["VMAF mean", d.result.vmaf_mean], ["VMAF 1% low", d.result.vmaf_p1], ["Output", job.output_path]]));
-  if (d.audio_offer) parts.push(h("h3", {}, "Audio"), h("div", { class: "msg" }, `Re-encoding the lossless audio would save about ${bytes(d.audio_estimate.transparent.saved_bytes)} (${d.audio_estimate.transparent.saved_pct}% of the file). Set the audio mode to Transparent in Settings and retry to apply it.`));
+  if (d.audio_offer) parts.push(h("h3", {}, "Audio"), h("div", { class: "msg" }, `Re-encoding the lossless audio would save about ${bytes(d.audio_estimate.transparent.saved_bytes)} (${d.audio_estimate.transparent.saved_pct}% of the file). Set Audio to Automatic in Settings and retry to apply it.`));
+  if (d.audio_note) parts.push(h("h3", {}, "Audio"), h("div", { class: "msg" }, d.audio_note));
   if (d.checks) parts.push(h("h3", {}, "Verification"), h("div", { class: "checks" }, d.checks.map((c) => h("div", { class: c.ok ? "ok" : "no" }, `${c.name}: ${c.detail}`))));
   if (d.search && d.search.length) {
     parts.push(h("h3", {}, "Quality search"), h("div", { class: "scroll" }, h("table", { style: "min-width:520px" },
@@ -259,7 +349,7 @@ const showJob = guard(async (id) => {
       h("tbody", {}, d.search.map((s) => h("tr", {},
         h("td", {}, `${s.encoder} · ${s.config}`),
         h("td", { class: "mono", style: "font-size:12px" }, s.error ? String(s.error) : (s.trials || []).map((t) => `${t.q}: ${t.vmaf}/${t.p1}`).join("   ")),
-        h("td", {}, s.error ? "encoder error" : s.reached_target ? `q ${s.q}, ${bytes(s.sample_bytes)}` : "target not reached")))))));
+        h("td", {}, s.error ? "encoder error" : s.no_saving ? "stopped: too large to save space" : s.reached_target ? `q ${s.q}, ${bytes(s.sample_bytes)}` : "target not reached")))))));
   }
   if (d.attempts && d.attempts.length > 1) parts.push(h("h3", {}, "Encode attempts"), h("div", { class: "msg mono" }, d.attempts.map((a) => `q ${a.q}: ${bytes(a.size)}${a.vmaf ? `, VMAF ${a.vmaf.mean}` : ""}`).join("  |  ")));
   if (d.error_output) parts.push(h("h3", {}, "Encoder output"), h("pre", {}, d.error_output));
@@ -269,6 +359,7 @@ const showJob = guard(async (id) => {
 // ---------- library ----------
 async function loadBrowse(path) {
   state.browsePath = path;
+  state.filter = "";
   state.selected.clear();
   state.browse = await api("/browse?path=" + encodeURIComponent(path));
   render();
@@ -290,6 +381,7 @@ const analyze = guard(async (path) => {
     h("h3", {}, "Audio"), h("div", { class: "scroll" }, h("table", { style: "min-width:520px" },
       h("thead", {}, h("tr", {}, ["Track", "Format", "Plan"].map((t) => h("th", { scope: "col" }, t)))),
       h("tbody", {}, r.audio_plan.map((a) => h("tr", {}, h("td", {}, `${a.position + 1} ${a.title || a.language || ""}`), h("td", {}, `${a.codec} ${a.channels}ch`), h("td", {}, `${a.action}: ${a.reason}`)))))),
+    r.audio_note ? h("div", { class: "msg", style: "margin-top:8px" }, r.audio_note) : null,
     h("div", { class: "msg", style: "margin-top:8px" }, `Possible audio saving: lossless repack ${bytes(r.audio_estimate.lossless.saved_bytes)} (${r.audio_estimate.lossless.saved_pct}%), transparent Opus ${bytes(r.audio_estimate.transparent.saved_bytes)} (${r.audio_estimate.transparent.saved_pct}%).`),
     h("h3", {}, "Other"), kv([["Subtitles", i.subtitles.length], ["Attachments", i.attachments], ["Chapters", i.chapters], ["Already converted", i.converted_by || "no"]]));
 });
@@ -306,7 +398,16 @@ function viewLibrary() {
       crumbs.push("/", h("button", { onclick: guard(() => loadBrowse(target)) }, part));
     }
   }
-  const rows = b.entries.map((e) => h("tr", {},
+  const hit = (name) => !state.filter || name.toLowerCase().includes(state.filter.toLowerCase());
+  const shown = () => { const n = b.entries.filter((e) => hit(e.name)).length; return state.filter ? `${n} of ${b.entries.length} shown` : `${b.entries.length} items`; };
+  // The list is filtered in place: a redraw is skipped while an input has focus, so typing must not depend on one.
+  const applyFilter = (ev) => {
+    state.filter = ev.target.value;
+    document.querySelectorAll("#libRows tr").forEach((tr) => { tr.hidden = !hit(tr.dataset.name); });
+    $("#libCount").textContent = shown();
+  };
+  const dirs = () => [...state.selected].filter((p) => b.entries.some((e) => e.dir && e.path === p));
+  const rows = b.entries.map((e) => h("tr", { "data-name": e.name, hidden: hit(e.name) ? null : "" },
     h("td", { style: "width:44px" }, h("input", { type: "checkbox", "aria-label": `Select ${e.name}`, checked: state.selected.has(e.path),
       onchange: (ev) => { if (ev.target.checked) state.selected.add(e.path); else state.selected.delete(e.path); $("#addsel").textContent = `Add selected (${state.selected.size})`; } })),
     h("td", { class: "name" }, e.dir ? h("button", { class: "small quiet", style: "text-transform:none;letter-spacing:0;font:13px 'IBM Plex Mono',monospace;border:0;padding:0;color:var(--accent)", onclick: guard(() => loadBrowse(e.path)) }, e.name + "/") : e.name),
@@ -317,11 +418,15 @@ function viewLibrary() {
       h("div", { class: "actions" },
         b.path ? h("button", { class: "quiet", onclick: guard(async () => { await api("/watch", "POST", { path: b.path, interval_minutes: 60 }); toast("Folder is now watched."); }) }, "Watch this folder") : null,
         b.path ? h("button", { class: "quiet", onclick: () => addPaths([b.path]) }, "Add entire folder") : null,
+        h("button", { class: "quiet", onclick: () => { const d = dirs(); if (!d.length) return toast("Tick at least one folder first.");
+          state.tb.paths = [...new Set([...state.tb.paths, ...d])]; state.selected.clear(); location.hash = "tests"; } }, "Test selected folders"),
         h("button", { id: "addsel", onclick: () => addPaths([...state.selected]) }, `Add selected (${state.selected.size})`))),
     h("div", { class: "crumbs" }, crumbs),
+    b.entries.length ? h("div", { class: "filterbar" }, h("input", { id: "libFilter", type: "text", placeholder: "Filter this folder by name", "aria-label": "Filter this folder by name", value: state.filter, oninput: applyFilter }),
+      h("span", { id: "libCount", class: "msg" }, shown())) : null,
     h("div", { class: "field check", style: "padding:0 12px 10px" }, h("input", { id: "force", type: "checkbox" }),
       h("label", { for: "force" }, "Include files that were already analyzed (by default each file is checked once, then remembered)")),
-    b.entries.length ? h("div", { class: "scroll" }, h("table", {}, h("thead", {}, h("tr", {}, ["", "Name", "Size", ""].map((t) => h("th", { scope: "col" }, t)))), h("tbody", {}, rows)))
+    b.entries.length ? h("div", { class: "scroll" }, h("table", {}, h("thead", {}, h("tr", {}, ["", "Name", "Size", ""].map((t) => h("th", { scope: "col" }, t)))), h("tbody", { id: "libRows" }, rows)))
       : h("div", { class: "empty" }, b.path ? "No folders or video files here." : "No media folders are mounted. Mount your library under /media in the container."))];
 }
 
@@ -356,9 +461,9 @@ const SETTINGS = [
   ["Quality", [
     ["vmaf_target", "VMAF target (mean)", "number", null, "Average quality the output must reach. 96 is visually transparent for most viewers."],
     ["vmaf_floor", "VMAF floor (worst 1% of frames)", "number", null, "Protects difficult scenes that an average would hide."],
-    ["search_depth", "Search depth", "select", [["fast", "Fast: 1 configuration, 4 samples"], ["balanced", "Balanced: 2 configurations, 6 samples"], ["thorough", "Thorough: all configurations, 10 samples"]], "More configurations (B-frames, AQ) and samples take longer and usually find a smaller file."],
+    ["search_depth", "Search depth", "select", [["fast", "Fast"], ["balanced", "Balanced"], ["extended", "Extended"], ["thorough", "Thorough"]], "More configurations (B-frames, AQ) and samples take longer and usually find a smaller file. Counts are for the encoder in use."],
     ["min_savings_pct", "Minimum saving (%)", "number", null, "Files predicted to save less than this are left untouched."],
-    ["verify_subsample", "Verify every Nth frame", "number", null, "1 checks every frame. Higher values verify faster with less coverage."],
+    ["verify_subsample", "Verification coverage", "select", [[1, "Full: every frame"], [3, "Moderate: every 3rd frame"], [5, "Fast: every 5th frame"]], "How many frames of the finished file are scored with VMAF. Fewer frames verify faster. A file whose sample result was within 1 point of the worst-1% floor, and every retry, is scored on every frame regardless. Frame count and structural checks always cover the whole file."],
     ["max_attempts", "Encode attempts per file", "number", null, "Each retry raises quality after a failed verification."],
     ["content_override", "Content type", "select", [["auto", "Detect automatically"], ["animation", "Animation"], ["live_action", "Live action"]], ""],
     ["skip_transcoded", "Skip HEVC and AV1 files that were already transcoded (encoder tag such as hevc_nvenc or x265)", "checkbox", null, "Off: such files are analyzed once and re-encoded only if a verified saving exists."],
@@ -369,7 +474,8 @@ const SETTINGS = [
     ["hardware", "Encoder hardware", "select", [["auto", "Automatic"], ["nvidia", "NVIDIA"], ["intel", "Intel"], ["vaapi", "AMD / VAAPI"], ["cpu", "CPU only"]], ""],
     ["cpu_fallback", "Fall back to the CPU encoder when the GPU cannot reach the target", "checkbox", null, ""],
     ["concurrency", "Files processed at once", "number", null, ""],
-    ["audio_mode", "Audio", "select", [["copy", "Copy untouched"], ["lossless", "Repack PCM as FLAC (bit-exact)"], ["transparent", "Lossless tracks to high-bitrate Opus"]], "Atmos, DTS:X and already-lossy tracks are always copied."],
+    ["audio_mode", "Audio", "select", [["copy", "Copy untouched"], ["auto", "Automatic: decide per file by saving"], ["lossless", "Repack PCM as FLAC (bit-exact)"], ["transparent", "Lossless tracks to high-bitrate Opus"]], "Automatic re-encodes a file's lossless tracks to high-bitrate Opus only when that saves at least the threshold, and copies them otherwise. Every re-encoded track is measured against the source (FLAC bit for bit; Opus by perceptual score, level and sync) and the original track is kept if it fails. Atmos, DTS:X and already-lossy tracks are always copied, and channel count, language, title and flags are kept."],
+    ["audio_offer_pct", "Audio saving threshold (% of file)", "number", null, "Automatic applies the audio change at or above this saving. Copy mode only reports it in the job details."],
   ]],
   ["Schedule and appearance", [
     ["schedule_enabled", "Only run between these times", "checkbox", null, ""],
@@ -385,11 +491,25 @@ function viewSettings() {
   if (!state.system) api("/system").then((s) => { state.system = s; render(); }).catch((e) => toast(e.message));
   const s = st.settings;
   const save = guard(async (key, value) => { await api("/settings", "PUT", { [key]: value }); await refresh(); toast("Saved."); });
+  const depthFallback = { fast: [1, 4], balanced: [2, 6], extended: [3, 8], thorough: [null, 10] };
+  const depthLabel = (level, name) => {
+    const d = state.system && state.system.search_depths && state.system.search_depths.levels ? state.system.search_depths.levels[level] : null;
+    const [n, samples] = d ? [d.configurations, d.samples] : depthFallback[level];
+    return `${name}: ${n === null ? "all configurations" : n === 1 ? "1 configuration" : `${n} configurations`}, ${samples} samples`;
+  };
   const field = ([key, label, type, options, help]) => {
     const id = "set-" + key;
+    if (key === "search_depth") options = options.map(([v, t]) => [v, depthLabel(v, t)]);
     if (type === "checkbox") return h("div", { class: "field check" }, h("input", { id, type, checked: s[key], onchange: (e) => save(key, e.target.checked) }), h("label", { for: id }, label));
     let input;
-    if (type === "select") input = h("select", { id, onchange: (e) => save(key, e.target.value) }, options.map(([v, t]) => h("option", { value: v, selected: s[key] === v }, t)));
+    if (type === "select") {
+      const numeric = typeof options[0][0] === "number";
+      let opts = options;
+      // A value saved by an earlier version that is not on the list stays visible instead of being silently changed.
+      if (!opts.some(([v]) => String(v) === String(s[key]))) opts = [...opts, [s[key], `Custom: ${s[key]}`]];
+      input = h("select", { id, onchange: (e) => save(key, numeric ? Number(e.target.value) : e.target.value) },
+        opts.map(([v, t]) => h("option", { value: v, selected: String(s[key]) === String(v) }, t)));
+    }
     else input = h("input", { id, type, value: s[key], step: type === "number" ? "any" : null, onchange: (e) => save(key, type === "number" ? Number(e.target.value) : e.target.value) });
     return h("div", { class: "field" }, h("label", { for: id, class: "label" }, label), input, help ? h("span", { class: "help" }, help) : null);
   };
@@ -407,18 +527,19 @@ function viewSettings() {
       h("div", { class: "actions" },
         h("button", { class: "quiet small", onclick: guard(async () => { const r = await api("/ledger/clear?outcome=failed", "POST"); toast(`${r.deleted} failed records forgotten.`); refresh(); }) }, "Forget failed"),
         h("button", { class: "quiet small", onclick: guard(async () => { if (!confirm("Forget every analysis record? All files become eligible for analysis again.")) return; const r = await api("/ledger/clear", "POST"); toast(`${r.deleted} records forgotten.`); refresh(); }) }, "Forget all"))),
-    sys && !sys.libvmaf ? h("div", { class: "st bad", style: "padding:10px 12px" }, "ffmpeg was built without libvmaf. Quality measurement will fail.") : null));
+    sys && !sys.libvmaf ? h("div", { class: "st bad", style: "padding:10px 12px" }, "ffmpeg was built without libvmaf. Quality measurement will fail.") : null,
+    sys && sys.audio_metric === false ? h("div", { class: "st bad", style: "padding:10px 12px" }, "The audio quality metric (Zimtohrli) is not installed. Audio is copied instead of re-encoded to Opus.") : null));
   return sections;
 }
 
 // ---------- routing and refresh ----------
-const VIEWS = { queue: viewQueue, library: viewLibrary, watch: viewWatch, history: viewHistory, settings: viewSettings };
+const VIEWS = { queue: viewQueue, library: viewLibrary, watch: viewWatch, history: viewHistory, tests: viewTests, settings: viewSettings };
 
 function render() {
   renderHeader();
   const active = document.activeElement;
   if (active && main.contains(active) && ["INPUT", "SELECT"].includes(active.tagName)) return; // do not redraw under the user's cursor
-  main.replaceChildren(...VIEWS[state.view]());
+  main.replaceChildren(...VIEWS[state.view]().filter(Boolean));
 }
 
 async function refresh() {
@@ -427,8 +548,9 @@ async function refresh() {
     state.status = await api("/status");
     if (state.view === "queue" || state.view === "history") state.jobs = await api("/jobs?view=" + state.view);
     if (state.view === "history") state.savings = await api("/savings");
+    if (state.view === "tests") state.tests = await api("/tests");
   } catch (e) { /* server unreachable: keep the last state on screen */ }
-  if (state.view === "queue" || state.view === "history" || first) render(); else renderHeader();
+  if (["queue", "history", "tests"].includes(state.view) || first) render(); else renderHeader();
 }
 
 function route() {
