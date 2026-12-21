@@ -1,0 +1,165 @@
+"""Quality measurement (VMAF) and the per-file quality search."""
+from __future__ import annotations
+
+import json
+import os
+import statistics
+from dataclasses import asdict, dataclass
+
+from .encoders import Candidate, video_args
+from .probe import MediaInfo
+from .tools import run_ffmpeg
+
+THREADS = max(1, (os.cpu_count() or 2))
+
+
+@dataclass
+class Score:
+    mean: float
+    p1: float       # 1st percentile: the level the worst 1% of frames fall below
+    minimum: float
+    frames: int
+
+    def passes(self, target: float, floor: float) -> bool:
+        return self.mean >= target and self.p1 >= floor
+
+    def to_dict(self) -> dict:
+        return {k: round(v, 2) if isinstance(v, float) else v for k, v in asdict(self).items()}
+
+
+def pool(frame_scores: list[float]) -> Score:
+    if not frame_scores:
+        raise ValueError("no frames were scored")
+    ordered = sorted(frame_scores)
+    p1 = ordered[max(0, int(len(ordered) * 0.01) - 1)] if len(ordered) >= 100 else ordered[0]
+    return Score(statistics.fmean(ordered), p1, ordered[0], len(ordered))
+
+
+def vmaf_frames(distorted: str, reference: str, info: MediaInfo, workdir: str,
+                subsample: int = 1, on_progress=None, cancel=None, duration: float = 0.0,
+                ref_stream: str = "v:0") -> list[float]:
+    """Per-frame VMAF of `distorted` against `reference` (both decoded from frame 0)."""
+    log = os.path.join(workdir, f"vmaf_{os.getpid()}_{abs(hash((distorted, reference))) % 10**8}.json")
+    model = ":model=version=vmaf_4k_v0.6.1" if info.height >= 1800 or info.width >= 3200 else ""
+    opts = f"log_fmt=json:log_path={_esc(log)}:n_threads={THREADS}:n_subsample={max(1, subsample)}{model}"
+    # Frames are paired by index, not by timestamp: container timestamp rounding
+    # (Matroska stores milliseconds) would otherwise pair neighbouring frames.
+    retime = "settb=AVTB,setpts=N*40000"
+    graph = (
+        f"[0:v:0]{retime},format=yuv420p10le[d];"
+        f"[1:{ref_stream}]{retime},format=yuv420p10le[r];"
+        f"[d][r]libvmaf={opts}"
+    )
+    try:
+        run_ffmpeg(["-i", distorted, "-i", reference, "-lavfi", graph, "-f", "null", "-"],
+                   duration=duration, on_progress=on_progress, cancel=cancel)
+        with open(log) as fh:
+            data = json.load(fh)
+    finally:
+        if os.path.exists(log):
+            os.remove(log)
+    return [f["metrics"]["vmaf"] for f in data.get("frames", []) if "vmaf" in f.get("metrics", {})]
+
+
+def _esc(path: str) -> str:
+    """Escape a path for use inside an ffmpeg filter option."""
+    return path.replace("\\", "\\\\").replace(":", "\\:").replace("'", "\\'").replace(",", "\\,")
+
+
+def sample_points(duration: float, count: int, length: float) -> list[float]:
+    """Evenly spread start times, avoiding the first and last 5% (logos, credits)."""
+    usable_start, usable_end = duration * 0.05, duration * 0.95 - length
+    if usable_end <= usable_start:
+        return [0.0]
+    step = (usable_end - usable_start) / count
+    return [usable_start + step * (i + 0.5) for i in range(count)]
+
+
+def extract_samples(info: MediaInfo, workdir: str, count: int, length: float, cancel=None) -> list[str]:
+    """Cut short stream-copied excerpts of the primary video stream."""
+    if info.duration <= length * count * 1.5:
+        count = max(1, int(info.duration // (length * 2)))
+    paths = []
+    for i, start in enumerate(sample_points(info.duration, count, length)):
+        out = os.path.join(workdir, f"sample_{i:02d}.mkv")
+        run_ffmpeg(["-ss", f"{start:.3f}", "-i", info.path, "-t", f"{length:.3f}",
+                    "-map", f"0:{info.v_index}", "-c", "copy", "-an", "-sn", "-dn", out], cancel=cancel)
+        if os.path.getsize(out) > 0:
+            paths.append(out)
+    if not paths:
+        raise RuntimeError("could not extract any sample from the source")
+    return paths
+
+
+def encode_video_only(src: str, dst: str, cand: Candidate, q: int, info: MediaInfo, cancel=None) -> int:
+    va = video_args(cand, q, info)
+    cmd = [*va.pre_input, "-i", src, "-map", "0:v:0"]
+    if va.filters:
+        cmd += ["-vf", ",".join(va.filters)]
+    cmd += [*va.codec, "-fps_mode", "passthrough", "-an", "-sn", dst]
+    run_ffmpeg(cmd, cancel=cancel)
+    return os.path.getsize(dst)
+
+
+@dataclass
+class Trial:
+    q: int
+    score: Score
+    bytes: int
+    passed: bool
+
+
+@dataclass
+class SearchResult:
+    candidate: Candidate
+    q: int | None           # None when no value in range met the target
+    score: Score | None
+    sample_bytes: int
+    trials: list[Trial]
+
+    @property
+    def reached(self) -> bool:
+        return self.q is not None
+
+    def to_dict(self) -> dict:
+        return {"encoder": self.candidate.encoder, "config": self.candidate.label, "q": self.q,
+                "reached_target": self.reached,
+                "score": self.score.to_dict() if self.score else None, "sample_bytes": self.sample_bytes,
+                "trials": [{"q": t.q, "vmaf": round(t.score.mean, 2), "p1": round(t.score.p1, 2),
+                            "bytes": t.bytes, "passed": t.passed} for t in self.trials]}
+
+
+def search(samples: list[str], cand: Candidate, info: MediaInfo, workdir: str,
+           target: float, floor: float, q_lo: int | None = None, q_hi: int | None = None,
+           q_start: int | None = None, on_trial=None, cancel=None) -> SearchResult:
+    """Binary search for the highest q (smallest output) whose samples meet the target.
+
+    The result has q None when even the best quality in range misses the target.
+    """
+    spec = cand.spec
+    low = spec.q_min if q_lo is None else max(spec.q_min, q_lo)
+    high = spec.q_max if q_hi is None else min(spec.q_max, q_hi)
+    q = min(high, max(low, spec.q_start if q_start is None else q_start))
+    trials: list[Trial] = []
+    best: Trial | None = None
+    while low <= high:
+        frames: list[float] = []
+        total = 0
+        for i, sample in enumerate(samples):
+            out = os.path.join(workdir, f"trial_{i:02d}.mkv")
+            total += encode_video_only(sample, out, cand, q, info, cancel=cancel)
+            frames += vmaf_frames(out, sample, info, workdir, cancel=cancel)
+            os.remove(out)
+        score = pool(frames)
+        trial = Trial(q, score, total, score.passes(target, floor))
+        trials.append(trial)
+        if on_trial:
+            on_trial(cand, trial)
+        if trial.passed:
+            best, low = trial, q + 1
+        else:
+            high = q - 1
+        q = (low + high) // 2
+    if best is None:
+        return SearchResult(cand, None, None, 0, trials)
+    return SearchResult(cand, best.q, best.score, best.bytes, trials)

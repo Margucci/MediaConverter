@@ -1,0 +1,334 @@
+"""The per-file conversion pipeline: analyze, sample, encode, verify, finalize."""
+from __future__ import annotations
+
+import os
+import shutil
+import time
+
+from . import __version__, audio, classify, config, hardware, quality
+from .encoders import SPECS, Candidate, candidates, video_args
+from .probe import TAG_MARKER, MediaInfo, probe
+from .tools import Cancelled, ToolError, run_ffmpeg
+
+CODEC_NAMES = {"hevc": "hevc", "av1": "av1"}
+STALE_TAGS = ("BPS", "NUMBER_OF_BYTES", "NUMBER_OF_FRAMES", "DURATION", "_STATISTICS_WRITING_APP",
+              "_STATISTICS_WRITING_DATE_UTC", "_STATISTICS_TAGS")
+
+
+class Skip(Exception):
+    """The file is left as it is, for a stated reason. Not an error."""
+
+
+class Failed(Exception):
+    """The conversion could not be completed. The original is untouched."""
+
+
+class Pipeline:
+    def __init__(self, db, job: dict, settings: dict, cancel):
+        self.db = db
+        self.job = job
+        self.s = {**settings, **{k: v for k, v in job["options"].items() if k in config.DEFAULTS}}
+        self.cancel = cancel
+        self.detail: dict = {}
+        self.workdir = os.path.join(config.TEMP_DIR, f"job_{job['id']}")
+        self.temp_out = ""
+        self._last_write = 0.0
+
+    # reporting ------------------------------------------------------------
+    def report(self, status: str | None = None, progress: float | None = None, message: str | None = None, force: bool = True):
+        now = time.time()
+        if not force and now - self._last_write < 1.0:
+            return
+        self._last_write = now
+        fields: dict = {"detail": self.detail}
+        if status is not None:
+            fields["status"] = status
+        if progress is not None:
+            fields["progress"] = round(progress, 4)
+        if message is not None:
+            fields["message"] = message
+        self.db.update_job(self.job["id"], **fields)
+
+    def _stage_progress(self, fraction: float, fps: float, speed: float):
+        self.detail["live"] = {"fps": round(fps, 1), "speed": round(speed, 2)}
+        self.report(progress=fraction, force=False)
+
+    # entry point ------------------------------------------------------------
+    def run(self) -> None:
+        job_id = self.job["id"]
+        try:
+            os.makedirs(self.workdir, exist_ok=True)
+            self._run()
+        except Skip as exc:
+            self.db.update_job(job_id, status="skipped", message=str(exc), detail=self.detail, finished=time.time(), progress=1)
+        except Cancelled:
+            self.db.update_job(job_id, status="cancelled", message="Cancelled", detail=self.detail, finished=time.time())
+        except (Failed, ToolError, OSError, ValueError, RuntimeError) as exc:
+            text = str(exc)
+            if isinstance(exc, ToolError) and exc.stderr:
+                self.detail["error_output"] = exc.stderr
+            self.db.update_job(job_id, status="failed", message=text, detail=self.detail, finished=time.time())
+        finally:
+            self.detail.pop("live", None)
+            shutil.rmtree(self.workdir, ignore_errors=True)
+            if self.temp_out and os.path.exists(self.temp_out):
+                os.remove(self.temp_out)
+
+    def _run(self) -> None:
+        s, path = self.s, self.job["path"]
+        codec = s["codec"]
+        self.report("analyzing", 0, "Reading source")
+        info = probe(path)
+        self.detail["source"] = {
+            "codec": info.codec, "width": info.width, "height": info.height, "bit_depth": info.bit_depth,
+            "fps": round(info.fps, 3), "duration": round(info.duration, 2), "video_bitrate": info.video_bitrate,
+            "hdr": info.hdr, "audio_tracks": len(info.audio), "subtitle_tracks": len(info.subtitles),
+            "attachments": info.attachments, "chapters": info.chapters,
+        }
+        self._check_supported(info, codec)
+
+        content = s["content_override"]
+        if content == "auto":
+            result = classify.classify(info)
+            content = result["content"]
+            self.detail["classification"] = result
+        self.detail["content"] = content
+        animation = content == "animation"
+
+        plan = audio.plan(info, s["audio_mode"])
+        self.detail["audio_plan"] = [{k: a[k] for k in ("position", "codec", "title", "action", "reason", "saved_bytes")} for a in plan]
+        est = audio.estimate(info)
+        self.detail["audio_estimate"] = est
+        self.detail["audio_offer"] = s["audio_mode"] == "copy" and est["transparent"]["saved_pct"] >= s["audio_offer_pct"]
+        audio_saved = sum(a["saved_bytes"] for a in plan)
+
+        self.report("sampling", 0, "Extracting samples")
+        samples = quality.extract_samples(info, self.workdir, config.SEARCH_SAMPLES.get(s["search_depth"], 6),
+                                          float(s["sample_seconds"]), cancel=self.cancel)
+        sample_bytes = sum(os.path.getsize(p) for p in samples)
+
+        encoders = hardware.pick_encoders(codec, s["hardware"])
+        if not s["cpu_fallback"] and len(encoders) > 1:
+            encoders = [e for e in encoders if SPECS[e].vendor != "cpu"]
+        if not encoders:
+            raise Failed(f"no working {codec.upper()} encoder was found on this system")
+
+        self.detail["search"] = []
+        self.detail["attempts"] = []
+        last_reason = "no encoder configuration reached the quality target on the samples"
+        for encoder in encoders:
+            best = self._search(encoder, samples, info, animation)
+            if best is None:
+                continue
+            src_video_bytes = info.video_bitrate / 8 * info.duration
+            predicted_video = src_video_bytes * best.sample_bytes / sample_bytes
+            predicted_total = max(0.0, info.size - src_video_bytes + predicted_video - audio_saved)
+            saving = 100 * (1 - predicted_total / info.size)
+            self.detail["prediction"] = {"encoder": encoder, "config": best.candidate.label, "q": best.q,
+                                         "predicted_size": int(predicted_total), "predicted_saving_pct": round(saving, 1),
+                                         "sample_vmaf": round(best.score.mean, 2)}
+            if saving < s["min_savings_pct"]:
+                raise Skip(f"Predicted saving {saving:.1f}% is below the {s['min_savings_pct']:g}% threshold; original kept")
+            outcome = self._encode_and_verify(info, best, plan)
+            if outcome is True:
+                return
+            last_reason = outcome
+        raise Failed(f"Original kept: {last_reason}")
+
+    # stages -----------------------------------------------------------------
+    def _check_supported(self, info: MediaInfo, codec: str) -> None:
+        if info.converted_by:
+            raise Skip(f"Already converted by VideoConverter {info.converted_by}")
+        if info.hdr == "dv":
+            raise Skip("Dolby Vision is not supported yet; original kept so the dynamic metadata is not lost")
+        if info.hdr == "hdr10plus":
+            raise Skip("HDR10+ is not supported yet; original kept so the dynamic metadata is not lost")
+        if info.interlaced:
+            raise Skip("Interlaced video is not supported yet")
+        if info.bit_depth > 10:
+            raise Skip(f"{info.bit_depth}-bit video is not supported")
+        if info.codec == "av1" and codec == "hevc":
+            raise Skip("Source is AV1, which is already more efficient than HEVC")
+        if self.s["skip_same_codec"] and info.codec == CODEC_NAMES[codec]:
+            raise Skip(f"Source is already {codec.upper()}")
+        if info.duration < 20:
+            raise Skip("Shorter than 20 seconds")
+        if info.video_bitrate <= 0:
+            raise Failed("could not determine the source video bitrate")
+
+    def _search(self, encoder: str, samples: list[str], info: MediaInfo, animation: bool):
+        s = self.s
+        target, floor = s["vmaf_target"] + s["sample_margin"], s["vmaf_floor"]
+        cands = candidates(encoder, s["search_depth"], animation)
+        trials_done = [0]
+        expected = 5 + 3 * (len(cands) - 1)
+
+        def on_trial(cand: Candidate, trial):
+            trials_done[0] += 1
+            self.report(progress=min(0.98, trials_done[0] / expected),
+                        message=f"{SPECS[encoder].label}: {cand.label}, q {trial.q} scored VMAF {trial.score.mean:.1f}")
+
+        best = first = None
+        for cand in cands:
+            self.report(message=f"{SPECS[encoder].label}: testing {cand.label}")
+            try:
+                if first is None:
+                    result = quality.search(samples, cand, info, self.workdir, target, floor, on_trial=on_trial, cancel=self.cancel)
+                else:  # later candidates only need the neighbourhood of the first answer
+                    result = quality.search(samples, cand, info, self.workdir, target, floor, q_lo=first.q - 3,
+                                            q_hi=first.q + 4, q_start=first.q, on_trial=on_trial, cancel=self.cancel)
+            except ToolError as exc:
+                self.detail["search"].append({"encoder": encoder, "config": cand.label, "error": (exc.stderr or str(exc)).splitlines()[-1:]})
+                continue
+            self.detail["search"].append(result.to_dict())
+            if not result.reached:
+                continue
+            first = first or result
+            if best is None or result.sample_bytes < best.sample_bytes:
+                best = result
+        return best
+
+    def _temp_path(self, dest: str) -> str:
+        folder, name = os.path.split(dest)
+        os.makedirs(folder, exist_ok=True)
+        return os.path.join(folder, f".{name}.vcpart")
+
+    def _destination(self) -> str:
+        src = self.job["path"]
+        stem = os.path.splitext(os.path.basename(src))[0] + ".mkv"
+        if self.s["output_mode"] == "replace":
+            return os.path.join(os.path.dirname(src), stem)
+        root = self.job["root"]
+        rel_dir = os.path.relpath(os.path.dirname(src), root) if root and src.startswith(root.rstrip("/") + "/") else ""
+        return os.path.normpath(os.path.join(self.s["output_dir"], rel_dir, stem))
+
+    def _encode_and_verify(self, info: MediaInfo, best, plan: list[dict]):
+        """Full encodes until one verifies. Returns True, or the reason the encoder failed."""
+        s, cand, spec = self.s, best.candidate, best.candidate.spec
+        dest = self._destination()
+        self.temp_out = self._temp_path(dest)
+        q = best.q
+        for attempt in range(1, int(s["max_attempts"]) + 1):
+            self.report("encoding", 0, f"Encoding with {spec.label}, q {q} (attempt {attempt})")
+            self._encode_full(info, cand, q, plan)
+            self.report("verifying", 0, "Verifying output")
+            checks, score = self._verify(info, plan)
+            out_size = os.path.getsize(self.temp_out)
+            self.detail["attempts"].append({"encoder": cand.encoder, "config": cand.label, "q": q, "size": out_size,
+                                            "vmaf": score.to_dict() if score else None, "checks": checks})
+            self.detail["checks"] = checks
+            failed = [c for c in checks if not c["ok"]]
+            structural = [c for c in failed if c["name"] != "quality"]
+            if structural:
+                raise Failed("Verification failed: " + "; ".join(f"{c['name']} ({c['detail']})" for c in structural))
+            if not failed:
+                if out_size >= info.size:
+                    raise Skip("Output that meets the quality target is not smaller than the source; original kept")
+                self._finalize(info, dest, out_size, cand, q, score)
+                return True
+            if q - 2 < spec.q_min:
+                break
+            q -= 2
+        return f"{spec.label} did not reach the quality target on the full file"
+
+    def _encode_full(self, info: MediaInfo, cand: Candidate, q: int, plan: list[dict]) -> None:
+        va = video_args(cand, q, info)
+        cmd = [*va.pre_input, "-i", info.path, "-map", f"0:{info.v_index}", "-map", "0:a?", "-map", "0:s?", "-map", "0:t?",
+               "-map_metadata", "0", "-map_chapters", "0", "-ignore_unknown"]
+        if va.filters:
+            cmd += ["-vf", ",".join(va.filters)]
+        cmd += [*va.codec, "-fps_mode", "passthrough"]
+        cmd += audio.ffmpeg_args(plan) if plan else []
+        cmd += ["-c:s", "copy"]
+        for pos, sub in enumerate(info.subtitles):
+            if sub["codec"] == "mov_text":  # MP4 timed text has no Matroska form
+                cmd += [f"-c:s:{pos}", "srt"]
+        cmd += ["-c:t", "copy", "-metadata", f"{TAG_MARKER}={__version__}"]
+        retagged = [("v:0", True)] + [(f"a:{a['position']}", a["action"] != "copy") for a in plan]
+        for spec_, changed in retagged:
+            if changed:
+                for tag in STALE_TAGS:
+                    cmd += [f"-metadata:s:{spec_}", f"{tag}="]
+        cmd += ["-max_muxing_queue_size", "4096", "-f", "matroska", self.temp_out]
+        run_ffmpeg(cmd, duration=info.duration, on_progress=self._stage_progress, cancel=self.cancel)
+
+    def _verify(self, info: MediaInfo, plan: list[dict]):
+        s = self.s
+        checks: list[dict] = []
+
+        def check(name: str, ok: bool, detail: str):
+            checks.append({"name": name, "ok": bool(ok), "detail": detail})
+
+        out = probe(self.temp_out)
+        tol = max(0.5, info.duration * 0.001)
+        check("duration", abs(out.duration - info.duration) <= tol, f"{out.duration:.2f}s vs {info.duration:.2f}s")
+        check("video codec", out.codec == CODEC_NAMES[s["codec"]], out.codec)
+        check("resolution", (out.width, out.height) == (info.width, info.height), f"{out.width}x{out.height}")
+        check("frame rate", abs(out.fps - info.fps) <= 0.01 * max(1.0, info.fps), f"{out.fps:.3f} vs {info.fps:.3f}")
+        check("bit depth", out.bit_depth == 10, f"{out.bit_depth}-bit")
+        check("audio tracks", len(out.audio) == len(info.audio), f"{len(out.audio)} of {len(info.audio)}")
+        if len(out.audio) == len(info.audio):
+            for act, a_in, a_out in zip(plan, info.audio, out.audio):
+                same = a_in.channels == a_out.channels and a_in.language == a_out.language
+                if act["action"] == "copy":
+                    same = same and a_in.codec == a_out.codec and a_in.profile == a_out.profile
+                check(f"audio track {act['position'] + 1}", same, f"{a_out.codec} {a_out.channels}ch {a_out.language}")
+        check("subtitle tracks", len(out.subtitles) == len(info.subtitles), f"{len(out.subtitles)} of {len(info.subtitles)}")
+        check("attachments", out.attachments == info.attachments, f"{out.attachments} of {info.attachments}")
+        check("chapters", out.chapters == info.chapters, f"{out.chapters} of {info.chapters}")
+        if info.hdr != "sdr":
+            check("HDR signalling", (out.color_transfer, out.color_primaries) == (info.color_transfer, info.color_primaries),
+                  f"{out.color_transfer}/{out.color_primaries}")
+            if info.has_static_hdr_metadata:
+                check("HDR10 metadata", out.has_static_hdr_metadata, "present" if out.has_static_hdr_metadata else "missing")
+
+        score = None
+        if all(c["ok"] for c in checks):  # only spend the time on a full comparison when the structure is right
+            sub = max(1, int(s["verify_subsample"]))
+            frames = quality.vmaf_frames(self.temp_out, info.path, info, self.workdir, subsample=sub,
+                                         on_progress=self._stage_progress, cancel=self.cancel,
+                                         duration=info.duration, ref_stream=str(info.v_index))
+            score = quality.pool(frames)
+            if info.frames:
+                scored = len(frames) * sub
+                check("frame count", abs(scored - info.frames) <= max(2 * sub, info.frames * 0.002), f"{scored} vs {info.frames}")
+            check("quality", score.passes(s["vmaf_target"], s["vmaf_floor"]),
+                  f"VMAF mean {score.mean:.2f} (target {s['vmaf_target']:g}), 1% low {score.p1:.2f} (floor {s['vmaf_floor']:g})")
+        return checks, score
+
+    def _finalize(self, info: MediaInfo, dest: str, out_size: int, cand: Candidate, q: int, score) -> None:
+        src = info.path
+        self.report("finalizing", 0, "Moving output into place")
+        try:
+            st = os.stat(src)
+        except OSError as exc:
+            raise Failed(f"source disappeared during conversion: {exc}")
+        if st.st_size != self.job["source_size"] or abs(st.st_mtime - self.job["source_mtime"]) > 2:
+            raise Failed("source changed during conversion; output discarded")
+        try:  # keep ownership and permissions of the original
+            os.chmod(self.temp_out, st.st_mode & 0o7777)
+            os.chown(self.temp_out, st.st_uid, st.st_gid)
+        except OSError:
+            pass
+        if self.s["output_mode"] == "replace":
+            backup = self.s["backup_dir"]
+            if backup:
+                root = self.job["root"]
+                rel = os.path.relpath(src, root) if root and src.startswith(root.rstrip("/") + "/") else os.path.basename(src)
+                target = os.path.join(backup, rel)
+                os.makedirs(os.path.dirname(target), exist_ok=True)
+                shutil.move(src, target)
+                os.replace(self.temp_out, dest)
+            else:
+                os.replace(self.temp_out, dest)  # atomic when the name is unchanged
+                if os.path.abspath(dest) != os.path.abspath(src):
+                    os.remove(src)
+        else:
+            os.replace(self.temp_out, dest)
+        self.temp_out = ""
+        self.detail["result"] = {"encoder": cand.encoder, "config": cand.label, "q": q,
+                                 "vmaf_mean": round(score.mean, 2), "vmaf_p1": round(score.p1, 2),
+                                 "saving_pct": round(100 * (1 - out_size / info.size), 1)}
+        self.db.update_job(self.job["id"], status="done", progress=1, output_size=out_size, output_path=dest,
+                           message=f"Verified, {100 * (1 - out_size / info.size):.0f}% smaller", detail=self.detail,
+                           finished=time.time())

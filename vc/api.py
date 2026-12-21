@@ -1,0 +1,237 @@
+"""HTTP API and static web UI."""
+from __future__ import annotations
+
+import os
+import time
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI, HTTPException
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
+
+from . import __version__, audio, classify, config, hardware, scanner
+from .db import ACTIVE, FINISHED, Database
+from .probe import probe
+from .worker import Manager
+
+WEB_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "web")
+
+db: Database
+manager: Manager
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    global db, manager
+    os.makedirs(config.TEMP_DIR, exist_ok=True)
+    db = Database()
+    manager = Manager(db)
+    manager.start()
+    yield
+    manager.stop()
+
+
+app = FastAPI(title="VideoConverter", version=__version__, lifespan=lifespan)
+
+
+def checked(path: str) -> str:
+    """Reject anything outside the configured media roots."""
+    real = os.path.realpath(path)
+    if not config.in_media_roots(real):
+        raise HTTPException(400, "path is outside the media folders mounted into the container")
+    if not os.path.exists(real):
+        raise HTTPException(404, "path not found")
+    return real
+
+
+class AddJobs(BaseModel):
+    paths: list[str]
+    options: dict = {}
+
+
+class WatchIn(BaseModel):
+    path: str
+    interval_minutes: int = 60
+    options: dict = {}
+
+
+class PathIn(BaseModel):
+    path: str
+
+
+def summary(job: dict) -> dict:
+    """Job without the bulky parts of its detail, for list views."""
+    d = job["detail"]
+    slim = {k: d[k] for k in ("source", "content", "prediction", "result", "live", "audio_offer") if k in d}
+    return {**{k: v for k, v in job.items() if k != "detail"}, "detail": slim}
+
+
+@app.get("/api/system")
+def system(refresh: bool = False):
+    return {"version": __version__, "encoders": hardware.detect(force=refresh), "libvmaf": hardware.has_libvmaf(),
+            "gpus": hardware.gpu_stats(), "media_roots": config.MEDIA_ROOTS, "running": manager.running_ids()}
+
+
+@app.get("/api/status")
+def status():
+    """Everything the dashboard polls, in one call."""
+    return {"stats": db.stats(), "gpus": hardware.gpu_stats(), "settings": db.settings(),
+            "active": [db.get_job(i) for i in manager.running_ids()], "time": time.time()}
+
+
+@app.get("/api/jobs")
+def jobs(view: str = "queue", limit: int = 200, offset: int = 0):
+    statuses = {"queue": ["queued", *ACTIVE], "history": list(FINISHED), "all": None}.get(view)
+    return [summary(j) for j in db.list_jobs(statuses, min(limit, 1000), offset)]
+
+
+@app.get("/api/jobs/{job_id}")
+def job(job_id: int):
+    found = db.get_job(job_id)
+    if not found:
+        raise HTTPException(404, "job not found")
+    return found
+
+
+@app.post("/api/jobs")
+def add_jobs(body: AddJobs):
+    options = {k: v for k, v in body.options.items() if k in config.DEFAULTS}
+    totals = {"found": 0, "added": 0}
+    for path in body.paths:
+        result = scanner.enqueue(db, checked(path), options)
+        totals = {k: totals[k] + result[k] for k in totals}
+    return totals
+
+
+@app.post("/api/jobs/{job_id}/cancel")
+def cancel(job_id: int):
+    if not manager.cancel(job_id):
+        raise HTTPException(409, "job is not queued or running")
+    return {"ok": True}
+
+
+@app.post("/api/jobs/{job_id}/retry")
+def retry(job_id: int):
+    found = db.get_job(job_id)
+    if not found or found["status"] not in FINISHED:
+        raise HTTPException(409, "only finished jobs can be retried")
+    try:
+        st = os.stat(found["path"])
+    except OSError:
+        raise HTTPException(404, "source file no longer exists")
+    db.update_job(job_id, status="queued", progress=0, message="", detail={}, output_size=0, output_path="",
+                  source_size=st.st_size, source_mtime=st.st_mtime, started=None, finished=None)
+    return {"ok": True}
+
+
+@app.delete("/api/jobs/{job_id}")
+def delete_job(job_id: int):
+    found = db.get_job(job_id)
+    if found and found["status"] in ACTIVE:
+        raise HTTPException(409, "cancel the job first")
+    db.delete_job(job_id)
+    return {"ok": True}
+
+
+@app.post("/api/jobs/clear")
+def clear(which: str = "history"):
+    statuses = {"history": FINISHED, "queued": ("queued",)}.get(which)
+    if not statuses:
+        raise HTTPException(400, "which must be history or queued")
+    return {"deleted": db.delete_jobs(statuses)}
+
+
+@app.post("/api/analyze")
+def analyze(body: PathIn):
+    """Inspect one file without converting it."""
+    info = probe(checked(body.path))
+    settings = db.settings()
+    return {"info": info.to_dict(), "classification": classify.classify(info),
+            "audio_estimate": audio.estimate(info), "audio_plan": audio.plan(info, settings["audio_mode"])}
+
+
+@app.get("/api/browse")
+def browse(path: str = ""):
+    if not path:
+        return {"path": "", "parent": None, "entries": [{"name": r, "path": r, "dir": True, "size": 0} for r in config.MEDIA_ROOTS if os.path.isdir(r)]}
+    real = checked(path)
+    if not os.path.isdir(real):
+        raise HTTPException(400, "not a folder")
+    entries = []
+    with os.scandir(real) as it:
+        for e in it:
+            if e.name.startswith("."):
+                continue
+            is_dir = e.is_dir()
+            if not is_dir and os.path.splitext(e.name)[1].lower() not in config.VIDEO_EXTENSIONS:
+                continue
+            entries.append({"name": e.name, "path": e.path, "dir": is_dir, "size": 0 if is_dir else e.stat().st_size})
+    entries.sort(key=lambda x: (not x["dir"], x["name"].lower()))
+    parent = os.path.dirname(real) if real not in [os.path.realpath(r) for r in config.MEDIA_ROOTS] else ""
+    return {"path": real, "parent": parent, "entries": entries}
+
+
+@app.get("/api/settings")
+def get_settings():
+    return db.settings()
+
+
+@app.put("/api/settings")
+def put_settings(changes: dict):
+    try:
+        return db.update_settings(changes)
+    except KeyError as exc:
+        raise HTTPException(400, f"unknown setting {exc}")
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(400, f"invalid value: {exc}")
+
+
+@app.get("/api/watch")
+def watches():
+    return db.watches()
+
+
+@app.post("/api/watch")
+def add_watch(body: WatchIn):
+    path = checked(body.path)
+    if not os.path.isdir(path):
+        raise HTTPException(400, "not a folder")
+    if any(w["path"] == path for w in db.watches()):
+        raise HTTPException(409, "folder is already watched")
+    options = {k: v for k, v in body.options.items() if k in config.DEFAULTS}
+    return {"id": db.add_watch(path, body.interval_minutes, options)}
+
+
+@app.put("/api/watch/{watch_id}")
+def update_watch(watch_id: int, changes: dict):
+    allowed = {k: changes[k] for k in ("interval_minutes", "enabled", "options") if k in changes}
+    if "enabled" in allowed:
+        allowed["enabled"] = int(bool(allowed["enabled"]))
+    if allowed:
+        db.update_watch(watch_id, **allowed)
+    return {"ok": True}
+
+
+@app.post("/api/watch/{watch_id}/scan")
+def scan_watch(watch_id: int):
+    for w in db.watches():
+        if w["id"] == watch_id:
+            result = scanner.enqueue(db, w["path"], w["options"], min_age=scanner.MIN_AGE_SECONDS)
+            db.update_watch(watch_id, last_scan=time.time())
+            return result
+    raise HTTPException(404, "watch folder not found")
+
+
+@app.delete("/api/watch/{watch_id}")
+def delete_watch(watch_id: int):
+    db.delete_watch(watch_id)
+    return {"ok": True}
+
+
+if os.path.isdir(WEB_DIR):
+    @app.get("/")
+    def index():
+        return FileResponse(os.path.join(WEB_DIR, "index.html"))
+
+    app.mount("/", StaticFiles(directory=WEB_DIR), name="web")

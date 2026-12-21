@@ -1,0 +1,45 @@
+"""Runtime configuration: environment for paths, database for user settings."""
+from __future__ import annotations
+
+import os
+
+DATA_DIR = os.environ.get("VC_DATA_DIR", "/config")
+MEDIA_ROOTS = [p for p in os.environ.get("VC_MEDIA_ROOTS", "/media").split(":") if p]
+TEMP_DIR = os.environ.get("VC_TEMP_DIR", os.path.join(DATA_DIR, "tmp"))
+PORT = int(os.environ.get("VC_PORT", "7645"))
+
+VIDEO_EXTENSIONS = {".mkv", ".mp4", ".m4v", ".avi", ".mov", ".ts", ".m2ts", ".wmv", ".mpg", ".mpeg", ".webm", ".flv"}
+
+DEFAULTS: dict = {
+    "codec": "hevc",                 # hevc | av1
+    "hardware": "auto",              # auto | nvidia | intel | vaapi | cpu
+    "cpu_fallback": True,            # use the CPU encoder when the GPU cannot reach the target
+    "vmaf_target": 96.0,             # mean VMAF the output must reach
+    "vmaf_floor": 92.0,              # 1st percentile VMAF the output must reach
+    "sample_margin": 0.5,            # extra VMAF demanded of samples, absorbs sampling error
+    "search_depth": "balanced",      # fast | balanced | thorough
+    "sample_seconds": 6,
+    "min_savings_pct": 10.0,         # skip files whose predicted saving is below this
+    "verify_subsample": 1,           # score every Nth frame in the full-file check
+    "max_attempts": 3,               # full encodes per file before giving up
+    "output_mode": "directory",      # directory | replace
+    "output_dir": "/output",
+    "backup_dir": "",                # replace mode: move originals here instead of deleting
+    "concurrency": 1,
+    "audio_mode": "copy",            # copy | lossless | transparent
+    "audio_offer_pct": 5.0,          # flag audio re-encoding as worthwhile above this share of the file
+    "content_override": "auto",      # auto | animation | live_action
+    "skip_same_codec": False,        # skip sources already in the target codec
+    "schedule_enabled": False,
+    "schedule_start": "00:00",
+    "schedule_end": "23:59",
+    "paused": False,
+    "theme": "system",               # system | dark | light
+}
+
+SEARCH_SAMPLES = {"fast": 4, "balanced": 6, "thorough": 10}
+
+
+def in_media_roots(path: str) -> bool:
+    real = os.path.realpath(path)
+    return any(real == r or real.startswith(os.path.realpath(r).rstrip("/") + "/") for r in MEDIA_ROOTS)

@@ -1,0 +1,155 @@
+"""Encoder definitions and ffmpeg argument construction.
+
+Every encoder is driven in a constant-quality mode with a single integer
+quality parameter ("q", lower is better quality). The search in quality.py
+finds the highest q that still meets the quality target.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+
+from .probe import MediaInfo
+
+VAAPI_DEVICE = "/dev/dri/renderD128"
+
+
+@dataclass(frozen=True)
+class EncoderSpec:
+    name: str        # ffmpeg encoder name
+    codec: str       # hevc | av1
+    vendor: str      # nvidia | intel | vaapi | cpu
+    q_min: int       # best quality the search may use
+    q_max: int       # worst quality the search may use
+    q_start: int     # first value tried
+    label: str
+
+
+SPECS: dict[str, EncoderSpec] = {s.name: s for s in [
+    EncoderSpec("hevc_nvenc", "hevc", "nvidia", 14, 38, 26, "NVIDIA NVENC"),
+    EncoderSpec("av1_nvenc", "av1", "nvidia", 18, 50, 32, "NVIDIA NVENC"),
+    EncoderSpec("hevc_qsv", "hevc", "intel", 14, 36, 24, "Intel Quick Sync"),
+    EncoderSpec("av1_qsv", "av1", "intel", 14, 40, 26, "Intel Quick Sync"),
+    EncoderSpec("hevc_vaapi", "hevc", "vaapi", 14, 36, 24, "VAAPI (AMD/Intel)"),
+    EncoderSpec("av1_vaapi", "av1", "vaapi", 40, 200, 110, "VAAPI (AMD/Intel)"),
+    EncoderSpec("libx265", "hevc", "cpu", 12, 30, 20, "CPU x265"),
+    EncoderSpec("libsvtav1", "av1", "cpu", 14, 45, 28, "CPU SVT-AV1"),
+]}
+
+# Order in which hardware is preferred when several encoders work.
+VENDOR_PRIORITY = ["nvidia", "intel", "vaapi", "cpu"]
+
+
+@dataclass(frozen=True)
+class Candidate:
+    """One encoder configuration that the search evaluates."""
+    encoder: str
+    label: str
+    opts: tuple = field(default_factory=tuple)  # extra ffmpeg args specific to this candidate
+
+    @property
+    def spec(self) -> EncoderSpec:
+        return SPECS[self.encoder]
+
+
+def candidates(encoder: str, depth: str, animation: bool) -> list[Candidate]:
+    """Configurations to compare, most likely winner first.
+
+    depth: fast (1 candidate), balanced (2), thorough (all).
+    """
+    c: list[Candidate] = []
+    if encoder == "hevc_nvenc":
+        aq = ("-spatial-aq", "1", "-temporal-aq", "1", "-aq-strength", "6" if animation else "8")
+        look = ("-rc-lookahead", "32")
+        c = [
+            Candidate(encoder, "3 B-frames, middle reference", ("-bf", "3", "-b_ref_mode", "middle") + look + aq),
+            Candidate(encoder, "5 B-frames, middle reference", ("-bf", "5", "-b_ref_mode", "middle") + look + aq),
+            Candidate(encoder, "4 B-frames, each as reference", ("-bf", "4", "-b_ref_mode", "each") + look + aq),
+            Candidate(encoder, "3 B-frames, no temporal AQ", ("-bf", "3", "-b_ref_mode", "middle") + look + ("-spatial-aq", "1")),
+            Candidate(encoder, "no B-frames", ("-bf", "0") + look + aq),
+        ]
+        if animation:  # long B-frame runs pay off most on animation
+            c[0], c[1] = c[1], c[0]
+    elif encoder == "av1_nvenc":
+        look = ("-rc-lookahead", "32")
+        c = [
+            Candidate(encoder, "spatial and temporal AQ", look + ("-spatial-aq", "1", "-temporal-aq", "1")),
+            Candidate(encoder, "spatial AQ only", look + ("-spatial-aq", "1")),
+            Candidate(encoder, "no AQ", look),
+        ]
+    elif encoder == "hevc_qsv":
+        c = [
+            Candidate(encoder, "7 B-frames, pyramid", ("-bf", "7", "-b_strategy", "1", "-refs", "4", "-extbrc", "1", "-look_ahead_depth", "40")),
+            Candidate(encoder, "3 B-frames", ("-bf", "3", "-b_strategy", "1", "-refs", "4", "-extbrc", "1", "-look_ahead_depth", "40")),
+            Candidate(encoder, "no B-frames", ("-bf", "0", "-refs", "4")),
+        ]
+    elif encoder == "av1_qsv":
+        c = [
+            Candidate(encoder, "lookahead 40", ("-extbrc", "1", "-look_ahead_depth", "40")),
+            Candidate(encoder, "default", ()),
+        ]
+    elif encoder == "hevc_vaapi":
+        c = [
+            Candidate(encoder, "2 B-frames", ("-bf", "2")),
+            Candidate(encoder, "no B-frames", ("-bf", "0")),
+        ]
+    elif encoder == "av1_vaapi":
+        c = [Candidate(encoder, "default", ())]
+    elif encoder == "libx265":
+        tune = ("-tune", "animation") if animation else ()
+        c = [
+            Candidate(encoder, "preset slow", ("-preset", "slow") + tune),
+            Candidate(encoder, "preset slow, 8 B-frames", ("-preset", "slow", "-x265-params", "bframes=8") + tune),
+        ]
+    elif encoder == "libsvtav1":
+        c = [
+            Candidate(encoder, "preset 6", ("-preset", "6")),
+            Candidate(encoder, "preset 4", ("-preset", "4")),
+        ]
+    else:
+        raise ValueError(f"unknown encoder {encoder}")
+    count = {"fast": 1, "balanced": 2, "thorough": len(c)}.get(depth, 2)
+    return c[:count]
+
+
+@dataclass
+class VideoArgs:
+    pre_input: list[str]   # placed before -i
+    filters: list[str]     # -vf chain entries
+    codec: list[str]       # encoder and its options
+
+
+def video_args(cand: Candidate, q: int, info: MediaInfo) -> VideoArgs:
+    """ffmpeg arguments for encoding the primary video stream in 10-bit."""
+    enc = cand.encoder
+    gop = str(max(24, min(600, int(round((info.fps or 24) * 10)))))
+    pre: list[str] = []
+    vf: list[str] = []
+    a: list[str] = ["-c:v:0", enc]
+
+    if enc in ("hevc_nvenc", "av1_nvenc"):
+        a += ["-preset", "p7", "-tune", "hq", "-rc", "vbr", "-cq", str(q), "-b:v", "0", "-pix_fmt", "p010le"]
+        if enc == "hevc_nvenc":
+            a += ["-profile:v", "main10"]
+    elif enc in ("hevc_qsv", "av1_qsv"):
+        a += ["-preset", "veryslow", "-global_quality", str(q), "-pix_fmt", "p010le"]
+        if enc == "hevc_qsv":
+            a += ["-profile:v", "main10"]
+    elif enc in ("hevc_vaapi", "av1_vaapi"):
+        pre += ["-vaapi_device", VAAPI_DEVICE]
+        vf += ["format=p010", "hwupload"]
+        a += ["-rc_mode", "CQP", "-qp" if enc == "hevc_vaapi" else "-global_quality", str(q)]
+        if enc == "hevc_vaapi":
+            a += ["-profile:v", "main10"]
+    elif enc == "libx265":
+        a += ["-crf", str(q), "-pix_fmt", "yuv420p10le"]
+    elif enc == "libsvtav1":
+        a += ["-crf", str(q), "-pix_fmt", "yuv420p10le"]
+
+    a += list(cand.opts)
+    a += ["-g", gop]
+    # Carry colour description through unchanged.
+    for flag, value in (("-color_range", info.color_range), ("-colorspace", info.color_space),
+                        ("-color_trc", info.color_transfer), ("-color_primaries", info.color_primaries)):
+        if value and value != "unknown":
+            a += [flag, value]
+    return VideoArgs(pre, vf, a)

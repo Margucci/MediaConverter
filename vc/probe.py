@@ -1,0 +1,196 @@
+"""Source inspection with ffprobe."""
+from __future__ import annotations
+
+import json
+import os
+from dataclasses import asdict, dataclass, field
+from fractions import Fraction
+
+from .tools import FFPROBE, run
+
+LOSSLESS_AUDIO = {"flac", "truehd", "mlp", "alac", "wavpack", "tta"}
+TAG_MARKER = "VC_VERSION"  # global tag written to every file this app produces
+
+
+@dataclass
+class AudioStream:
+    index: int
+    codec: str
+    profile: str
+    channels: int
+    layout: str
+    sample_rate: int
+    bitrate: int  # bits per second, 0 when unknown
+    language: str
+    title: str
+
+    @property
+    def lossless(self) -> bool:
+        return (
+            self.codec in LOSSLESS_AUDIO
+            or self.codec.startswith("pcm_")
+            or (self.codec == "dts" and "MA" in self.profile)
+        )
+
+    @property
+    def object_audio(self) -> bool:
+        """Atmos or DTS:X. Re-encoding these drops the object metadata."""
+        return "Atmos" in self.profile or "DTS:X" in self.profile
+
+
+@dataclass
+class MediaInfo:
+    path: str
+    size: int
+    duration: float
+    container: str
+    # primary video stream
+    v_index: int = -1
+    codec: str = ""
+    profile: str = ""
+    width: int = 0
+    height: int = 0
+    pix_fmt: str = ""
+    bit_depth: int = 8
+    fps: float = 0.0
+    interlaced: bool = False
+    color_range: str = ""
+    color_space: str = ""
+    color_transfer: str = ""
+    color_primaries: str = ""
+    video_bitrate: int = 0
+    frames: int = 0
+    hdr: str = "sdr"  # sdr | hdr10 | hdr10plus | hlg | dv
+    dv_profile: int = 0
+    has_static_hdr_metadata: bool = False
+    audio: list[AudioStream] = field(default_factory=list)
+    subtitles: list[dict] = field(default_factory=list)
+    attachments: int = 0
+    chapters: int = 0
+    other_video: int = 0  # cover art and secondary video streams
+    data_streams: int = 0
+    converted_by: str = ""  # value of the VC_VERSION tag when present
+
+    def to_dict(self) -> dict:
+        return asdict(self)
+
+
+def _int(value, default=0) -> int:
+    try:
+        return int(float(value))
+    except (TypeError, ValueError):
+        return default
+
+
+def _rate(value: str) -> float:
+    try:
+        return float(Fraction(value))
+    except (ValueError, ZeroDivisionError, TypeError):
+        return 0.0
+
+
+def _tag(tags: dict, *names: str) -> str:
+    lowered = {k.lower(): v for k, v in (tags or {}).items()}
+    for name in names:
+        if name.lower() in lowered:
+            return str(lowered[name.lower()])
+    return ""
+
+
+def probe(path: str) -> MediaInfo:
+    out = run([
+        FFPROBE, "-v", "error", "-show_format", "-show_streams", "-show_chapters",
+        "-of", "json", path,
+    ], timeout=120).stdout
+    data = json.loads(out)
+    fmt = data.get("format", {})
+    info = MediaInfo(
+        path=path,
+        size=_int(fmt.get("size")) or os.path.getsize(path),
+        duration=float(fmt.get("duration") or 0.0),
+        container=fmt.get("format_name", ""),
+        chapters=len(data.get("chapters", [])),
+        converted_by=_tag(fmt.get("tags", {}), TAG_MARKER),
+    )
+    known_audio_bits = 0
+    for s in data.get("streams", []):
+        kind = s.get("codec_type")
+        tags = s.get("tags", {})
+        disp = s.get("disposition", {})
+        if kind == "video":
+            if disp.get("attached_pic") or info.v_index >= 0:
+                info.other_video += 1
+                continue
+            info.v_index = s["index"]
+            info.codec = s.get("codec_name", "")
+            info.profile = s.get("profile", "")
+            info.width, info.height = _int(s.get("width")), _int(s.get("height"))
+            info.pix_fmt = s.get("pix_fmt", "")
+            info.bit_depth = _int(s.get("bits_per_raw_sample")) or (10 if "10" in info.pix_fmt else 12 if "12" in info.pix_fmt else 8)
+            info.fps = _rate(s.get("avg_frame_rate")) or _rate(s.get("r_frame_rate"))
+            info.interlaced = s.get("field_order", "progressive") not in ("progressive", "unknown", "")
+            info.color_range = s.get("color_range", "")
+            info.color_space = s.get("color_space", "")
+            info.color_transfer = s.get("color_transfer", "")
+            info.color_primaries = s.get("color_primaries", "")
+            info.video_bitrate = _int(s.get("bit_rate")) or _int(_tag(tags, "BPS"))
+            info.frames = _int(s.get("nb_frames")) or _int(_tag(tags, "NUMBER_OF_FRAMES"))
+            for sd in s.get("side_data_list", []):
+                if "DOVI" in sd.get("side_data_type", ""):
+                    info.hdr, info.dv_profile = "dv", _int(sd.get("dv_profile"))
+        elif kind == "audio":
+            a = AudioStream(
+                index=s["index"], codec=s.get("codec_name", ""), profile=s.get("profile", ""),
+                channels=_int(s.get("channels")), layout=s.get("channel_layout", ""),
+                sample_rate=_int(s.get("sample_rate")),
+                bitrate=_int(s.get("bit_rate")) or _int(_tag(tags, "BPS")),
+                language=_tag(tags, "language"), title=_tag(tags, "title"),
+            )
+            known_audio_bits += a.bitrate
+            info.audio.append(a)
+        elif kind == "subtitle":
+            info.subtitles.append({"index": s["index"], "codec": s.get("codec_name", ""),
+                                   "language": _tag(tags, "language"), "title": _tag(tags, "title")})
+        elif kind == "attachment":
+            info.attachments += 1
+        else:
+            info.data_streams += 1
+
+    if info.v_index < 0:
+        raise ValueError("no video stream found")
+    if not info.video_bitrate and info.duration > 0:
+        total = info.size * 8 / info.duration
+        info.video_bitrate = max(0, int(total - known_audio_bits))
+    if not info.frames and info.duration and info.fps:
+        info.frames = int(round(info.duration * info.fps))
+
+    if info.hdr != "dv":
+        if info.color_transfer == "arib-std-b67":
+            info.hdr = "hlg"
+        elif info.color_transfer == "smpte2084":
+            info.hdr = "hdr10"
+    if info.color_transfer == "smpte2084":
+        _inspect_first_frame(info)
+    return info
+
+
+def _inspect_first_frame(info: MediaInfo) -> None:
+    """HDR10 static metadata and HDR10+ dynamic metadata live in frame side data."""
+    try:
+        out = run([
+            FFPROBE, "-v", "error", "-select_streams", f"{info.v_index}",
+            "-read_intervals", "%+#1", "-show_frames", "-show_entries", "frame=side_data_list",
+            "-of", "json", info.path,
+        ], timeout=120).stdout
+        frames = json.loads(out).get("frames", [])
+    except Exception:
+        return
+    for frame in frames:
+        for sd in frame.get("side_data_list", []):
+            kind = sd.get("side_data_type", "")
+            if "Mastering display" in kind or "Content light level" in kind:
+                info.has_static_hdr_metadata = True
+            if "2094-40" in kind and info.hdr == "hdr10":
+                info.hdr = "hdr10plus"
+            if "Dolby Vision" in kind and info.hdr != "dv":
+                info.hdr = "dv"
