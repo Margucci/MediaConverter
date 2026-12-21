@@ -1,0 +1,74 @@
+"""End-to-end run with the CPU encoder. Needs ffmpeg with libx265 and libvmaf on PATH."""
+import os
+import subprocess
+import threading
+
+import pytest
+
+from vc import config, hardware
+from vc.tools import FFMPEG
+
+pytestmark = pytest.mark.skipif(not hardware.has_libvmaf(), reason="ffmpeg with libvmaf is required")
+
+
+@pytest.fixture()
+def env(tmp_path, monkeypatch):
+    media, out, cfg = tmp_path / "media" / "Show", tmp_path / "out", tmp_path / "cfg"
+    media.mkdir(parents=True)
+    monkeypatch.setattr(config, "DATA_DIR", str(cfg))
+    monkeypatch.setattr(config, "TEMP_DIR", str(cfg / "tmp"))
+    monkeypatch.setattr(config, "MEDIA_ROOTS", [str(tmp_path / "media")])
+    (tmp_path / "s.srt").write_text("1\n00:00:01,000 --> 00:00:04,000\nHello\n")
+    (tmp_path / "font.ttf").write_text("not a real font")
+    src = media / "Episode 01.mkv"
+    subprocess.run([
+        FFMPEG, "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=320x180:r=24:d=24",
+        "-f", "lavfi", "-i", "sine=f=440:d=24", "-f", "lavfi", "-i", "sine=f=880:d=24", "-i", str(tmp_path / "s.srt"),
+        "-map", "0", "-map", "1", "-map", "2", "-map", "3", "-c:v", "libx264", "-preset", "veryfast", "-b:v", "3M",
+        "-c:a:0", "flac", "-c:a:1", "ac3", "-c:s", "srt", "-metadata:s:a:0", "language=eng", "-metadata:s:a:1", "language=jpn",
+        "-attach", str(tmp_path / "font.ttf"), "-metadata:s:t", "mimetype=application/x-truetype-font", str(src),
+    ], check=True)
+    return src, out, cfg
+
+
+def run_job(src, settings):
+    from vc.db import Database
+    from vc.pipeline import Pipeline
+    db = Database()
+    db.update_settings({"search_depth": "fast", "sample_seconds": 3, "hardware": "cpu", **settings})
+    job_id = db.add_job(str(src), root=os.path.dirname(os.path.dirname(str(src))))
+    Pipeline(db, db.claim_next(), db.settings(), threading.Event()).run()
+    return db, db.get_job(job_id)
+
+
+def test_converts_verifies_and_keeps_every_track(env):
+    src, out, _ = env
+    db, job = run_job(src, {"output_dir": str(out)})
+    assert job["status"] == "done", job["message"]
+    assert job["output_path"] == str(out / "Show" / "Episode 01.mkv") and os.path.exists(job["output_path"])
+    assert src.exists(), "directory mode must leave the source in place"
+    assert 0 < job["output_size"] < job["source_size"]
+    assert all(c["ok"] for c in job["detail"]["checks"])
+    assert job["detail"]["result"]["vmaf_mean"] >= 96
+    # A converted file is recognised and not converted twice.
+    second = db.add_job(job["output_path"])
+    from vc.pipeline import Pipeline
+    Pipeline(db, db.claim_next(), db.settings(), threading.Event()).run()
+    assert db.get_job(second)["status"] == "skipped"
+
+
+def test_replace_mode_swaps_the_original(env):
+    src, _, _ = env
+    before = src.stat().st_size
+    _, job = run_job(src, {"output_mode": "replace"})
+    assert job["status"] == "done", job["message"]
+    assert src.exists() and src.stat().st_size == job["output_size"] < before
+    assert not [p for p in os.listdir(src.parent) if p.endswith(".vcpart")]
+
+
+def test_unreachable_target_keeps_the_original(env):
+    src, out, _ = env
+    before = src.stat().st_size
+    _, job = run_job(src, {"output_dir": str(out), "vmaf_target": 100.0, "sample_margin": 5.0})
+    assert job["status"] == "failed" and "Original kept" in job["message"]
+    assert src.stat().st_size == before and not out.exists()

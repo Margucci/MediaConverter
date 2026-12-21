@@ -1,0 +1,26 @@
+# TrueNAS: Apps > Discover Apps > Custom App > (three-dot menu) Install via YAML.
+# Replace the three /mnt/... paths with your own datasets.
+services:
+  videoconverter:
+    image: ghcr.io/margucci/videoconverter:develop   # switch to :latest once main carries a release
+    container_name: videoconverter
+    restart: unless-stopped
+    ports:
+      - "7645:7645"
+    environment:
+      TZ: America/Toronto
+    volumes:
+      - /mnt/POOL/apps/videoconverter:/config   # database and temporary samples
+      - /mnt/POOL/media:/media                  # library (read-write is needed for replace mode)
+      - /mnt/POOL/converted:/output             # used while output handling is "Write to output folder"
+    # NVIDIA GPU
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+    # Intel or AMD GPU: remove the deploy block above and uncomment the lines below.
+    # devices:
+    #   - /dev/dri:/dev/dri

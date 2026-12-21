@@ -8,7 +8,7 @@ from dataclasses import asdict, dataclass
 
 from .encoders import Candidate, video_args
 from .probe import MediaInfo
-from .tools import run_ffmpeg
+from .tools import FFMPEG_VMAF, run_ffmpeg
 
 THREADS = max(1, (os.cpu_count() or 2))
 
@@ -52,7 +52,7 @@ def vmaf_frames(distorted: str, reference: str, info: MediaInfo, workdir: str,
     )
     try:
         run_ffmpeg(["-i", distorted, "-i", reference, "-lavfi", graph, "-f", "null", "-"],
-                   duration=duration, on_progress=on_progress, cancel=cancel)
+                   duration=duration, on_progress=on_progress, cancel=cancel, binary=FFMPEG_VMAF)
         with open(log) as fh:
             data = json.load(fh)
     finally:

@@ -7,7 +7,7 @@ import threading
 
 from .encoders import SPECS, VENDOR_PRIORITY, Candidate, video_args
 from .probe import MediaInfo
-from .tools import FFMPEG, ToolError, run
+from .tools import FFMPEG, FFMPEG_VMAF, ToolError, run
 
 _lock = threading.Lock()
 _cache: dict[str, dict] | None = None
@@ -58,7 +58,7 @@ def pick_encoders(codec: str, preference: str = "auto") -> list[str]:
 
 def has_libvmaf() -> bool:
     try:
-        out = run([FFMPEG, "-hide_banner", "-filters"], timeout=30).stdout
+        out = run([FFMPEG_VMAF, "-hide_banner", "-filters"], timeout=30).stdout
         return " libvmaf " in out
     except Exception:
         return False

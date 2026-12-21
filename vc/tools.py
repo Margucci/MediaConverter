@@ -6,6 +6,9 @@ import subprocess
 
 FFMPEG = os.environ.get("VC_FFMPEG", "ffmpeg")
 FFPROBE = os.environ.get("VC_FFPROBE", "ffprobe")
+# Quality measurement may use a different ffmpeg build: the hardware-enabled
+# build in the image has no libvmaf, so a second static build provides it.
+FFMPEG_VMAF = os.environ.get("VC_FFMPEG_VMAF", FFMPEG)
 
 
 class ToolError(RuntimeError):
@@ -27,7 +30,7 @@ class Cancelled(Exception):
     pass
 
 
-def run_ffmpeg(args: list[str], duration: float = 0.0, on_progress=None, cancel=None) -> None:
+def run_ffmpeg(args: list[str], duration: float = 0.0, on_progress=None, cancel=None, binary: str | None = None) -> None:
     """Run ffmpeg with machine-readable progress.
 
     on_progress(fraction, fps, speed) is called about once a second.
@@ -35,7 +38,7 @@ def run_ffmpeg(args: list[str], duration: float = 0.0, on_progress=None, cancel=
     """
     import tempfile
 
-    cmd = [FFMPEG, "-hide_banner", "-nostdin", "-y", "-v", "error", "-nostats", "-progress", "pipe:1", *args]
+    cmd = [binary or FFMPEG, "-hide_banner", "-nostdin", "-y", "-v", "error", "-nostats", "-progress", "pipe:1", *args]
     with tempfile.TemporaryFile(mode="w+", errors="replace") as err:
         proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=err, text=True, errors="replace")
         fps = speed = 0.0

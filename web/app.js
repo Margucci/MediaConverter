@@ -1,0 +1,416 @@
+"use strict";
+/* Video Converter web UI. No build step, no dependencies.
+   All text from the server (file names, messages) is set through textContent. */
+
+const $ = (sel) => document.querySelector(sel);
+const main = $("#main");
+const state = { view: "queue", status: null, jobs: [], browsePath: "", selected: new Set(), timer: null };
+
+// ---------- helpers ----------
+function h(tag, attrs, ...children) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (v === null || v === undefined || v === false) continue;
+    if (k === "class") el.className = v;
+    else if (k.startsWith("on")) el.addEventListener(k.slice(2), v);
+    else if (k === "style") el.style.cssText = v;
+    else el.setAttribute(k, v === true ? "" : v);
+  }
+  for (const c of children.flat()) {
+    if (c === null || c === undefined || c === false) continue;
+    el.append(c.nodeType ? c : document.createTextNode(String(c)));
+  }
+  return el;
+}
+
+async function api(path, method = "GET", body) {
+  const res = await fetch("/api" + path, {
+    method, headers: body ? { "Content-Type": "application/json" } : {}, body: body ? JSON.stringify(body) : undefined,
+  });
+  if (!res.ok) {
+    let detail = res.statusText;
+    try { detail = (await res.json()).detail || detail; } catch (e) { /* not JSON */ }
+    throw new Error(detail);
+  }
+  return res.json();
+}
+
+function toast(text) {
+  const t = $("#toast");
+  t.textContent = text;
+  t.classList.add("show");
+  clearTimeout(toast.timer);
+  toast.timer = setTimeout(() => t.classList.remove("show"), 3500);
+}
+const guard = (fn) => async (...a) => { try { await fn(...a); } catch (e) { toast(e.message); } };
+
+function bytes(n) {
+  if (!n) return "0 B";
+  const units = ["B", "KB", "MB", "GB", "TB"];
+  const i = Math.min(units.length - 1, Math.floor(Math.log(Math.abs(n)) / Math.log(1024)));
+  return (n / 1024 ** i).toFixed(i < 2 ? 0 : 2) + " " + units[i];
+}
+const mbps = (bps) => (bps ? (bps / 1e6).toFixed(1) + " Mb/s" : "n/a");
+const base = (p) => p.split("/").pop();
+const pad = (n) => String(n).padStart(2, "0");
+function clock(sec) {
+  sec = Math.max(0, Math.round(sec));
+  return `${pad(Math.floor(sec / 3600))}:${pad(Math.floor((sec % 3600) / 60))}:${pad(sec % 60)}`;
+}
+
+const STAGES = ["analyzing", "sampling", "encoding", "verifying", "finalizing"];
+const STAGE_LABEL = ["Analyze", "Sample", "Encode", "Verify", "Finalize"];
+const CODEC = { hevc: "HEVC", av1: "AV1", h264: "H.264", mpeg2video: "MPEG-2", vc1: "VC-1", mpeg4: "MPEG-4" };
+const codecName = (c) => CODEC[c] || (c || "").toUpperCase();
+
+function statusCell(job) {
+  const s = job.status;
+  if (STAGES.includes(s)) return h("span", { class: "st run" }, `● ${STAGE_LABEL[STAGES.indexOf(s)]} ${Math.round(job.progress * 100)}%`);
+  if (s === "queued") return h("span", { class: "st wait" }, "○ Standby");
+  if (s === "done") return h("span", { class: "st ok" }, `✓ Verified −${Math.round(100 * (1 - job.output_size / job.source_size))}%`);
+  if (s === "skipped") return h("span", { class: "st skip" }, "■ Kept original");
+  if (s === "cancelled") return h("span", { class: "st wait" }, "■ Cancelled");
+  return h("span", { class: "st bad" }, "✗ Failed");
+}
+
+function conversion(job, settings) {
+  const src = job.detail.source;
+  const target = codecName(job.options.codec || (settings && settings.codec) || "hevc");
+  return src ? `${codecName(src.codec)} → ${target} 10-bit` : `→ ${target} 10-bit`;
+}
+function qualityText(job) {
+  const d = job.detail;
+  if (d.result) return `VMAF ${d.result.vmaf_mean.toFixed(1)}`;
+  if (d.prediction) return `est. ${d.prediction.sample_vmaf.toFixed(1)}`;
+  return "pending";
+}
+
+// ---------- header ----------
+function renderHeader() {
+  const st = state.status;
+  const active = st ? st.active.filter(Boolean).length : 0;
+  const paused = st && st.settings.paused;
+  $("#tally").classList.toggle("live", active > 0);
+  const on = $("#onair");
+  on.classList.toggle("live", active > 0);
+  on.textContent = active ? `On air · ${active} encode${active > 1 ? "s" : ""}` : paused ? "Paused" : "Standby";
+  document.querySelectorAll(".nav a").forEach((a) => {
+    const current = a.dataset.view === state.view;
+    a.classList.toggle("on", current);
+    if (current) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current");
+  });
+  const theme = st ? st.settings.theme : "system";
+  if (theme === "system") document.documentElement.removeAttribute("data-theme");
+  else document.documentElement.setAttribute("data-theme", theme);
+}
+
+// ---------- queue view ----------
+function programPanel(job, n, settings) {
+  const idx = STAGES.indexOf(job.status);
+  const d = job.detail;
+  const pct = Math.round(job.progress * 100);
+  const src = d.source || {};
+  const live = d.live || {};
+  let eta = "";
+  if ((job.status === "encoding" || job.status === "verifying") && live.speed > 0 && src.duration) {
+    eta = "ETA " + clock((src.duration * (1 - job.progress)) / live.speed);
+  }
+  const encoder = d.prediction ? d.prediction.encoder.replace("_", " ").toUpperCase() : "";
+  return h("section", { class: "panel program" },
+    h("div", { class: "between label" }, h("span", {}, `Program · Channel ${n}`),
+      h("span", { class: "accent" }, [codecName(job.options.codec || settings.codec) + " 10-bit", encoder].filter(Boolean).join(" · "))),
+    h("div", { class: "file mono" }, base(job.path)),
+    h("div", { class: "stages" }, STAGE_LABEL.map((name, i) => h("div", { class: "stage" + (i < idx ? " done" : i === idx ? " now" : "") }, name))),
+    h("div", { class: "meter" },
+      h("div", { class: "big mono" }, pct, h("small", {}, "%")),
+      h("div", { class: "bars" },
+        h("div", { class: "seg", role: "progressbar", "aria-valuenow": pct, "aria-valuemin": 0, "aria-valuemax": 100 }, h("i", { style: `width:${pct}%` })),
+        h("div", { class: "between mono", style: "font-size:13px" },
+          h("span", {}, src.duration ? `${clock(src.duration * (job.status === "encoding" ? job.progress : 0))} / ${clock(src.duration)}` : ""),
+          h("span", {}, eta)))),
+    h("div", { class: "msg" }, job.message),
+    h("div", { class: "stats" },
+      h("div", { class: "stat" }, h("span", { class: "label" }, "Speed"), h("b", {}, live.fps ? `${Math.round(live.fps)} fps` : "n/a")),
+      h("div", { class: "stat" }, h("span", { class: "label" }, "Source"), h("b", {}, mbps(src.video_bitrate))),
+      h("div", { class: "stat" }, h("span", { class: "label" }, "Predicted saving"), h("b", {}, d.prediction ? `${d.prediction.predicted_saving_pct}%` : "n/a")),
+      h("div", { class: "stat" }, h("span", { class: "label" }, "Target"), h("b", {}, `VMAF ${settings.vmaf_target}`))),
+    h("div", { class: "actions" },
+      h("button", { class: "quiet small", onclick: guard(() => api(`/jobs/${job.id}/cancel`, "POST").then(refresh)) }, "Cancel"),
+      h("button", { class: "quiet small", onclick: () => showJob(job.id) }, "Details")));
+}
+
+function gauge(label, value, pct) {
+  return h("div", { class: "gauge" },
+    h("div", { class: "between" }, h("span", { class: "label", style: "color:var(--text)" }, label), h("span", { class: "mono", style: "font-size:13px" }, value)),
+    h("div", { class: "track" }, h("i", { style: `width:${Math.max(0, Math.min(100, pct || 0))}%` })));
+}
+
+function sidePanel(st) {
+  const gpu = st.gpus[0];
+  const counts = st.stats.counts;
+  const total = Object.values(counts).reduce((a, b) => a + b, 0);
+  const kids = [];
+  if (gpu) {
+    kids.push(h("div", { class: "label" }, `GPU · ${gpu.name}`),
+      gauge("Encoder load", gpu.encoder_load === null ? "n/a" : `${gpu.encoder_load}%`, gpu.encoder_load),
+      gauge("VRAM", `${(gpu.mem_used_mb / 1024).toFixed(1)} / ${(gpu.mem_total_mb / 1024).toFixed(0)} GB`, 100 * gpu.mem_used_mb / gpu.mem_total_mb),
+      gauge("Temperature", `${gpu.temp_c} °C`, gpu.temp_c));
+  } else {
+    kids.push(h("div", { class: "label" }, "GPU"), h("div", { class: "msg" }, "No live GPU telemetry. Telemetry is available for NVIDIA cards; encoder availability is listed under Settings."));
+  }
+  kids.push(h("div", { class: "recovered" },
+    h("span", { class: "label" }, "Space recovered"), h("b", {}, bytes(st.stats.saved_bytes)),
+    h("span", {}, `${(counts.done || 0).toLocaleString()} converted · ${(counts.skipped || 0).toLocaleString()} kept · ${(counts.failed || 0).toLocaleString()} failed · ${total.toLocaleString()} total`)));
+  return h("aside", { class: "panel side" }, kids);
+}
+
+function jobTable(jobs, settings, history) {
+  if (!jobs.length) return h("div", { class: "empty" }, history ? "Nothing has finished yet." : "The queue is empty. Add files or folders to begin.");
+  const rows = jobs.map((job, i) => h("tr", { class: "click", onclick: () => showJob(job.id) },
+    h("td", { class: "mono", style: "font-size:13px" }, pad(i + 1)),
+    h("td", { class: "name" }, base(job.path)),
+    h("td", {}, conversion(job, settings)),
+    h("td", { class: "mono", style: "font-size:13px" }, qualityText(job)),
+    h("td", {}, statusCell(job), history && job.status !== "done" ? h("div", { class: "msg", style: "max-width:340px" }, job.message) : null),
+    h("td", {}, h("div", { class: "actions" },
+      history
+        ? [h("button", { class: "quiet small", onclick: guard((e) => { e.stopPropagation(); return api(`/jobs/${job.id}/retry`, "POST").then(refresh); }) }, "Retry"),
+           h("button", { class: "quiet small", "aria-label": "Remove from history", onclick: guard((e) => { e.stopPropagation(); return api(`/jobs/${job.id}`, "DELETE").then(refresh); }) }, "Remove")]
+        : h("button", { class: "quiet small", onclick: guard((e) => { e.stopPropagation(); return api(`/jobs/${job.id}/cancel`, "POST").then(refresh); }) }, "Cancel")))));
+  return h("div", { class: "scroll" }, h("table", {},
+    h("thead", {}, h("tr", {}, ["#", "File", "Conversion", "Quality", "Status", ""].map((t) => h("th", { scope: "col" }, t)))),
+    h("tbody", {}, rows)));
+}
+
+function viewQueue() {
+  const st = state.status;
+  if (!st) return [h("div", { class: "panel empty" }, "Connecting…")];
+  const active = st.active.filter(Boolean);
+  const programs = active.length
+    ? active.map((job, i) => programPanel(job, i + 1, st.settings))
+    : [h("section", { class: "panel program" }, h("div", { class: "label" }, "Program"),
+        h("div", { class: "empty" }, st.settings.paused ? "The queue is paused." : "No encode is running."))];
+  return [
+    h("div", { class: "row" }, h("div", { style: "flex:3 1 560px;min-width:0;display:flex;flex-direction:column;gap:14px" }, programs), sidePanel(st)),
+    h("section", { class: "panel block" },
+      h("div", { class: "between" },
+        h("span", { class: "label" }, `Rundown · ${state.jobs.length} item${state.jobs.length === 1 ? "" : "s"}`),
+        h("div", { class: "actions" },
+          h("button", { class: "quiet", onclick: guard(() => api("/settings", "PUT", { paused: !st.settings.paused }).then(refresh)) }, st.settings.paused ? "Resume queue" : "Pause queue"),
+          h("button", { class: "quiet", onclick: guard(() => api("/jobs/clear?which=queued", "POST").then(refresh)) }, "Clear waiting"),
+          h("button", { onclick: () => { location.hash = "library"; } }, "+ Add files or folders"))),
+      jobTable(state.jobs, st.settings, false)),
+  ];
+}
+
+// ---------- history ----------
+function viewHistory() {
+  const st = state.status;
+  return [h("section", { class: "panel block" },
+    h("div", { class: "between" }, h("span", { class: "label" }, `History · ${state.jobs.length} shown`),
+      h("button", { class: "quiet", onclick: guard(() => api("/jobs/clear?which=history", "POST").then(refresh)) }, "Clear history")),
+    jobTable(state.jobs, st ? st.settings : null, true))];
+}
+
+// ---------- job detail dialog ----------
+function openDialog(...children) {
+  const body = $("#dialog-body");
+  body.replaceChildren(...children, h("div", { class: "actions", style: "margin-top:18px;justify-content:flex-end" },
+    h("button", { class: "quiet", onclick: () => $("#dialog").close() }, "Close")));
+  if (!$("#dialog").open) $("#dialog").showModal();
+}
+const kv = (pairs) => h("div", { class: "kv" }, pairs.filter((p) => p[1] !== undefined && p[1] !== null && p[1] !== "").map(([k, v]) => h("div", {}, h("span", {}, k), String(v))));
+
+const showJob = guard(async (id) => {
+  const job = await api(`/jobs/${id}`);
+  const d = job.detail;
+  const src = d.source || {};
+  const parts = [h("h2", { class: "mono" }, base(job.path)), h("div", { class: "msg" }, job.path), h("div", { style: "margin-top:8px" }, statusCell(job), " ", h("span", { class: "msg" }, job.message))];
+  if (d.source) {
+    parts.push(h("h3", {}, "Source"), kv([["Video", `${codecName(src.codec)} ${src.width}×${src.height} ${src.bit_depth}-bit`], ["Frame rate", src.fps], ["Video bitrate", mbps(src.video_bitrate)],
+      ["Dynamic range", (src.hdr || "").toUpperCase()], ["Content", d.content ? d.content.replace("_", " ") : ""], ["Size", bytes(job.source_size)],
+      ["Tracks", `${src.audio_tracks} audio, ${src.subtitle_tracks} subtitle, ${src.attachments} attachments, ${src.chapters} chapters`]]));
+  }
+  if (d.prediction) parts.push(h("h3", {}, "Chosen settings"), kv([["Encoder", d.prediction.encoder], ["Configuration", d.prediction.config], ["Quality parameter", d.prediction.q], ["Sample VMAF", d.prediction.sample_vmaf], ["Predicted size", bytes(d.prediction.predicted_size)], ["Predicted saving", d.prediction.predicted_saving_pct + "%"]]));
+  if (d.result) parts.push(h("h3", {}, "Result"), kv([["Output size", bytes(job.output_size)], ["Saving", d.result.saving_pct + "%"], ["VMAF mean", d.result.vmaf_mean], ["VMAF 1% low", d.result.vmaf_p1], ["Output", job.output_path]]));
+  if (d.audio_offer) parts.push(h("h3", {}, "Audio"), h("div", { class: "msg" }, `Re-encoding the lossless audio would save about ${bytes(d.audio_estimate.transparent.saved_bytes)} (${d.audio_estimate.transparent.saved_pct}% of the file). Set the audio mode to Transparent in Settings and retry to apply it.`));
+  if (d.checks) parts.push(h("h3", {}, "Verification"), h("div", { class: "checks" }, d.checks.map((c) => h("div", { class: c.ok ? "ok" : "no" }, `${c.name}: ${c.detail}`))));
+  if (d.search && d.search.length) {
+    parts.push(h("h3", {}, "Quality search"), h("div", { class: "scroll" }, h("table", { style: "min-width:520px" },
+      h("thead", {}, h("tr", {}, ["Configuration", "Trials (q: VMAF mean / 1% low)", "Result"].map((t) => h("th", { scope: "col" }, t)))),
+      h("tbody", {}, d.search.map((s) => h("tr", {},
+        h("td", {}, `${s.encoder} · ${s.config}`),
+        h("td", { class: "mono", style: "font-size:12px" }, s.error ? String(s.error) : (s.trials || []).map((t) => `${t.q}: ${t.vmaf}/${t.p1}`).join("   ")),
+        h("td", {}, s.error ? "encoder error" : s.reached_target ? `q ${s.q}, ${bytes(s.sample_bytes)}` : "target not reached")))))));
+  }
+  if (d.attempts && d.attempts.length > 1) parts.push(h("h3", {}, "Encode attempts"), h("div", { class: "msg mono" }, d.attempts.map((a) => `q ${a.q}: ${bytes(a.size)}${a.vmaf ? `, VMAF ${a.vmaf.mean}` : ""}`).join("  |  ")));
+  if (d.error_output) parts.push(h("h3", {}, "Encoder output"), h("pre", {}, d.error_output));
+  openDialog(...parts);
+});
+
+// ---------- library ----------
+async function loadBrowse(path) {
+  state.browsePath = path;
+  state.selected.clear();
+  state.browse = await api("/browse?path=" + encodeURIComponent(path));
+  render();
+}
+const addPaths = guard(async (paths) => {
+  if (!paths.length) return toast("Select at least one file or folder.");
+  const r = await api("/jobs", "POST", { paths });
+  toast(`${r.added} of ${r.found} video files added to the queue.`);
+  state.selected.clear();
+  render();
+});
+const analyze = guard(async (path) => {
+  const r = await api("/analyze", "POST", { path });
+  const i = r.info;
+  openDialog(h("h2", { class: "mono" }, base(path)),
+    h("h3", {}, "Video"), kv([["Codec", `${codecName(i.codec)} ${i.profile}`], ["Resolution", `${i.width}×${i.height}`], ["Bit depth", i.bit_depth], ["Frame rate", i.fps.toFixed(3)], ["Bitrate", mbps(i.video_bitrate)], ["Dynamic range", i.hdr.toUpperCase()], ["Duration", clock(i.duration)], ["Size", bytes(i.size)],
+      ["Content", `${r.classification.content.replace("_", " ")} (flat ratio ${r.classification.flat_ratio})`]]),
+    h("h3", {}, "Audio"), h("div", { class: "scroll" }, h("table", { style: "min-width:520px" },
+      h("thead", {}, h("tr", {}, ["Track", "Format", "Plan"].map((t) => h("th", { scope: "col" }, t)))),
+      h("tbody", {}, r.audio_plan.map((a) => h("tr", {}, h("td", {}, `${a.position + 1} ${a.title || a.language || ""}`), h("td", {}, `${a.codec} ${a.channels}ch`), h("td", {}, `${a.action}: ${a.reason}`)))))),
+    h("div", { class: "msg", style: "margin-top:8px" }, `Possible audio saving: lossless repack ${bytes(r.audio_estimate.lossless.saved_bytes)} (${r.audio_estimate.lossless.saved_pct}%), transparent Opus ${bytes(r.audio_estimate.transparent.saved_bytes)} (${r.audio_estimate.transparent.saved_pct}%).`),
+    h("h3", {}, "Other"), kv([["Subtitles", i.subtitles.length], ["Attachments", i.attachments], ["Chapters", i.chapters], ["Already converted", i.converted_by || "no"]]));
+});
+
+function viewLibrary() {
+  const b = state.browse;
+  if (!b) { loadBrowse("").catch((e) => toast(e.message)); return [h("div", { class: "panel empty" }, "Loading…")]; }
+  const crumbs = [h("button", { onclick: guard(() => loadBrowse("")) }, "Media")];
+  if (b.path) {
+    let acc = "";
+    for (const part of b.path.split("/").filter(Boolean)) {
+      acc += "/" + part;
+      const target = acc;
+      crumbs.push("/", h("button", { onclick: guard(() => loadBrowse(target)) }, part));
+    }
+  }
+  const rows = b.entries.map((e) => h("tr", {},
+    h("td", { style: "width:44px" }, h("input", { type: "checkbox", "aria-label": `Select ${e.name}`, checked: state.selected.has(e.path),
+      onchange: (ev) => { if (ev.target.checked) state.selected.add(e.path); else state.selected.delete(e.path); $("#addsel").textContent = `Add selected (${state.selected.size})`; } })),
+    h("td", { class: "name" }, e.dir ? h("button", { class: "small quiet", style: "text-transform:none;letter-spacing:0;font:13px 'IBM Plex Mono',monospace;border:0;padding:0;color:var(--accent)", onclick: guard(() => loadBrowse(e.path)) }, e.name + "/") : e.name),
+    h("td", { class: "mono", style: "font-size:13px;white-space:nowrap" }, e.dir ? "folder" : bytes(e.size)),
+    h("td", {}, e.dir ? null : h("button", { class: "quiet small", onclick: () => analyze(e.path) }, "Analyze"))));
+  return [h("section", { class: "panel block" },
+    h("div", { class: "between" }, h("span", { class: "label" }, "Library"),
+      h("div", { class: "actions" },
+        b.path ? h("button", { class: "quiet", onclick: guard(async () => { await api("/watch", "POST", { path: b.path, interval_minutes: 60 }); toast("Folder is now watched."); }) }, "Watch this folder") : null,
+        b.path ? h("button", { class: "quiet", onclick: () => addPaths([b.path]) }, "Add entire folder") : null,
+        h("button", { id: "addsel", onclick: () => addPaths([...state.selected]) }, `Add selected (${state.selected.size})`))),
+    h("div", { class: "crumbs" }, crumbs),
+    b.entries.length ? h("div", { class: "scroll" }, h("table", {}, h("thead", {}, h("tr", {}, ["", "Name", "Size", ""].map((t) => h("th", { scope: "col" }, t)))), h("tbody", {}, rows)))
+      : h("div", { class: "empty" }, b.path ? "No folders or video files here." : "No media folders are mounted. Mount your library under /media in the container."))];
+}
+
+// ---------- watch folders ----------
+function viewWatch() {
+  if (!state.watches) { api("/watch").then((w) => { state.watches = w; render(); }).catch((e) => toast(e.message)); return [h("div", { class: "panel empty" }, "Loading…")]; }
+  const reload = async () => { state.watches = await api("/watch"); render(); };
+  const rows = state.watches.map((w) => h("tr", {},
+    h("td", { class: "name" }, w.path),
+    h("td", {}, h("input", { type: "number", min: 1, value: w.interval_minutes, style: "width:90px", "aria-label": "Scan interval in minutes",
+      onchange: guard((e) => api(`/watch/${w.id}`, "PUT", { interval_minutes: Number(e.target.value) || 60 })) }), " min"),
+    h("td", {}, h("input", { type: "checkbox", checked: w.enabled, "aria-label": "Enabled", onchange: guard((e) => api(`/watch/${w.id}`, "PUT", { enabled: e.target.checked })) })),
+    h("td", { class: "mono", style: "font-size:13px" }, w.last_scan ? new Date(w.last_scan * 1000).toLocaleString() : "never"),
+    h("td", {}, h("div", { class: "actions" },
+      h("button", { class: "quiet small", onclick: guard(async () => { const r = await api(`/watch/${w.id}/scan`, "POST"); toast(`${r.added} of ${r.found} video files added.`); reload(); }) }, "Scan now"),
+      h("button", { class: "quiet small", onclick: guard(() => api(`/watch/${w.id}`, "DELETE").then(reload)) }, "Remove")))));
+  return [h("section", { class: "panel block" },
+    h("div", { class: "between" }, h("span", { class: "label" }, "Watch folders"), h("button", { onclick: () => { location.hash = "library"; } }, "+ Add from library")),
+    state.watches.length ? h("div", { class: "scroll" }, h("table", {}, h("thead", {}, h("tr", {}, ["Folder", "Scan every", "Enabled", "Last scan", ""].map((t) => h("th", { scope: "col" }, t)))), h("tbody", {}, rows)))
+      : h("div", { class: "empty" }, "No watch folders. Open a folder in Library and choose Watch this folder."),
+    h("div", { class: "msg", style: "padding:10px 12px" }, "Watched folders are rescanned on their interval. Files modified in the last 5 minutes are left for the next scan so that downloads in progress are not picked up."))];
+}
+
+// ---------- settings ----------
+const SETTINGS = [
+  ["Output", [
+    ["codec", "Codec", "select", [["hevc", "HEVC (H.265)"], ["av1", "AV1"]], "AV1 needs an RTX 40-series, Intel Arc or Radeon RX 7000 or newer; otherwise the CPU encoder is used."],
+    ["output_mode", "Output handling", "select", [["directory", "Write to output folder"], ["replace", "Replace original"]], "Replace swaps the original only after every verification check passes."],
+    ["output_dir", "Output folder", "text", null, "Used when output handling is Write to output folder. Folder structure is mirrored."],
+    ["backup_dir", "Backup folder for originals", "text", null, "Replace mode only. Leave empty to delete originals after verification."],
+  ]],
+  ["Quality", [
+    ["vmaf_target", "VMAF target (mean)", "number", null, "Average quality the output must reach. 96 is visually transparent for most viewers."],
+    ["vmaf_floor", "VMAF floor (worst 1% of frames)", "number", null, "Protects difficult scenes that an average would hide."],
+    ["search_depth", "Search depth", "select", [["fast", "Fast: 1 configuration, 4 samples"], ["balanced", "Balanced: 2 configurations, 6 samples"], ["thorough", "Thorough: all configurations, 10 samples"]], "More configurations (B-frames, AQ) and samples take longer and usually find a smaller file."],
+    ["min_savings_pct", "Minimum saving (%)", "number", null, "Files predicted to save less than this are left untouched."],
+    ["verify_subsample", "Verify every Nth frame", "number", null, "1 checks every frame. Higher values verify faster with less coverage."],
+    ["max_attempts", "Encode attempts per file", "number", null, "Each retry raises quality after a failed verification."],
+    ["content_override", "Content type", "select", [["auto", "Detect automatically"], ["animation", "Animation"], ["live_action", "Live action"]], ""],
+    ["skip_same_codec", "Skip files already in the target codec", "checkbox", null, ""],
+  ]],
+  ["Hardware and audio", [
+    ["hardware", "Encoder hardware", "select", [["auto", "Automatic"], ["nvidia", "NVIDIA"], ["intel", "Intel"], ["vaapi", "AMD / VAAPI"], ["cpu", "CPU only"]], ""],
+    ["cpu_fallback", "Fall back to the CPU encoder when the GPU cannot reach the target", "checkbox", null, ""],
+    ["concurrency", "Files processed at once", "number", null, ""],
+    ["audio_mode", "Audio", "select", [["copy", "Copy untouched"], ["lossless", "Repack PCM as FLAC (bit-exact)"], ["transparent", "Lossless tracks to high-bitrate Opus"]], "Atmos, DTS:X and already-lossy tracks are always copied."],
+  ]],
+  ["Schedule and appearance", [
+    ["schedule_enabled", "Only run between these times", "checkbox", null, ""],
+    ["schedule_start", "Start", "time", null, ""],
+    ["schedule_end", "End", "time", null, ""],
+    ["theme", "Theme", "select", [["system", "Follow system"], ["dark", "Dark"], ["light", "Light"]], ""],
+  ]],
+];
+
+function viewSettings() {
+  const st = state.status;
+  if (!st) return [h("div", { class: "panel empty" }, "Connecting…")];
+  if (!state.system) api("/system").then((s) => { state.system = s; render(); }).catch((e) => toast(e.message));
+  const s = st.settings;
+  const save = guard(async (key, value) => { await api("/settings", "PUT", { [key]: value }); await refresh(); toast("Saved."); });
+  const field = ([key, label, type, options, help]) => {
+    const id = "set-" + key;
+    if (type === "checkbox") return h("div", { class: "field check" }, h("input", { id, type, checked: s[key], onchange: (e) => save(key, e.target.checked) }), h("label", { for: id }, label));
+    let input;
+    if (type === "select") input = h("select", { id, onchange: (e) => save(key, e.target.value) }, options.map(([v, t]) => h("option", { value: v, selected: s[key] === v }, t)));
+    else input = h("input", { id, type, value: s[key], step: type === "number" ? "any" : null, onchange: (e) => save(key, type === "number" ? Number(e.target.value) : e.target.value) });
+    return h("div", { class: "field" }, h("label", { for: id, class: "label" }, label), input, help ? h("span", { class: "help" }, help) : null);
+  };
+  const sections = SETTINGS.map(([title, fields]) => h("section", { class: "panel block" }, h("div", { class: "between" }, h("span", { class: "label" }, title)), h("div", { class: "form" }, fields.map(field))));
+  const sys = state.system;
+  sections.push(h("section", { class: "panel block" },
+    h("div", { class: "between" }, h("span", { class: "label" }, sys ? `System · version ${sys.version}` : "System"),
+      h("button", { class: "quiet", onclick: guard(async () => { state.system = await api("/system?refresh=true"); render(); toast("Encoders re-tested."); }) }, "Re-test encoders")),
+    sys ? h("div", { class: "scroll" }, h("table", { style: "min-width:520px" },
+      h("thead", {}, h("tr", {}, ["Encoder", "Hardware", "Status"].map((t) => h("th", { scope: "col" }, t)))),
+      h("tbody", {}, Object.entries(sys.encoders).map(([name, e]) => h("tr", {}, h("td", { class: "name" }, name), h("td", {}, e.label),
+        h("td", {}, e.available ? h("span", { class: "st ok" }, "✓ Available") : h("span", { class: "msg" }, "Not available"))))))) : h("div", { class: "empty" }, "Testing encoders…"),
+    sys && !sys.libvmaf ? h("div", { class: "st bad", style: "padding:10px 12px" }, "ffmpeg was built without libvmaf. Quality measurement will fail.") : null));
+  return sections;
+}
+
+// ---------- routing and refresh ----------
+const VIEWS = { queue: viewQueue, library: viewLibrary, watch: viewWatch, history: viewHistory, settings: viewSettings };
+
+function render() {
+  renderHeader();
+  const active = document.activeElement;
+  if (active && main.contains(active) && ["INPUT", "SELECT"].includes(active.tagName)) return; // do not redraw under the user's cursor
+  main.replaceChildren(...VIEWS[state.view]());
+}
+
+async function refresh() {
+  const first = !state.status;
+  try {
+    state.status = await api("/status");
+    if (state.view === "queue" || state.view === "history") state.jobs = await api("/jobs?view=" + state.view);
+  } catch (e) { /* server unreachable: keep the last state on screen */ }
+  if (state.view === "queue" || state.view === "history" || first) render(); else renderHeader();
+}
+
+function route() {
+  const view = location.hash.slice(1);
+  state.view = VIEWS[view] ? view : "queue";
+  state.jobs = [];
+  if (state.view === "watch") state.watches = null;
+  main.replaceChildren();
+  render();
+  refresh();
+}
+window.addEventListener("hashchange", route);
+route();
+setInterval(() => { if (!document.hidden && !$("#dialog").open) refresh(); }, 2000);

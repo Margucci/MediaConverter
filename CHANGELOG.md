@@ -1,0 +1,37 @@
+# Changelog
+
+All notable changes are recorded here. Versions follow [Semantic Versioning](https://semver.org/).
+The version number lives in the `VERSION` file and is shown in the web UI under Settings.
+
+## [0.1.0] - 2026-12-20
+
+First build.
+
+### Added
+- Conversion pipeline: analyze, sample, encode, verify, finalize.
+- Per-file quality search. Short samples are encoded at several quality levels and scored with VMAF;
+  the smallest setting whose mean and 1st-percentile VMAF meet the target is used.
+- Encoder configuration search (B-frame count, B-frame reference mode, lookahead, adaptive quantization),
+  with depth selectable as fast, balanced or thorough.
+- Encoders: NVIDIA NVENC, Intel Quick Sync, VAAPI (AMD and Intel), and CPU (x265, SVT-AV1) as fallback.
+  HEVC is the default codec, AV1 is selectable. Output is always 10-bit.
+- Full-file verification before anything is kept: duration, resolution, frame rate, frame count, bit depth,
+  every audio and subtitle track, attachments, chapters, HDR signalling, and whole-file VMAF.
+- Failed verification retries at higher quality, then falls back to the CPU encoder.
+  If the passing output is not smaller than the source, the original is kept.
+- Content classification (animation or live action) that adjusts encoder settings.
+- Audio: copied by default. Optional bit-exact PCM to FLAC, and optional lossless to Opus.
+  Atmos, DTS:X and already-lossy tracks are always copied. Jobs flag when audio re-encoding would save
+  a significant share of the file.
+- Output to a separate folder (mirrored structure) or in-place replacement with optional backup folder.
+- Queue with selectable concurrency, pause, cancel, retry, schedule window, and watch folders.
+- Web UI (Control Room layout, Studio Blue colours) with light, dark and system themes.
+- Docker image and GitHub Actions workflow publishing to GHCR.
+
+### Not yet supported (files are skipped and left untouched)
+- Dolby Vision and HDR10+ sources.
+- Interlaced sources.
+- 12-bit sources.
+
+### Not yet tested on real hardware
+- All GPU encode paths. Development and automated tests ran on the CPU encoders only.

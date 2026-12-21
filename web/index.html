@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Video Converter</title>
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<header class="top">
+  <div class="panel brand">
+    <span id="tally" class="tally" aria-hidden="true"></span>
+    <h1>Video Converter</h1>
+    <span id="onair" class="onair">Standby</span>
+  </div>
+  <nav class="panel nav" aria-label="Sections">
+    <a href="#queue" data-view="queue">Queue</a>
+    <a href="#library" data-view="library">Library</a>
+    <a href="#watch" data-view="watch">Watch folders</a>
+    <a href="#history" data-view="history">History</a>
+    <a href="#settings" data-view="settings">Settings</a>
+  </nav>
+</header>
+<main id="main"></main>
+<dialog id="dialog"><div id="dialog-body"></div></dialog>
+<div id="toast" role="status" aria-live="polite"></div>
+<script src="app.js"></script>
+</body>
+</html>
