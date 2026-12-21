@@ -1,4 +1,4 @@
-# VideoConverter image.
+# MediaConverter image.
 # Two ffmpeg builds are installed:
 #   jellyfin-ffmpeg  encoding and probing. Bundles the NVIDIA, Intel and AMD driver stacks.
 #   BtbN static      quality measurement only (libvmaf), runs on the CPU.

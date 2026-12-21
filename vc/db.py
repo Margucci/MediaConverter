@@ -63,7 +63,7 @@ CREATE TABLE IF NOT EXISTS watch (
 
 class Database:
     def __init__(self, path: str | None = None):
-        self.path = path or os.path.join(config.DATA_DIR, "videoconverter.db")
+        self.path = path or os.path.join(config.DATA_DIR, "mediaconverter.db")
         os.makedirs(os.path.dirname(self.path), exist_ok=True)
         self._lock = threading.RLock()
         self._conn = sqlite3.connect(self.path, check_same_thread=False, isolation_level=None)

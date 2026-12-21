@@ -1,4 +1,4 @@
-# VideoConverter
+# MediaConverter
 
 Quality-targeted video transcoding for a NAS library, with a web UI. Each file is analyzed, the encoder
 settings are chosen by measurement rather than by preset, and the result is verified against the source
@@ -32,10 +32,10 @@ it is less reliable for animation and HDR, which is why the worst-1% floor is en
 
 1. **NVIDIA only:** Apps > Configuration > Settings > tick **Install NVIDIA Drivers**.
 2. The image is private while the repository is private. Either make the package public on GitHub
-   (Packages > videoconverter > Package settings), or on TrueNAS go to Apps > Configuration >
+   (Packages > mediaconverter > Package settings), or on TrueNAS go to Apps > Configuration >
    **Sign-in to a Docker registry** > Add Registry > Other Registry, URI `https://ghcr.io`, your GitHub
    username, and a personal access token with the `read:packages` scope as the password.
-3. Apps > Discover Apps > Custom App > three-dot menu > **Install via YAML**. Name it `videoconverter`
+3. Apps > Discover Apps > Custom App > three-dot menu > **Install via YAML**. Name it `mediaconverter`
    and paste [docker-compose.yml](docker-compose.yml) after replacing the three `/mnt/POOL/...` paths.
 4. Open `http://<truenas-ip>:7645`.
 5. Settings > System lists every encoder and whether it works on this machine.

@@ -32,7 +32,7 @@ async def lifespan(app: FastAPI):
     manager.stop()
 
 
-app = FastAPI(title="VideoConverter", version=__version__, lifespan=lifespan)
+app = FastAPI(title="MediaConverter", version=__version__, lifespan=lifespan)
 
 
 def checked(path: str) -> str:

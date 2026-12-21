@@ -140,7 +140,7 @@ class Pipeline:
     # stages -----------------------------------------------------------------
     def _check_supported(self, info: MediaInfo, codec: str) -> None:
         if info.converted_by:
-            raise Skip(f"Already converted by VideoConverter {info.converted_by}")
+            raise Skip(f"Already converted by MediaConverter {info.converted_by}")
         if info.hdr == "dv":
             raise Skip("Dolby Vision is not supported yet; original kept so the dynamic metadata is not lost")
         if info.hdr == "hdr10plus":

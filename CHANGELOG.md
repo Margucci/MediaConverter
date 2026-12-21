@@ -35,7 +35,7 @@ First build.
 - Output to a separate folder (mirrored structure) or in-place replacement with optional backup folder.
 - Queue with selectable concurrency, pause, cancel, retry, schedule window, and watch folders.
 - Web UI (Control Room layout, Studio Blue colours) with light, dark and system themes.
-- Docker image and GitHub Actions workflow publishing to GHCR.
+- Docker image and GitHub Actions workflow publishing to GHCR (`ghcr.io/margucci/mediaconverter`).
 
 ### Not yet supported (files are skipped and left untouched)
 - Dolby Vision and HDR10+ sources.

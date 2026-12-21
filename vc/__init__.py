@@ -1,4 +1,4 @@
-"""VideoConverter: quality-targeted GPU video transcoding."""
+"""MediaConverter: quality-targeted GPU video transcoding."""
 from pathlib import Path
 
 _version_file = Path(__file__).resolve().parent.parent / "VERSION"
