@@ -211,7 +211,8 @@ class Pipeline:
         if s["hw_decode"]:
             tested = hardware.gpu_decode()
             info.gpu_decode, info.gpu_measure = tested["available"], tested["measure"]
-            self.detail["decode"] = {"encode": "GPU" if info.gpu_decode else "CPU", "measure": "GPU" if info.gpu_measure else "CPU", "self_test": tested["detail"]}
+            if tested["applicable"]:
+                self.detail["decode"] = {"encode": "GPU" if info.gpu_decode else "CPU", "measure": "GPU" if info.gpu_measure else "CPU", "self_test": tested["detail"]}
         if s["source_check"] in ("quick", "thorough") and not self.test:
             self.report("analyzing", 0, "Checking the source for damage" + (" (full decode)" if s["source_check"] == "thorough" else ""))
             report = health.check(info, s["source_check"], self.cancel, self._stage_progress)
@@ -264,12 +265,13 @@ class Pipeline:
         budget = None
         if not self.test:
             budget = sample_bytes * (src_video_bytes + audio_saved - info.size * s["min_savings_pct"] / 100) / src_video_bytes
-        self._no_saving = False
+        self._no_saving = self._ceiling = False
         for encoder in encoders:
             start = learn.predict(self.db, info, content, encoder, s)
             if start:
                 self.detail["learned_start"] = {"encoder": encoder, **start}
             best = self._search(encoder, samples, info, animation, budget, start["q"] if start else None)
+            self.detail.setdefault("timing", {})["search_seconds"] = round(time.time() - started, 1)
             if best is None:
                 continue
             predicted_video = src_video_bytes * best.sample_bytes / sample_bytes
@@ -278,7 +280,6 @@ class Pipeline:
             self.detail["prediction"] = {"encoder": encoder, "config": best.candidate.label, "q": best.q,
                                          "predicted_size": int(predicted_total), "predicted_saving_pct": round(saving, 1),
                                          "sample_vmaf": round(best.score.mean, 2), "sample_p1": round(best.score.p1, 2)}
-            self.detail.setdefault("timing", {})["search_seconds"] = round(time.time() - started, 1)
             if self.test and not self.test_full:
                 self.db.update_job(self.job["id"], status="done", progress=1, detail=self.detail, finished=time.time(),
                                    message=f"Test (samples): predicted {saving:.0f}% saving at q {best.q}, VMAF {best.score.mean:.1f}")
@@ -292,6 +293,9 @@ class Pipeline:
             last_reason = outcome
         if self._no_saving and last_reason.startswith("no encoder configuration"):
             raise Skip(f"No setting that meets the quality target would save {s['min_savings_pct']:g}% or more; original kept")
+        if self._ceiling and last_reason.startswith("no encoder configuration"):
+            last_reason = ("the encoder reached its bitrate ceiling before the samples met the quality target "
+                           "(asking for more quality no longer produced a larger output)")
         raise Failed(f"Original kept: {last_reason}")
 
     def _take_encode_place(self) -> None:
@@ -342,8 +346,13 @@ class Pipeline:
                 self.detail["search"].append({"encoder": encoder, "config": cand.label, "error": (exc.stderr or str(exc)).splitlines()[-1:]})
                 continue
             self.detail["search"].append(result.to_dict())
+            timing = self.detail.setdefault("timing", {})  # where the search time goes: the encoder or the measurement
+            timing["search_encode_seconds"] = round(timing.get("search_encode_seconds", 0) + result.encode_seconds, 1)
+            timing["search_measure_seconds"] = round(timing.get("search_measure_seconds", 0) + result.score_seconds, 1)
             if result.no_saving:
                 self._no_saving = True
+            if result.ceiling:
+                self._ceiling = True
             if not result.reached:
                 continue
             first = first or result

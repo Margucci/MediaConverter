@@ -3,9 +3,60 @@
 All notable changes are recorded here. Versions follow [Semantic Versioning](https://semver.org/).
 The version number lives in the `VERSION` file and is shown in the web UI under About and Settings.
 
+## [0.4.1] - 2026-12-21
+
+### Highlights
+- NVENC HEVC output is no longer held to the Main tier bitrate limit, which kept some 2160p files from
+  reaching the quality floor at any setting.
+- Balanced search depth now compares "3 B-frames" with "no B-frames", the pair that came within 1% of all
+  five configurations on a library test set.
+- GPU decoding is on by default on NVIDIA.
+- Job details show how the quality search time divides between encoding and measurement, and the system
+  timeline shows GPU decoder load.
+- The changelog on the About page shows the latest version in full and earlier versions as highlights.
+
+### Added
+- Quality search time is split into encoding the samples and measuring them, in each job's details (new
+  "Time" section) and in the Test bench export (`timing.search_encode_seconds`,
+  `timing.search_measure_seconds`, and per configuration). This shows whether the encoder or the
+  measurement limits the search.
+- GPU decoder load on the system timeline (NVIDIA), as a fourth line beside GPU, GPU encoder and CPU, and
+  in the table view. It is dashed so it can be told from the encoder line without relying on colour.
+- The search stops for a configuration when the encoder has reached a bitrate ceiling: asking for more
+  quality produced an output no larger (within 1%) than an earlier, lower-quality trial. The result says so
+  instead of running further trials that cannot change anything.
+
+### Changed
+- `hevc_nvenc` encodes with the High tier. With the default Main tier the encoder caps the bitrate at the
+  level's limit (25 Mb/s at 2160p24). On a Test bench run, 2160p outputs stopped growing below about q 19
+  at 17 to 21 Mb/s whatever the configuration, three files failed the 1% floor and two passed with one
+  configuration only. The tier changes the permitted maximum, not the bitrate used: that is still set by
+  the quality level. UHD Blu-ray video is High tier, so a player that handles those handles this.
+- NVENC HEVC configuration order is now: 3 B-frames, no B-frames, 4 B-frames (each as reference),
+  5 B-frames, 3 B-frames without temporal AQ. On 14 library files with all five measured, "no B-frames" was
+  the smallest on 7 and the best single choice, and it was last in the old order, so only Thorough tried
+  it. The order is the same for animation and live action.
+- GPU decoding (NVIDIA) is on by default. It is still used only after its self-test passes. With it the
+  damage check during conversion is not available, because a GPU decoder does not report damaged data;
+  "Health check before converting" replaces it and stays off by default. An installation where the
+  setting was changed by hand keeps its value.
+- About page: the latest version's changelog is shown in full. Earlier versions show their highlights and
+  expand to the full entry.
+- A Test bench job that fails in the search records its search time.
+
 ## [0.4.0] - 2026-12-21
 
 Version 0.3.0 was not released on its own. Its changes are part of this release.
+
+### Highlights
+- Dolby Vision (profile 8.1) and HDR10+ sources can be converted with the metadata carried across and
+  compared with the source. Off by default.
+- Source health: damaged sources are detected and left untouched, health checks run from the Library, and
+  container faults are repaired by a verified rebuild.
+- Statistics page, and a quality search that starts where similar earlier files ended.
+- Queue order by expected saving, analysis of the next file during the current encode, GPU decoding.
+- System timeline with a scale, time ranges and job stage markers; memory split by this app and ZFS cache.
+- About page, settings export and log export with a redacted variant.
 
 ### Added
 - Source health. Three parts:
@@ -99,6 +150,13 @@ Version 0.3.0 was not released on its own. Its changes are part of this release.
 
 ## [0.2.0] - 2026-12-21
 
+### Highlights
+- Test bench: measures a varied set of library files without changing anything, with a JSON export.
+- System utilization on the dashboard.
+- Automatic audio mode with every re-encoded track measured against the source.
+- Extended search depth, a choice of verification coverage, a name filter in the Library and an early
+  exit for files that cannot save space.
+
 ### Added
 - Test bench. The app reads a pool of files from the chosen folders, groups them by codec, resolution,
   dynamic range, bitrate tier and original versus earlier transcode, and queues a set that covers every group
@@ -162,6 +220,11 @@ Version 0.3.0 was not released on its own. Its changes are part of this release.
 ## [0.1.0] - 2026-12-20
 
 First build.
+
+### Highlights
+- Conversion pipeline with a per-file quality search against a VMAF target and verification of every output.
+- HEVC and AV1 on NVIDIA, Intel and AMD GPUs, with CPU encoders.
+- Web UI with queue, library browser, watch folders, schedule and space-saved tracking.
 
 ### Added
 - Conversion pipeline: analyze, sample, encode, verify, finalize.

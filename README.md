@@ -24,7 +24,7 @@ before it is kept.
 - Live system utilization on the dashboard: a GPU, encoder and CPU timeline over 2 minutes to 24 hours with job stage markers, VRAM, and memory split into this app, ZFS cache and everything else.
 - Source health: damaged sources are detected during conversion and left untouched; quick and thorough health checks from the Library; container faults repaired by a verified rebuild without re-encoding.
 - Optional queue order by expected saving, and analysis of the next file while the current one encodes.
-- Optional GPU decoding on NVIDIA, used only after a self-test shows it matches the CPU decoder bit for bit.
+- GPU decoding on NVIDIA, used only after a self-test shows it matches the CPU decoder bit for bit.
 - Statistics: totals, space saved per day and breakdowns by codec, resolution, dynamic range, content and folder, with a reset.
 - Learns from finished files: the quality search for a new file starts where similar earlier files ended, which saves trial encodes. The result is still measured per file.
 - About page with version, license and changelog; settings export; log export, optionally with file and folder names redacted.
@@ -42,7 +42,7 @@ before it is kept.
 | Test bench | Implemented, covered by automated tests on CPU encoders |
 | Source health check and repair | Implemented, covered by automated tests on generated faults. Not yet run on real damaged files |
 | Queue order by expected saving, look-ahead analysis | Implemented, covered by automated tests. Not yet run on a real library |
-| GPU decoding (NVIDIA) | Off by default. Guarded by a self-test at run time. Not yet tested on real hardware |
+| GPU decoding (NVIDIA) | On by default. Guarded by a self-test at run time. Not yet tested on real hardware |
 | Quality measurement (VMAF) | Runs on the CPU. The bundled ffmpeg builds do not include the CUDA version of VMAF |
 | Statistics and learned search start | Implemented, covered by automated tests. The learned start has not yet run on a real library |
 | Audio re-encoding and verification | Implemented and tested on synthetic audio. Thresholds are not yet calibrated on real content |
