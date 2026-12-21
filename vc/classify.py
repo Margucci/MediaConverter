@@ -15,25 +15,30 @@ from .probe import MediaInfo
 from .tools import FFMPEG
 
 W, H = 320, 180
-FLAT_THRESHOLD = 0.50
+FLAT_THRESHOLD = 0.35  # provisional: calibrated on one animation title, not yet on live action
 PATH_HINT = re.compile(r"(anime|animation|animated|cartoon)", re.I)
 
 
-def flat_ratio(frame: bytes) -> float:
-    """Share of pixels whose right and lower neighbours differ by at most 1 level."""
+def flat_ratio(frame: bytes) -> float | None:
+    """Share of pixels whose right and lower neighbours differ by at most 1 level.
+
+    Near-black pixels are left out so letterbox bars and dark scenes do not count as flat colour.
+    """
     flat = total = 0
     for y in range(0, H - 1, 2):
         row = y * W
         nxt = row + W
         for x in range(0, W - 1, 2):
             p = frame[row + x]
+            if p < 20:
+                continue
             if abs(p - frame[row + x + 1]) <= 1 and abs(p - frame[nxt + x]) <= 1:
                 flat += 1
             total += 1
-    return flat / total if total else 0.0
+    return flat / total if total > 500 else None
 
 
-def measure(info: MediaInfo, frames: int = 12) -> float:
+def measure(info: MediaInfo, frames: int = 16) -> float:
     """Median flat ratio over frames spread through the file, ignoring near-black frames."""
     ratios = []
     for i in range(frames):
@@ -45,9 +50,9 @@ def measure(info: MediaInfo, frames: int = 12) -> float:
         frame = proc.stdout
         if len(frame) < W * H:
             continue
-        if sum(frame[::97]) / len(frame[::97]) < 24:  # fades and black frames say nothing
-            continue
-        ratios.append(flat_ratio(frame))
+        ratio = flat_ratio(frame)
+        if ratio is not None:  # fades and black frames say nothing
+            ratios.append(ratio)
     if not ratios:
         return 0.0
     ratios.sort()

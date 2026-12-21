@@ -7,7 +7,7 @@ import time
 
 from . import __version__, audio, classify, config, hardware, quality
 from .encoders import SPECS, Candidate, candidates, video_args
-from .probe import TAG_MARKER, MediaInfo, probe
+from .probe import TAG_MARKER, MediaInfo, previously_transcoded, probe
 from .tools import Cancelled, ToolError, run_ffmpeg
 
 CODEC_NAMES = {"hevc": "hevc", "av1": "av1"}
@@ -60,6 +60,7 @@ class Pipeline:
             os.makedirs(self.workdir, exist_ok=True)
             self._run()
         except Skip as exc:
+            self.db.ledger_put(self.job["path"], "kept", str(exc), __version__)
             self.db.update_job(job_id, status="skipped", message=str(exc), detail=self.detail, finished=time.time(), progress=1)
         except Cancelled:
             self.db.update_job(job_id, status="cancelled", message="Cancelled", detail=self.detail, finished=time.time())
@@ -67,6 +68,7 @@ class Pipeline:
             text = str(exc)
             if isinstance(exc, ToolError) and exc.stderr:
                 self.detail["error_output"] = exc.stderr
+            self.db.ledger_put(self.job["path"], "failed", text, __version__)
             self.db.update_job(job_id, status="failed", message=text, detail=self.detail, finished=time.time())
         finally:
             self.detail.pop("live", None)
@@ -82,7 +84,7 @@ class Pipeline:
         self.detail["source"] = {
             "codec": info.codec, "width": info.width, "height": info.height, "bit_depth": info.bit_depth,
             "fps": round(info.fps, 3), "duration": round(info.duration, 2), "video_bitrate": info.video_bitrate,
-            "hdr": info.hdr, "audio_tracks": len(info.audio), "subtitle_tracks": len(info.subtitles),
+            "hdr": info.hdr, "encoder_tag": info.video_encoder, "audio_tracks": len(info.audio), "subtitle_tracks": len(info.subtitles),
             "attachments": info.attachments, "chapters": info.chapters,
         }
         self._check_supported(info, codec)
@@ -149,8 +151,18 @@ class Pipeline:
             raise Skip(f"{info.bit_depth}-bit video is not supported")
         if info.codec == "av1" and codec == "hevc":
             raise Skip("Source is AV1, which is already more efficient than HEVC")
-        if self.s["skip_same_codec"] and info.codec == CODEC_NAMES[codec]:
-            raise Skip(f"Source is already {codec.upper()}")
+        if info.extra_video:
+            raise Skip("File has more than one video stream; original kept so none is dropped")
+        if self.s["skip_transcoded"] and info.codec in ("hevc", "av1") and previously_transcoded(info.video_encoder):
+            raise Skip(f"Already the product of a lossy transcode ({info.video_encoder}); a second generation would lose quality")
+        if info.codec == CODEC_NAMES[codec]:
+            if self.s["skip_same_codec"]:
+                raise Skip(f"Source is already {codec.upper()}")
+            pixels = info.width * info.height * (info.fps or 24)
+            bpp = info.video_bitrate / pixels if pixels else 0
+            floor = float(self.s["same_codec_min_bpp"])
+            if floor and bpp < floor:
+                raise Skip(f"Source is already {codec.upper()} at {bpp:.3f} bits per pixel, below the {floor:g} floor; little to gain")
         if info.duration < 20:
             raise Skip("Shorter than 20 seconds")
         if info.video_bitrate <= 0:
@@ -326,6 +338,11 @@ class Pipeline:
         else:
             os.replace(self.temp_out, dest)
         self.temp_out = ""
+        # Record both names so neither the output nor (in folder mode) the untouched source is analyzed again.
+        self.db.ledger_put(dest, "converted", "", __version__)
+        if os.path.exists(src) and os.path.abspath(src) != os.path.abspath(dest):
+            self.db.ledger_put(src, "converted", f"output at {dest}", __version__)
+        self.db.record_saving(dest, self.job["root"], info.size, out_size)
         self.detail["result"] = {"encoder": cand.encoder, "config": cand.label, "q": q,
                                  "vmaf_mean": round(score.mean, 2), "vmaf_p1": round(score.p1, 2),
                                  "saving_pct": round(100 * (1 - out_size / info.size), 1)}

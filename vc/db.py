@@ -32,6 +32,23 @@ CREATE TABLE IF NOT EXISTS jobs (
 );
 CREATE INDEX IF NOT EXISTS jobs_status ON jobs(status);
 CREATE INDEX IF NOT EXISTS jobs_path ON jobs(path);
+CREATE TABLE IF NOT EXISTS ledger (
+    path TEXT PRIMARY KEY,
+    size INTEGER NOT NULL,
+    mtime REAL NOT NULL,
+    outcome TEXT NOT NULL,
+    reason TEXT NOT NULL DEFAULT '',
+    version TEXT NOT NULL DEFAULT '',
+    checked REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS savings (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    path TEXT NOT NULL,
+    root TEXT NOT NULL DEFAULT '',
+    source_size INTEGER NOT NULL,
+    output_size INTEGER NOT NULL,
+    finished REAL NOT NULL
+);
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS watch (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -89,18 +106,22 @@ class Database:
         job["detail"] = json.loads(job["detail"])
         return job
 
-    def add_job(self, path: str, root: str = "", options: dict | None = None) -> int | None:
-        """Queue a file. Returns None when it is already queued, running, or finished unchanged."""
+    def add_job(self, path: str, root: str = "", options: dict | None = None, force: bool = False) -> int | None:
+        """Queue a file.
+
+        Returns None when it is already queued or running, or when the ledger shows this exact
+        file (same path, size and modification time) was analyzed before. force skips the ledger.
+        """
         try:
             st = os.stat(path)
         except OSError:
             return None
         with self._lock:
-            for row in self._exec("SELECT status, source_size, source_mtime FROM jobs WHERE path=? ORDER BY id DESC LIMIT 1", (path,)):
+            for row in self._exec("SELECT status FROM jobs WHERE path=? ORDER BY id DESC LIMIT 1", (path,)):
                 if row["status"] == "queued" or row["status"] in ACTIVE:
                     return None
-                if row["status"] in ("done", "skipped") and row["source_size"] == st.st_size and abs(row["source_mtime"] - st.st_mtime) < 2:
-                    return None
+            if not force and self.ledger_seen(path, st.st_size, st.st_mtime):
+                return None
             cur = self._exec(
                 "INSERT INTO jobs(path, root, options, source_size, source_mtime, created) VALUES(?,?,?,?,?,?)",
                 (path, root, json.dumps(options or {}), st.st_size, st.st_mtime, time.time()))
@@ -142,10 +163,51 @@ class Database:
     def requeue_interrupted(self) -> None:
         self._exec(f"UPDATE jobs SET status='queued', progress=0, message='' WHERE status IN ({','.join('?' * len(ACTIVE))})", ACTIVE)
 
+    def record_saving(self, path: str, root: str, source_size: int, output_size: int) -> None:
+        """Permanent record of a completed conversion. Not affected by clearing history or the ledger."""
+        self._exec("INSERT INTO savings(path, root, source_size, output_size, finished) VALUES(?,?,?,?,?)",
+                   (path, root, source_size, output_size, time.time()))
+
     def stats(self) -> dict:
         counts = {r["status"]: r["n"] for r in self._exec("SELECT status, COUNT(*) n FROM jobs GROUP BY status")}
-        row = self._exec("SELECT COALESCE(SUM(source_size - output_size),0) saved, COALESCE(SUM(source_size),0) src, COUNT(*) n FROM jobs WHERE status='done'").fetchone()
-        return {"counts": counts, "saved_bytes": row["saved"], "converted_source_bytes": row["src"], "converted": row["n"]}
+        row = self._exec("SELECT COALESCE(SUM(source_size - output_size),0) saved, COALESCE(SUM(source_size),0) src, "
+                         "COALESCE(SUM(output_size),0) out, COUNT(*) n FROM savings").fetchone()
+        return {"counts": counts, "saved_bytes": row["saved"], "converted_source_bytes": row["src"],
+                "converted_output_bytes": row["out"], "converted": row["n"]}
+
+    def savings_report(self, days: int = 30) -> dict:
+        by_root = [dict(r) for r in self._exec(
+            "SELECT root, COUNT(*) files, SUM(source_size) source_bytes, SUM(output_size) output_bytes "
+            "FROM savings GROUP BY root ORDER BY SUM(source_size - output_size) DESC")]
+        by_day = [dict(r) for r in self._exec(
+            "SELECT date(finished, 'unixepoch', 'localtime') day, COUNT(*) files, SUM(source_size) source_bytes, "
+            "SUM(output_size) output_bytes FROM savings WHERE finished >= ? GROUP BY day ORDER BY day DESC",
+            (time.time() - days * 86400,))]
+        return {"by_root": by_root, "by_day": by_day}
+
+    # ledger: every file that has been analyzed, so nothing is checked twice ----
+    def ledger_seen(self, path: str, size: int, mtime: float) -> dict | None:
+        row = self._exec("SELECT * FROM ledger WHERE path=?", (path,)).fetchone()
+        if row and row["size"] == size and abs(row["mtime"] - mtime) < 2:
+            return dict(row)
+        return None
+
+    def ledger_put(self, path: str, outcome: str, reason: str = "", version: str = "") -> None:
+        try:
+            st = os.stat(path)
+        except OSError:
+            return
+        self._exec("INSERT INTO ledger(path, size, mtime, outcome, reason, version, checked) VALUES(?,?,?,?,?,?,?) "
+                   "ON CONFLICT(path) DO UPDATE SET size=excluded.size, mtime=excluded.mtime, outcome=excluded.outcome, "
+                   "reason=excluded.reason, version=excluded.version, checked=excluded.checked",
+                   (path, st.st_size, st.st_mtime, outcome, reason, version, time.time()))
+
+    def ledger_stats(self) -> dict:
+        return {r["outcome"]: r["n"] for r in self._exec("SELECT outcome, COUNT(*) n FROM ledger GROUP BY outcome")}
+
+    def ledger_clear(self, outcome: str | None = None) -> int:
+        cur = self._exec("DELETE FROM ledger WHERE outcome=?", (outcome,)) if outcome else self._exec("DELETE FROM ledger")
+        return cur.rowcount
 
     # watch folders ----------------------------------------------------------
     def watches(self) -> list[dict]:

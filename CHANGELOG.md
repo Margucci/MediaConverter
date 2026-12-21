@@ -19,6 +19,15 @@ First build.
   every audio and subtitle track, attachments, chapters, HDR signalling, and whole-file VMAF.
 - Failed verification retries at higher quality, then falls back to the CPU encoder.
   If the passing output is not smaller than the source, the original is kept.
+- Already-compressed files (HEVC, including earlier NVENC transcodes) are analyzed like any other and
+  re-encoded only when a verified saving exists. Optional rules can skip earlier transcodes (encoder tag) or
+  same-codec sources below a bits-per-pixel floor without analysis.
+- Analysis record (ledger): every file is remembered by path, size and modification time once it has been
+  converted, kept or failed, so scans and watch folders never analyze or re-encode the same file twice.
+  The record survives clearing the history and can be forgotten in whole or for failures only.
+- Space-saved tracking: before and after size per file, a running total on the dashboard, and totals by
+  library folder and by day. The totals are stored permanently and are not affected by clearing history.
+- Files with more than one video stream are skipped so none is dropped.
 - Content classification (animation or live action) that adjusts encoder settings.
 - Audio: copied by default. Optional bit-exact PCM to FLAC, and optional lossless to Opus.
   Atmos, DTS:X and already-lossy tracks are always copied. Jobs flag when audio re-encoding would save

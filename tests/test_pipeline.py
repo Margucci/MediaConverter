@@ -50,8 +50,15 @@ def test_converts_verifies_and_keeps_every_track(env):
     assert 0 < job["output_size"] < job["source_size"]
     assert all(c["ok"] for c in job["detail"]["checks"])
     assert job["detail"]["result"]["vmaf_mean"] >= 96
-    # A converted file is recognised and not converted twice.
-    second = db.add_job(job["output_path"])
+    # Neither the output nor the untouched source is queued again, even after history is cleared.
+    db.delete_jobs(("done",))
+    assert db.add_job(job["output_path"]) is None and db.add_job(str(src)) is None
+    assert db.ledger_stats() == {"converted": 2}
+    stats = db.stats()  # savings survive a cleared history
+    assert stats["converted"] == 1 and stats["saved_bytes"] == job["source_size"] - job["output_size"]
+    assert db.savings_report()["by_root"][0]["files"] == 1
+    # Forcing it through still ends in a skip, because the file carries this app's tag.
+    second = db.add_job(job["output_path"], force=True)
     from vc.pipeline import Pipeline
     Pipeline(db, db.claim_next(), db.settings(), threading.Event()).run()
     assert db.get_job(second)["status"] == "skipped"
@@ -72,3 +79,7 @@ def test_unreachable_target_keeps_the_original(env):
     _, job = run_job(src, {"output_dir": str(out), "vmaf_target": 100.0, "sample_margin": 5.0})
     assert job["status"] == "failed" and "Original kept" in job["message"]
     assert src.stat().st_size == before and not out.exists()
+    from vc.db import Database
+    db = Database()
+    assert db.add_job(str(src)) is None, "a failed file is remembered and not retried on every scan"
+    assert db.ledger_clear("failed") == 1 and db.add_job(str(src)) is not None

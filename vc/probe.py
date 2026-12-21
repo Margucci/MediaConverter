@@ -10,6 +10,13 @@ from .tools import FFPROBE, run
 
 LOSSLESS_AUDIO = {"flac", "truehd", "mlp", "alac", "wavpack", "tta"}
 TAG_MARKER = "VC_VERSION"  # global tag written to every file this app produces
+# Encoder names that mark a stream as the product of an earlier lossy transcode.
+TRANSCODE_MARKERS = ("nvenc", "qsv", "vaapi", "_amf", "libx264", "libx265", "libsvtav1", "libaom", "videotoolbox", "handbrake")
+
+
+def previously_transcoded(encoder_tag: str) -> bool:
+    tag = encoder_tag.lower()
+    return any(marker in tag for marker in TRANSCODE_MARKERS)
 
 
 @dataclass
@@ -67,7 +74,9 @@ class MediaInfo:
     subtitles: list[dict] = field(default_factory=list)
     attachments: int = 0
     chapters: int = 0
-    other_video: int = 0  # cover art and secondary video streams
+    other_video: int = 0  # cover art carried as a video stream (MP4)
+    extra_video: int = 0  # real secondary video streams
+    video_encoder: str = ""  # ENCODER tag of the video stream, e.g. "Lavc60.31.102 hevc_nvenc"
     data_streams: int = 0
     converted_by: str = ""  # value of the VC_VERSION tag when present
 
@@ -118,8 +127,11 @@ def probe(path: str) -> MediaInfo:
         tags = s.get("tags", {})
         disp = s.get("disposition", {})
         if kind == "video":
-            if disp.get("attached_pic") or info.v_index >= 0:
+            if disp.get("attached_pic") or s.get("codec_name") in ("mjpeg", "png", "bmp"):
                 info.other_video += 1
+                continue
+            if info.v_index >= 0:
+                info.extra_video += 1
                 continue
             info.v_index = s["index"]
             info.codec = s.get("codec_name", "")
@@ -135,6 +147,7 @@ def probe(path: str) -> MediaInfo:
             info.color_primaries = s.get("color_primaries", "")
             info.video_bitrate = _int(s.get("bit_rate")) or _int(_tag(tags, "BPS"))
             info.frames = _int(s.get("nb_frames")) or _int(_tag(tags, "NUMBER_OF_FRAMES"))
+            info.video_encoder = _tag(tags, "ENCODER")
             for sd in s.get("side_data_list", []):
                 if "DOVI" in sd.get("side_data_type", ""):
                     info.hdr, info.dv_profile = "dv", _int(sd.get("dv_profile"))

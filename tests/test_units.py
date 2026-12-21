@@ -69,3 +69,9 @@ def test_schedule_window_can_cross_midnight():
     assert in_schedule(s, dt.datetime(2026, 1, 1, 23, 0)) and in_schedule(s, dt.datetime(2026, 1, 1, 5, 0))
     assert not in_schedule(s, dt.datetime(2026, 1, 1, 12, 0))
     assert in_schedule({**s, "schedule_enabled": False}, dt.datetime(2026, 1, 1, 12, 0))
+
+
+def test_earlier_transcodes_are_recognised():
+    from vc.probe import previously_transcoded
+    assert previously_transcoded("Lavc60.31.102 hevc_nvenc") and previously_transcoded("Lavc58 libx265")
+    assert not previously_transcoded("") and not previously_transcoded("mkvmerge v58.0.0")

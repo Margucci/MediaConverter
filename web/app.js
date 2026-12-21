@@ -171,6 +171,7 @@ function jobTable(jobs, settings, history) {
     h("td", { class: "name" }, base(job.path)),
     h("td", {}, conversion(job, settings)),
     h("td", { class: "mono", style: "font-size:13px" }, qualityText(job)),
+    h("td", { class: "mono", style: "font-size:13px;white-space:nowrap" }, job.status === "done" ? `${bytes(job.source_size)} → ${bytes(job.output_size)}` : bytes(job.source_size)),
     h("td", {}, statusCell(job), history && job.status !== "done" ? h("div", { class: "msg", style: "max-width:340px" }, job.message) : null),
     h("td", {}, h("div", { class: "actions" },
       history
@@ -178,7 +179,7 @@ function jobTable(jobs, settings, history) {
            h("button", { class: "quiet small", "aria-label": "Remove from history", onclick: guard((e) => { e.stopPropagation(); return api(`/jobs/${job.id}`, "DELETE").then(refresh); }) }, "Remove")]
         : h("button", { class: "quiet small", onclick: guard((e) => { e.stopPropagation(); return api(`/jobs/${job.id}/cancel`, "POST").then(refresh); }) }, "Cancel")))));
   return h("div", { class: "scroll" }, h("table", {},
-    h("thead", {}, h("tr", {}, ["#", "File", "Conversion", "Quality", "Status", ""].map((t) => h("th", { scope: "col" }, t)))),
+    h("thead", {}, h("tr", {}, ["#", "File", "Conversion", "Quality", "Size", "Status", ""].map((t) => h("th", { scope: "col" }, t)))),
     h("tbody", {}, rows)));
 }
 
@@ -204,9 +205,26 @@ function viewQueue() {
 }
 
 // ---------- history ----------
+function savingsPanel() {
+  const sv = state.savings;
+  if (!sv) return h("section", { class: "panel block" }, h("div", { class: "empty" }, "Loading…"));
+  const pct = (src, out) => (src ? `${(100 * (1 - out / src)).toFixed(1)}%` : "n/a");
+  const table = (first, rows, key) => h("div", { class: "scroll", style: "flex:1 1 420px" }, h("table", { style: "min-width:420px" },
+    h("thead", {}, h("tr", {}, [first, "Files", "Before", "After", "Saved"].map((t) => h("th", { scope: "col" }, t)))),
+    h("tbody", {}, rows.map((r) => h("tr", {}, h("td", { class: "name" }, r[key] || "(single files)"), h("td", { class: "mono" }, r.files.toLocaleString()),
+      h("td", { class: "mono" }, bytes(r.source_bytes)), h("td", { class: "mono" }, bytes(r.output_bytes)),
+      h("td", { class: "mono" }, `${bytes(r.source_bytes - r.output_bytes)} (${pct(r.source_bytes, r.output_bytes)})`))))));
+  return h("section", { class: "panel block" },
+    h("div", { class: "between" }, h("span", { class: "label" }, "Space saved"),
+      h("span", { class: "mono", style: "color:var(--ok);font-weight:700;font-size:18px" }, `${bytes(sv.saved_bytes)} across ${sv.converted.toLocaleString()} files (${pct(sv.converted_source_bytes, sv.converted_output_bytes)})`)),
+    sv.converted ? h("div", { class: "row", style: "padding:0 4px" }, table("Library folder", sv.by_root, "root"), table("Day (last 30)", sv.by_day, "day"))
+      : h("div", { class: "empty" }, "No conversions have completed yet."),
+    h("div", { class: "msg", style: "padding:10px 12px" }, "These totals are permanent. Clearing the history below does not change them."));
+}
+
 function viewHistory() {
   const st = state.status;
-  return [h("section", { class: "panel block" },
+  return [savingsPanel(), h("section", { class: "panel block" },
     h("div", { class: "between" }, h("span", { class: "label" }, `History · ${state.jobs.length} shown`),
       h("button", { class: "quiet", onclick: guard(() => api("/jobs/clear?which=history", "POST").then(refresh)) }, "Clear history")),
     jobTable(state.jobs, st ? st.settings : null, true))];
@@ -257,8 +275,9 @@ async function loadBrowse(path) {
 }
 const addPaths = guard(async (paths) => {
   if (!paths.length) return toast("Select at least one file or folder.");
-  const r = await api("/jobs", "POST", { paths });
-  toast(`${r.added} of ${r.found} video files added to the queue.`);
+  const force = $("#force") ? $("#force").checked : false;
+  const r = await api("/jobs", "POST", { paths, force });
+  toast(`${r.added} of ${r.found} video files added. ${r.found - r.added} already queued or analyzed before.`);
   state.selected.clear();
   render();
 });
@@ -300,6 +319,8 @@ function viewLibrary() {
         b.path ? h("button", { class: "quiet", onclick: () => addPaths([b.path]) }, "Add entire folder") : null,
         h("button", { id: "addsel", onclick: () => addPaths([...state.selected]) }, `Add selected (${state.selected.size})`))),
     h("div", { class: "crumbs" }, crumbs),
+    h("div", { class: "field check", style: "padding:0 12px 10px" }, h("input", { id: "force", type: "checkbox" }),
+      h("label", { for: "force" }, "Include files that were already analyzed (by default each file is checked once, then remembered)")),
     b.entries.length ? h("div", { class: "scroll" }, h("table", {}, h("thead", {}, h("tr", {}, ["", "Name", "Size", ""].map((t) => h("th", { scope: "col" }, t)))), h("tbody", {}, rows)))
       : h("div", { class: "empty" }, b.path ? "No folders or video files here." : "No media folders are mounted. Mount your library under /media in the container."))];
 }
@@ -340,7 +361,9 @@ const SETTINGS = [
     ["verify_subsample", "Verify every Nth frame", "number", null, "1 checks every frame. Higher values verify faster with less coverage."],
     ["max_attempts", "Encode attempts per file", "number", null, "Each retry raises quality after a failed verification."],
     ["content_override", "Content type", "select", [["auto", "Detect automatically"], ["animation", "Animation"], ["live_action", "Live action"]], ""],
-    ["skip_same_codec", "Skip files already in the target codec", "checkbox", null, ""],
+    ["skip_transcoded", "Skip HEVC and AV1 files that were already transcoded (encoder tag such as hevc_nvenc or x265)", "checkbox", null, "Off: such files are analyzed once and re-encoded only if a verified saving exists."],
+    ["skip_same_codec", "Skip every file already in the target codec", "checkbox", null, ""],
+    ["same_codec_min_bpp", "Same-codec bitrate floor (bits per pixel)", "number", null, "0 analyzes every file. Set a floor to skip low-bitrate files without analysis; 0.18 is about 36 Mb/s at 2160p24 or 9 Mb/s at 1080p24."],
   ]],
   ["Hardware and audio", [
     ["hardware", "Encoder hardware", "select", [["auto", "Automatic"], ["nvidia", "NVIDIA"], ["intel", "Intel"], ["vaapi", "AMD / VAAPI"], ["cpu", "CPU only"]], ""],
@@ -379,6 +402,11 @@ function viewSettings() {
       h("thead", {}, h("tr", {}, ["Encoder", "Hardware", "Status"].map((t) => h("th", { scope: "col" }, t)))),
       h("tbody", {}, Object.entries(sys.encoders).map(([name, e]) => h("tr", {}, h("td", { class: "name" }, name), h("td", {}, e.label),
         h("td", {}, e.available ? h("span", { class: "st ok" }, "✓ Available") : h("span", { class: "msg" }, "Not available"))))))) : h("div", { class: "empty" }, "Testing encoders…"),
+    h("div", { class: "between", style: "padding:14px 12px 10px" },
+      h("span", { class: "msg" }, `Analysis record: ${Object.entries(st.ledger || {}).map(([k, v]) => `${v.toLocaleString()} ${k}`).join(", ") || "empty"}. Files in the record are not analyzed again unless they change.`),
+      h("div", { class: "actions" },
+        h("button", { class: "quiet small", onclick: guard(async () => { const r = await api("/ledger/clear?outcome=failed", "POST"); toast(`${r.deleted} failed records forgotten.`); refresh(); }) }, "Forget failed"),
+        h("button", { class: "quiet small", onclick: guard(async () => { if (!confirm("Forget every analysis record? All files become eligible for analysis again.")) return; const r = await api("/ledger/clear", "POST"); toast(`${r.deleted} records forgotten.`); refresh(); }) }, "Forget all"))),
     sys && !sys.libvmaf ? h("div", { class: "st bad", style: "padding:10px 12px" }, "ffmpeg was built without libvmaf. Quality measurement will fail.") : null));
   return sections;
 }
@@ -398,6 +426,7 @@ async function refresh() {
   try {
     state.status = await api("/status");
     if (state.view === "queue" || state.view === "history") state.jobs = await api("/jobs?view=" + state.view);
+    if (state.view === "history") state.savings = await api("/savings");
   } catch (e) { /* server unreachable: keep the last state on screen */ }
   if (state.view === "queue" || state.view === "history" || first) render(); else renderHeader();
 }

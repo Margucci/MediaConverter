@@ -29,7 +29,9 @@ DEFAULTS: dict = {
     "audio_mode": "copy",            # copy | lossless | transparent
     "audio_offer_pct": 5.0,          # flag audio re-encoding as worthwhile above this share of the file
     "content_override": "auto",      # auto | animation | live_action
-    "skip_same_codec": False,        # skip sources already in the target codec
+    "skip_same_codec": False,        # skip every source already in the target codec
+    "skip_transcoded": False,        # skip sources that an earlier lossy transcode produced (ENCODER tag)
+    "same_codec_min_bpp": 0.0,       # same-codec sources below this many bits per pixel are skipped (0 = no floor)
     "schedule_enabled": False,
     "schedule_start": "00:00",
     "schedule_end": "23:59",

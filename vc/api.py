@@ -48,6 +48,7 @@ def checked(path: str) -> str:
 class AddJobs(BaseModel):
     paths: list[str]
     options: dict = {}
+    force: bool = False  # queue files even when the ledger says they were analyzed before
 
 
 class WatchIn(BaseModel):
@@ -76,7 +77,7 @@ def system(refresh: bool = False):
 @app.get("/api/status")
 def status():
     """Everything the dashboard polls, in one call."""
-    return {"stats": db.stats(), "gpus": hardware.gpu_stats(), "settings": db.settings(),
+    return {"stats": db.stats(), "ledger": db.ledger_stats(), "gpus": hardware.gpu_stats(), "settings": db.settings(),
             "active": [db.get_job(i) for i in manager.running_ids()], "time": time.time()}
 
 
@@ -99,7 +100,7 @@ def add_jobs(body: AddJobs):
     options = {k: v for k, v in body.options.items() if k in config.DEFAULTS}
     totals = {"found": 0, "added": 0}
     for path in body.paths:
-        result = scanner.enqueue(db, checked(path), options)
+        result = scanner.enqueue(db, checked(path), options, force=body.force)
         totals = {k: totals[k] + result[k] for k in totals}
     return totals
 
@@ -140,6 +141,19 @@ def clear(which: str = "history"):
     if not statuses:
         raise HTTPException(400, "which must be history or queued")
     return {"deleted": db.delete_jobs(statuses)}
+
+
+@app.get("/api/savings")
+def savings(days: int = 30):
+    return {**db.stats(), **db.savings_report(days)}
+
+
+@app.post("/api/ledger/clear")
+def clear_ledger(outcome: str = ""):
+    """Forget analysis records so files are checked again. outcome: kept, failed, converted, or empty for all."""
+    if outcome not in ("", "kept", "failed", "converted"):
+        raise HTTPException(400, "unknown outcome")
+    return {"deleted": db.ledger_clear(outcome or None)}
 
 
 @app.post("/api/analyze")
