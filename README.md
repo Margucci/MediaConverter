@@ -104,8 +104,6 @@ VC_DATA_DIR=./data VC_MEDIA_ROOTS=/path/to/videos uvicorn vc.api:app --port 7645
 The image carries two ffmpeg builds: jellyfin-ffmpeg for encoding (it bundles the GPU driver stacks) and a
 static BtbN build for VMAF measurement, because jellyfin-ffmpeg is built without libvmaf.
 
-`tools/Scan-MediaLibrary.ps1` is a read-only Windows script that inventories a library with ffprobe.
-
 ## License
 
 MediaConverter is free software, licensed under the GNU General Public License v3.0 only

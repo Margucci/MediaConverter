@@ -1,18 +1,19 @@
 """HTTP API and static web UI."""
 from __future__ import annotations
 
+import json
 import os
 import time
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, HTTPException
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 import threading
 
-from . import __version__, audio, audiocheck, classify, config, hardware, scanner, telemetry, testbench
+from . import __version__, about, audio, audiocheck, classify, config, hardware, log, scanner, telemetry, testbench
 from .db import ACTIVE, FINISHED, Database
 from .probe import probe
 from .worker import Manager
@@ -28,13 +29,17 @@ sampler = telemetry.Sampler()
 async def lifespan(app: FastAPI):
     global db, manager
     os.makedirs(config.TEMP_DIR, exist_ok=True)
+    log.setup()
     db = Database()
+    log.log.info("Media Converter %s started. Encoders available: %s", __version__,
+                 ", ".join(name for name, e in hardware.detect().items() if e["available"]) or "none")
     manager = Manager(db)
     manager.start()
     sampler.start()
     yield
     sampler.stop()
     manager.stop()
+    log.log.info("Media Converter stopped")
 
 
 app = FastAPI(title="MediaConverter", version=__version__, lifespan=lifespan)
@@ -122,6 +127,7 @@ def add_jobs(body: AddJobs):
     for path in body.paths:
         result = scanner.enqueue(db, checked(path), options, force=body.force)
         totals = {k: totals[k] + result[k] for k in totals}
+    log.log.info("Queue request: %d of %d files added from %d path(s)", totals["added"], totals["found"], len(body.paths))
     return totals
 
 
@@ -258,7 +264,9 @@ def get_settings():
 @app.put("/api/settings")
 def put_settings(changes: dict):
     try:
-        return db.update_settings(changes)
+        saved = db.update_settings(changes)
+        log.log.info("Settings changed: %s", ", ".join(f"{k}={json.dumps(saved[k])}" for k in changes))
+        return saved
     except KeyError as exc:
         raise HTTPException(400, f"unknown setting {exc}")
     except (TypeError, ValueError) as exc:
@@ -305,6 +313,36 @@ def scan_watch(watch_id: int):
 def delete_watch(watch_id: int):
     db.delete_watch(watch_id)
     return {"ok": True}
+
+
+@app.get("/api/about")
+def about_info():
+    return about.info()
+
+
+@app.get("/api/about/license", response_class=PlainTextResponse)
+def about_license():
+    text = about.license_text()
+    if not text:
+        raise HTTPException(404, "the license file is not part of this installation")
+    return text
+
+
+def _download(name: str) -> dict:
+    return {"Content-Disposition": f'attachment; filename="{name}"', "Cache-Control": "no-store"}
+
+
+@app.get("/api/export/settings")
+def export_settings():
+    body = json.dumps(about.settings_export(db), indent=2)
+    return Response(body, media_type="application/json", headers=_download(f"mediaconverter-settings-{about.stamp()}.json"))
+
+
+@app.get("/api/export/logs")
+def export_logs(redact: bool = False):
+    """The troubleshooting bundle. redact=true replaces file and folder names with codes and removes track titles."""
+    name = f"mediaconverter-logs-{'redacted-' if redact else ''}{about.stamp()}.zip"
+    return Response(about.log_export(db, redact), media_type="application/zip", headers=_download(name))
 
 
 if os.path.isdir(WEB_DIR):

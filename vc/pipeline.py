@@ -7,6 +7,8 @@ import time
 
 from . import __version__, audio, audiocheck, classify, config, hardware, quality
 from .encoders import SPECS, Candidate, candidates, video_args
+from .log import log
+from .redact import quote
 from .probe import TAG_MARKER, MediaInfo, previously_transcoded, probe
 from .tools import Cancelled, ToolError, run_ffmpeg
 
@@ -50,6 +52,7 @@ class Pipeline:
         fields: dict = {"detail": self.detail}
         if status is not None:
             fields["status"] = status
+            log.info("Job %d %s: %s", self.job["id"], status, message or "")
         if progress is not None:
             fields["progress"] = round(progress, 4)
         if message is not None:
@@ -63,6 +66,7 @@ class Pipeline:
     # entry point ------------------------------------------------------------
     def run(self) -> None:
         job_id = self.job["id"]
+        log.info("Job %d started%s: %s", job_id, " (test)" if self.test else "", quote(self.job["path"]))
         try:
             os.makedirs(self.workdir, exist_ok=True)
             self._run()
@@ -76,6 +80,7 @@ class Pipeline:
             text = str(exc)
             if isinstance(exc, ToolError) and exc.stderr:
                 self.detail["error_output"] = exc.stderr
+                log.error("Job %d tool output:\n%s", job_id, exc.stderr)
             if not self.test:
                 self.db.ledger_put(self.job["path"], "failed", text, __version__)
             self.db.update_job(job_id, status="failed", message=text, detail=self.detail, finished=time.time())
@@ -84,6 +89,9 @@ class Pipeline:
             shutil.rmtree(self.workdir, ignore_errors=True)
             if self.temp_out and os.path.exists(self.temp_out):
                 os.remove(self.temp_out)
+            done = self.db.get_job(job_id) or {}
+            level = log.error if done.get("status") == "failed" else log.info
+            level("Job %d finished, %s: %s", job_id, done.get("status", "unknown"), done.get("message", ""))
 
     def _run(self) -> None:
         s, path = self.s, self.job["path"]
@@ -265,6 +273,7 @@ class Pipeline:
         s, cand, spec = self.s, best.candidate, best.candidate.spec
         dest = self._destination()
         self.temp_out = self._temp_path(dest)
+        log.info("Job %d writing to %s", self.job["id"], quote(dest))
         q = best.q
         for attempt in range(1, int(s["max_attempts"]) + 1):
             self.report("encoding", 0, f"Encoding with {spec.label}, q {q} (attempt {attempt})")

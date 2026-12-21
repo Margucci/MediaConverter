@@ -532,8 +532,76 @@ function viewSettings() {
   return sections;
 }
 
+// ---------- about ----------
+/* The changelog is Markdown in the Keep a Changelog layout. Only what that layout uses is drawn:
+   version headings, section headings, bullets and `code`. Everything goes through textContent. */
+function inlineCode(text) {
+  return text.split("`").map((part, i) => (i % 2 ? h("code", {}, part) : part));
+}
+function changelogNodes(text) {
+  const out = [];
+  let list = null, item = null;
+  for (const raw of text.split("\n")) {
+    const line = raw.trimEnd();
+    if (line.startsWith("## ")) { list = item = null; out.push(h("h3", {}, line.slice(3).replace(/[\[\]]/g, ""))); }
+    else if (line.startsWith("### ")) { list = item = null; out.push(h("h4", {}, line.slice(4))); }
+    else if (line.startsWith("- ")) {
+      if (!list) { list = h("ul", {}); out.push(list); }
+      item = h("li", {}, inlineCode(line.slice(2)));
+      list.append(item);
+    }
+    else if (line.startsWith("  ") && item) item.append(" ", ...inlineCode(line.trim()));
+    else if (line.startsWith("# ") || !line.trim()) { if (!line.trim()) item = null; }
+    else { list = item = null; out.push(h("p", { class: "msg" }, inlineCode(line))); }
+  }
+  return out;
+}
+
+function viewAbout() {
+  if (!state.about) {
+    if (!state.aboutLoading) {
+      state.aboutLoading = true;
+      api("/about").then((a) => { state.about = a; }).catch((e) => toast(e.message)).finally(() => { state.aboutLoading = false; render(); });
+    }
+    return [h("div", { class: "panel empty" }, "Loading…")];
+  }
+  const a = state.about;
+  const link = (href, text) => h("a", { href, target: "_blank", rel: "noopener noreferrer" }, text);
+  const row = (label, value) => h("tr", {}, h("th", { scope: "row" }, label), h("td", {}, value));
+  return [
+    h("section", { class: "panel block" },
+      h("div", { class: "between" }, h("span", { class: "label" }, "About")),
+      h("div", { class: "scroll" }, h("table", { class: "facts" }, h("tbody", {},
+        row("Application", a.name),
+        row("Version", h("span", { class: "mono" }, a.version)),
+        row("License", h("span", {}, `${a.license.name} (${a.license.spdx}). `, a.license.text_available ? link("/api/about/license", "Read the full license") : null)),
+        row("Source code", link(a.repository, a.repository.replace("https://", ""))),
+        row("Report a problem", link(a.issues, a.issues.replace("https://", "")))))),
+      h("p", { class: "msg", style: "padding:12px 12px 4px;margin:0" }, a.license.notice)),
+    h("section", { class: "panel block" },
+      h("div", { class: "between" }, h("span", { class: "label" }, "Export")),
+      h("div", { class: "export-row", style: "padding-top:12px" },
+        h("span", { class: "msg" }, "Settings: every setting and watch folder, as one JSON file."),
+        h("a", { class: "btn-link", href: "/api/export/settings", download: "" }, "Export settings")),
+      h("div", { class: "export-row" },
+        h("span", { class: "msg" }, "Logs, full: one zip with the application log, the last 500 jobs in full, system details and the settings. It contains file names and folder paths from your library."),
+        h("a", { class: "btn-link", href: "/api/export/logs", download: "" }, "Export logs")),
+      h("div", { class: "export-row" },
+        h("span", { class: "msg" }, "Logs, redacted: the same zip with file and folder names replaced by codes and track titles removed. The same name always gets the same code, so a file can still be followed through the log. Read it before sharing."),
+        h("a", { class: "btn-link", href: "/api/export/logs?redact=true", download: "" }, "Export redacted logs"))),
+    h("section", { class: "panel block" },
+      h("div", { class: "between" }, h("span", { class: "label" }, "Included software")),
+      h("div", { class: "scroll" }, h("table", { style: "min-width:520px" },
+        h("thead", {}, h("tr", {}, ["Component", "Version", "License"].map((t) => h("th", { scope: "col" }, t)))),
+        h("tbody", {}, a.components.map((c) => h("tr", {}, h("td", { class: "name" }, c.name), h("td", { class: "mono" }, c.version || ""), h("td", {}, c.license || ""))))))),
+    h("section", { class: "panel block" },
+      h("div", { class: "between" }, h("span", { class: "label" }, "Changelog")),
+      h("div", { class: "prose" }, a.changelog ? changelogNodes(a.changelog) : h("p", { class: "msg" }, "The changelog is not part of this installation."))),
+  ];
+}
+
 // ---------- routing and refresh ----------
-const VIEWS = { queue: viewQueue, library: viewLibrary, watch: viewWatch, history: viewHistory, tests: viewTests, settings: viewSettings };
+const VIEWS = { queue: viewQueue, library: viewLibrary, watch: viewWatch, history: viewHistory, tests: viewTests, settings: viewSettings, about: viewAbout };
 
 function render() {
   renderHeader();

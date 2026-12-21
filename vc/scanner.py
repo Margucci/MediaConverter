@@ -5,6 +5,8 @@ import os
 import time
 
 from . import config
+from .log import log
+from .redact import quote
 
 MIN_AGE_SECONDS = 300  # watch folders ignore files still being written
 
@@ -49,5 +51,7 @@ def scan_due_watches(db) -> None:
             continue
         if watch["last_scan"] and now - watch["last_scan"] < watch["interval_minutes"] * 60:
             continue
-        enqueue(db, watch["path"], watch["options"], min_age=MIN_AGE_SECONDS)
+        result = enqueue(db, watch["path"], watch["options"], min_age=MIN_AGE_SECONDS)
+        if result["added"]:
+            log.info("Watch folder %s: %d new file(s) queued", quote(watch["path"]), result["added"])
         db.update_watch(watch["id"], last_scan=now)

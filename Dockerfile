@@ -28,7 +28,7 @@ RUN set -eux; \
 WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
-COPY VERSION .
+COPY VERSION CHANGELOG.md LICENSE ./
 COPY vc ./vc
 COPY web ./web
 

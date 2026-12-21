@@ -6,6 +6,7 @@ import threading
 import time
 
 from . import scanner
+from .log import log
 from .pipeline import Pipeline
 
 
@@ -76,13 +77,14 @@ class Manager:
                         threading.Thread(target=self._run_job, args=(job, settings, cancel), name=f"vc-job-{job['id']}", daemon=True).start()
                         continue
             except Exception as exc:  # keep the manager alive whatever a single pass does
-                print(f"manager error: {exc!r}", flush=True)
+                log.exception("Queue manager error: %r", exc)
             self._stop.wait(1.0)
 
     def _run_job(self, job: dict, settings: dict, cancel: threading.Event) -> None:
         try:
             Pipeline(self.db, job, settings, cancel).run()
         except Exception as exc:
+            log.exception("Job %d stopped by an internal error", job["id"])
             self.db.update_job(job["id"], status="failed", message=f"internal error: {exc!r}", finished=time.time())
         finally:
             with self._lock:
