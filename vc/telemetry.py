@@ -12,7 +12,7 @@ INTERVAL = 2.0
 # History the dashboard can show: seconds per point and points kept. Longer ranges hold averages.
 # Kept in memory only, so it starts empty after a restart.
 RANGES = {"2m": (INTERVAL, 60), "15m": (15.0, 60), "1h": (60.0, 60), "24h": (720.0, 120)}
-METRICS = ("cpu", "gpu", "enc", "vram", "ram")
+METRICS = ("cpu", "gpu", "enc", "dec", "vram", "ram")
 
 # Moments worth marking on the timeline: a job entering a stage, or ending.
 _events: deque = deque(maxlen=600)
@@ -118,7 +118,7 @@ def _amd_gpus() -> list[dict]:
         base = busy.rsplit("/", 1)[0]
         try:
             read = lambda name: int(open(f"{base}/{name}").read().strip())
-            gpus.append({"name": "AMD GPU", "load": float(read("gpu_busy_percent")), "encoder_load": None,
+            gpus.append({"name": "AMD GPU", "load": float(read("gpu_busy_percent")), "encoder_load": None, "decoder_load": None,
                          "mem_used_mb": read("mem_info_vram_used") / 1048576, "mem_total_mb": read("mem_info_vram_total") / 1048576,
                          "temp_c": None})
         except (OSError, ValueError):
@@ -160,7 +160,7 @@ class Sampler:
             gpu = sample["gpus"][0] if sample["gpus"] else {}
             point = {"t": round(time.time()), "cpu": sample["cpu"],
                      "ram": round(100 * sample["ram_used"] / sample["ram_total"], 1) if sample["ram_total"] else None,
-                     "gpu": gpu.get("load"), "enc": gpu.get("encoder_load"),
+                     "gpu": gpu.get("load"), "enc": gpu.get("encoder_load"), "dec": gpu.get("decoder_load"),
                      "vram": round(100 * gpu["mem_used_mb"] / gpu["mem_total_mb"], 1) if gpu.get("mem_total_mb") else None}
             with self._lock:
                 self._latest = sample

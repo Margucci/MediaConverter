@@ -11,14 +11,14 @@
   --bg:#10151c;--panel:#171e28;--border:#2c3848;--line:#232e3c;--text:#d0d8e2;--strong:#f0f4f9;
   --muted:#8c9aab;--sec:#b6c2d0;--accent:#58c4f5;--accent-hover:#9bdcfa;--on-accent:#10151c;
   --tally:#ff3b30;--onair:#ff6b61;--ok:#7ee29a;--ok-bg:#1f3a2b;--idle:#1d2531;--bad:#ff8a82;--warn:#f5c66b;
-  --s1:#338ced;--s2:#e76624;--s3:#00a888;--s-other:#5d6b7c;
+  --s1:#338ced;--s2:#e76624;--s3:#00a888;--s4:#d28e05;--s-other:#5d6b7c;
   color-scheme:dark;
 }
 :root[data-theme="light"]{
   --bg:#e4e8ed;--panel:#f6f8fa;--border:#b3bdc9;--line:#cfd6de;--text:#252c35;--strong:#0e141b;
   --muted:#546172;--sec:#3a4553;--accent:#0a5c8c;--accent-hover:#07446a;--on-accent:#f6f8fa;
   --tally:#d92d20;--onair:#b42318;--ok:#17663a;--ok-bg:#d5ecd9;--idle:#dfe4ea;--bad:#b42318;--warn:#8a5200;
-  --s1:#257de0;--s2:#f47230;--s3:#00b894;--s-other:#7f8c9d;
+  --s1:#257de0;--s2:#f47230;--s3:#00b894;--s4:#f2a600;--s-other:#7f8c9d;
   color-scheme:light;
 }
 @media (prefers-color-scheme: light){
@@ -26,7 +26,7 @@
     --bg:#e4e8ed;--panel:#f6f8fa;--border:#b3bdc9;--line:#cfd6de;--text:#252c35;--strong:#0e141b;
     --muted:#546172;--sec:#3a4553;--accent:#0a5c8c;--accent-hover:#07446a;--on-accent:#f6f8fa;
     --tally:#d92d20;--onair:#b42318;--ok:#17663a;--ok-bg:#d5ecd9;--idle:#dfe4ea;--bad:#b42318;--warn:#8a5200;
-  --s1:#257de0;--s2:#f47230;--s3:#00b894;--s-other:#7f8c9d;
+  --s1:#257de0;--s2:#f47230;--s3:#00b894;--s4:#f2a600;--s-other:#7f8c9d;
     color-scheme:light;
   }
 }
@@ -158,6 +158,10 @@ table.facts th{width:180px;text-align:left;vertical-align:top;white-space:nowrap
 .prose h4{margin:14px 0 4px;font-size:12px;font-weight:600;letter-spacing:.8px;text-transform:uppercase;color:var(--muted)}
 .prose ul{margin:0;padding-left:20px}
 .prose li{margin:4px 0;color:var(--text)}
+.prose details.fullentry{margin:8px 0 0}
+.prose details.fullentry>summary{cursor:pointer;color:var(--muted);font-size:13px;padding:4px 0}
+.prose details.fullentry>summary:hover{color:var(--strong)}
+.prose details.fullentry[open]{padding-bottom:6px;border-bottom:1px solid var(--line)}
 .prose code{font:13px "IBM Plex Mono",monospace;color:var(--strong)}
 .export-row{display:flex;justify-content:space-between;align-items:center;gap:20px;padding:0 12px 12px}
 .export-row .msg{max-width:780px}

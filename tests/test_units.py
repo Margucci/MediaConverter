@@ -39,9 +39,15 @@ def test_every_encoder_builds_ten_bit_arguments():
         assert "-colorspace bt709" in joined
 
 
-def test_animation_prefers_more_b_frames_on_nvenc():
-    assert "5 B-frames" in candidates("hevc_nvenc", "fast", True)[0].label
-    assert "3 B-frames" in candidates("hevc_nvenc", "fast", False)[0].label
+def test_balanced_depth_on_nvenc_covers_b_frames_and_none():
+    for animation in (True, False):
+        labels = [c.label for c in candidates("hevc_nvenc", "balanced", animation)]
+        assert labels == ["3 B-frames, middle reference", "no B-frames"]
+
+
+def test_nvenc_hevc_is_not_held_to_the_main_tier_bitrate_limit():
+    args = video_args(candidates("hevc_nvenc", "fast", False)[0], 24, info()).codec
+    assert args[args.index("-tier") + 1] == "high"
 
 
 def test_audio_copy_mode_changes_nothing():
@@ -467,7 +473,7 @@ def test_gpu_decoding_is_only_used_where_it_was_asked_for_and_proven(monkeypatch
     monkeypatch.setattr(hardware, "_decode", None)
     monkeypatch.setattr(hardware, "detect", lambda force=False: {"libx265": {"available": True}, "hevc_nvenc": {"available": False}})
     tested = hardware.gpu_decode()
-    assert tested == {"available": False, "measure": False, "detail": "no working NVIDIA encoder on this system"}
+    assert tested == {"applicable": False, "available": False, "measure": False, "detail": "no working NVIDIA encoder on this system"}
 
 
 def test_the_decode_self_test_compares_pictures_and_refuses_a_mismatch(monkeypatch):
@@ -492,3 +498,94 @@ def test_the_decode_self_test_compares_pictures_and_refuses_a_mismatch(monkeypat
     tested = hardware.gpu_decode()
     assert tested["available"] is True and tested["measure"] is False and "pictures differ" in tested["detail"]
     assert any(c[0] == "/enc/ffmpeg" and "-hwaccel" in c and "hevc_nvenc" in c for c in calls), "the encode path itself is tried too"
+
+
+def test_the_search_stops_at_the_encoders_bitrate_ceiling(tmp_path, monkeypatch):
+    last_q = [0]
+
+    def capped(src, dst, cand, q, info, cancel=None):
+        last_q[0] = q
+        open(dst, "w").close()
+        return min(4000 - 100 * q, 1900)   # the encoder never spends more than 1900 bytes
+
+    monkeypatch.setattr(quality, "encode_video_only", capped)
+    monkeypatch.setattr(quality, "vmaf_frames", lambda *a, **k: [80.0] * 200)   # the target is never met
+    cand = candidates("libx265", "fast", False)[0]          # q range 12 to 30, first trial at 20
+    found = quality.search(["s"], cand, info(), str(tmp_path), 85.0, 0.0)
+    # q 20 gives 1900 bytes; the next trial asks for more quality and gets the same size, so it ends there.
+    assert found.ceiling and not found.reached and [t.q for t in found.trials] == [20, 15]
+    assert found.to_dict()["ceiling"] is True
+
+    def free(src, dst, cand, q, info, cancel=None):
+        last_q[0] = q
+        open(dst, "w").close()
+        return 4000 - 100 * q
+
+    monkeypatch.setattr(quality, "encode_video_only", free)
+    unbounded = quality.search(["s"], cand, info(), str(tmp_path), 85.0, 0.0)
+    assert not unbounded.ceiling and len(unbounded.trials) > 2, "an output that keeps growing is searched to the end"
+
+
+def test_the_search_reports_where_its_time_went(tmp_path, monkeypatch):
+    import time as clock
+
+    def encode(src, dst, cand, q, info, cancel=None):
+        clock.sleep(0.02)
+        open(dst, "w").close()
+        return 4000 - 100 * q
+
+    def score(*a, **k):
+        clock.sleep(0.01)
+        return [90.0] * 50
+
+    monkeypatch.setattr(quality, "encode_video_only", encode)
+    monkeypatch.setattr(quality, "vmaf_frames", score)
+    found = quality.search(["a", "b"], candidates("libx265", "fast", False)[0], info(), str(tmp_path), 85.0, 0.0)
+    runs = 2 * len(found.trials)
+    assert found.encode_seconds >= 0.02 * runs * 0.9 and found.score_seconds >= 0.01 * runs * 0.9
+    assert found.encode_seconds > found.score_seconds
+    shown = found.to_dict()
+    assert shown["encode_seconds"] > 0 and shown["score_seconds"] > 0
+
+
+def test_every_changelog_version_has_highlights():
+    import pathlib
+    import re
+    text = (pathlib.Path(__file__).resolve().parent.parent / "CHANGELOG.md").read_text()
+    entries = re.split(r"^## \[", text, flags=re.M)[1:]
+    assert len(entries) >= 4
+    for entry in entries:
+        version = entry.split("]")[0]
+        section = re.search(r"^### Highlights\n(.*?)(?=^### )", entry, flags=re.M | re.S)
+        assert section, f"version {version} has no Highlights section"
+        bullets = [line for line in section.group(1).splitlines() if line.startswith("- ")]
+        assert 2 <= len(bullets) <= 6, f"version {version}: highlights are meant to be a few lines"
+
+
+def test_gpu_decoding_is_on_by_default_and_silent_without_an_nvidia_encoder(monkeypatch):
+    from vc import config, hardware
+    assert config.DEFAULTS["hw_decode"] is True
+    monkeypatch.setattr(hardware, "_decode", None)
+    monkeypatch.setattr(hardware, "detect", lambda force=False: {"libx265": {"available": True}})
+    tested = hardware.gpu_decode()
+    assert tested["applicable"] is False and tested["available"] is False and tested["measure"] is False
+
+
+def test_nvidia_readings_include_the_decoder(monkeypatch):
+    import subprocess
+    import types
+    from vc import hardware
+    asked = []
+
+    def run(cmd, **kwargs):
+        asked.append(cmd)
+        return types.SimpleNamespace(stdout="NVIDIA GeForce RTX 3050, 23, 96, 41, 410, 6144, 47\nbroken line\n")
+
+    monkeypatch.setattr(hardware.shutil, "which", lambda name: "/usr/bin/nvidia-smi")
+    monkeypatch.setattr(subprocess, "run", run)
+    gpus = hardware.gpu_stats()
+    assert "utilization.decoder" in asked[0][1]
+    assert gpus == [{"name": "NVIDIA GeForce RTX 3050", "load": 23.0, "encoder_load": 96.0, "decoder_load": 41.0,
+                     "mem_used_mb": 410.0, "mem_total_mb": 6144.0, "temp_c": 47.0}]
+    from vc import telemetry
+    assert "dec" in telemetry.METRICS

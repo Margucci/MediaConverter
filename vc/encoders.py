@@ -60,15 +60,18 @@ def candidates(encoder: str, depth: str, animation: bool) -> list[Candidate]:
     if encoder == "hevc_nvenc":
         aq = ("-spatial-aq", "1", "-temporal-aq", "1", "-aq-strength", "6" if animation else "8")
         look = ("-rc-lookahead", "32")
+        # Ordered by measurement on a library test set (14 files, every configuration tried on each):
+        # "3 B-frames" plus "no B-frames" came within 1% of the best of all five, and "no B-frames"
+        # alone was the smallest on half the files. The 1% floor is often the binding limit, and
+        # without B-frames the quality varies less from frame to frame. The same order is used for
+        # animation: on the animated files in the set no configuration led consistently.
         c = [
             Candidate(encoder, "3 B-frames, middle reference", ("-bf", "3", "-b_ref_mode", "middle") + look + aq),
-            Candidate(encoder, "5 B-frames, middle reference", ("-bf", "5", "-b_ref_mode", "middle") + look + aq),
-            Candidate(encoder, "4 B-frames, each as reference", ("-bf", "4", "-b_ref_mode", "each") + look + aq),
-            Candidate(encoder, "3 B-frames, no temporal AQ", ("-bf", "3", "-b_ref_mode", "middle") + look + ("-spatial-aq", "1")),
             Candidate(encoder, "no B-frames", ("-bf", "0") + look + aq),
+            Candidate(encoder, "4 B-frames, each as reference", ("-bf", "4", "-b_ref_mode", "each") + look + aq),
+            Candidate(encoder, "5 B-frames, middle reference", ("-bf", "5", "-b_ref_mode", "middle") + look + aq),
+            Candidate(encoder, "3 B-frames, no temporal AQ", ("-bf", "3", "-b_ref_mode", "middle") + look + ("-spatial-aq", "1")),
         ]
-        if animation:  # long B-frame runs pay off most on animation
-            c[0], c[1] = c[1], c[0]
     elif encoder == "av1_nvenc":
         look = ("-rc-lookahead", "32")
         c = [
@@ -136,7 +139,10 @@ def video_args(cand: Candidate, q: int, info: MediaInfo) -> VideoArgs:
             pre += GPU_DECODE
         a += ["-preset", "p7", "-tune", "hq", "-rc", "vbr", "-cq", str(q), "-b:v", "0", "-pix_fmt", "p010le"]
         if enc == "hevc_nvenc":
-            a += ["-profile:v", "main10"]
+            # High tier: the Main tier caps the bitrate at the level's limit (25 Mb/s at 2160p24), and
+            # demanding 2160p pictures need more than that to hold the 1% floor. Only the permitted
+            # maximum changes; the bitrate actually used is still set by the quality level.
+            a += ["-profile:v", "main10", "-tier", "high"]
     elif enc in ("hevc_qsv", "av1_qsv"):
         a += ["-preset", "veryslow", "-global_quality", str(q), "-pix_fmt", "p010le"]
         if enc == "hevc_qsv":

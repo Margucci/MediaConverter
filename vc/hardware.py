@@ -68,8 +68,9 @@ def gpu_decode(force: bool = False) -> dict:
     with _lock:
         if _decode is not None and not force:
             return _decode
-    result = {"available": False, "measure": False, "detail": ""}
     nvidia = [n for n, d in detect().items() if d["available"] and SPECS[n].vendor == "nvidia"]
+    # "applicable" is False on a system without an NVIDIA encoder, where the setting simply does nothing.
+    result = {"applicable": bool(nvidia), "available": False, "measure": False, "detail": ""}
     if not nvidia:
         result["detail"] = "no working NVIDIA encoder on this system"
     else:
@@ -127,16 +128,16 @@ def gpu_stats() -> list[dict]:
         return []
     try:
         out = subprocess.run(
-            ["nvidia-smi", "--query-gpu=name,utilization.gpu,utilization.encoder,memory.used,memory.total,temperature.gpu",
+            ["nvidia-smi", "--query-gpu=name,utilization.gpu,utilization.encoder,utilization.decoder,memory.used,memory.total,temperature.gpu",
              "--format=csv,noheader,nounits"], capture_output=True, text=True, timeout=5).stdout
     except Exception:
         return []
     gpus = []
     for line in out.strip().splitlines():
         p = [x.strip() for x in line.split(",")]
-        if len(p) < 6:
+        if len(p) < 7:
             continue
         num = lambda v: float(v) if v.replace(".", "", 1).isdigit() else None
-        gpus.append({"name": p[0], "load": num(p[1]), "encoder_load": num(p[2]),
-                     "mem_used_mb": num(p[3]), "mem_total_mb": num(p[4]), "temp_c": num(p[5])})
+        gpus.append({"name": p[0], "load": num(p[1]), "encoder_load": num(p[2]), "decoder_load": num(p[3]),
+                     "mem_used_mb": num(p[4]), "mem_total_mb": num(p[5]), "temp_c": num(p[6])})
     return gpus

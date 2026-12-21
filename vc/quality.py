@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 import statistics
+import time
 from dataclasses import asdict, dataclass
 
 from .encoders import GPU_DECODE, Candidate, video_args
@@ -119,6 +120,9 @@ def encode_video_only(src: str, dst: str, cand: Candidate, q: int, info: MediaIn
     return os.path.getsize(dst)
 
 
+CEILING_TOLERANCE = 0.01  # outputs within 1% of each other count as the same size
+
+
 @dataclass
 class Trial:
     q: int
@@ -135,6 +139,9 @@ class SearchResult:
     sample_bytes: int
     trials: list[Trial]
     no_saving: bool = False  # stopped early: already too large at a quality that is still too low
+    ceiling: bool = False    # stopped early: the encoder no longer spends more bits when asked for more quality
+    encode_seconds: float = 0.0  # time spent encoding samples
+    score_seconds: float = 0.0   # time spent measuring them
 
     @property
     def reached(self) -> bool:
@@ -142,7 +149,8 @@ class SearchResult:
 
     def to_dict(self) -> dict:
         return {"encoder": self.candidate.encoder, "config": self.candidate.label, "q": self.q,
-                "reached_target": self.reached, "no_saving": self.no_saving,
+                "reached_target": self.reached, "no_saving": self.no_saving, "ceiling": self.ceiling,
+                "encode_seconds": round(self.encode_seconds, 1), "score_seconds": round(self.score_seconds, 1),
                 "score": self.score.to_dict() if self.score else None, "sample_bytes": self.sample_bytes,
                 "trials": [{"q": t.q, "vmaf": round(t.score.mean, 2), "p1": round(t.score.p1, 2),
                             "bytes": t.bytes, "passed": t.passed} for t in self.trials]}
@@ -163,6 +171,10 @@ def search(samples: list[str], cand: Candidate, info: MediaInfo, workdir: str,
     that misses the target while already above it ends the search: every setting with
     more quality is larger still, so none can pass and save space.
 
+    A trial that misses the target with an output no larger than an earlier, lower-quality
+    trial's (within 1%) also ends the search: the encoder has reached a bitrate ceiling, so
+    asking for still more quality changes nothing.
+
     `hint` is a likely answer. Without one the range is halved from a fixed start. With
     one the search begins there and steps away in growing strides (1, 1, 2, 4) until a pass
     and a miss bracket the answer, then halves the bracket. Both end on the same value;
@@ -175,6 +187,11 @@ def search(samples: list[str], cand: Candidate, info: MediaInfo, workdir: str,
     striding, strides, first_passed = hint is not None, 0, None
     trials: list[Trial] = []
     best: Trial | None = None
+    spent = {"encode": 0.0, "score": 0.0}
+
+    def result(q_found, score, size, **flags) -> SearchResult:
+        return SearchResult(cand, q_found, score, size, trials, encode_seconds=spent["encode"], score_seconds=spent["score"], **flags)
+
     while low <= high:
         frames: list[float] = []
         total = 0
@@ -182,10 +199,14 @@ def search(samples: list[str], cand: Candidate, info: MediaInfo, workdir: str,
             out = os.path.join(workdir, f"trial_{i:02d}.mkv")
             if on_step:
                 on_step(cand, q, "encode", i, len(samples))
+            t0 = time.monotonic()
             total += encode_video_only(sample, out, cand, q, info, cancel=cancel)
+            t1 = time.monotonic()
             if on_step:
                 on_step(cand, q, "score", i, len(samples))
             frames += vmaf_frames(out, sample, info, workdir, cancel=cancel)
+            spent["encode"] += t1 - t0
+            spent["score"] += time.monotonic() - t1
             os.remove(out)
         score = pool(frames)
         trial = Trial(q, score, total, score.passes(target, floor))
@@ -193,7 +214,10 @@ def search(samples: list[str], cand: Candidate, info: MediaInfo, workdir: str,
         if on_trial:
             on_trial(cand, trial)
         if not trial.passed and max_bytes is not None and total > max_bytes:
-            return SearchResult(cand, None, None, 0, trials, no_saving=True)
+            return result(None, None, 0, no_saving=True)
+        if not trial.passed and any(t.q > q and t.bytes >= total * (1 - CEILING_TOLERANCE) for t in trials[:-1]):
+            # More quality was asked for than in an earlier trial and no more bits came out.
+            return result(best.q, best.score, best.bytes, ceiling=True) if best else result(None, None, 0, ceiling=True)
         if trial.passed:
             best, low = trial, q + 1
         else:
@@ -207,5 +231,5 @@ def search(samples: list[str], cand: Candidate, info: MediaInfo, workdir: str,
             striding = False
             q = (low + high) // 2
     if best is None:
-        return SearchResult(cand, None, None, 0, trials)
-    return SearchResult(cand, best.q, best.score, best.bytes, trials)
+        return result(None, None, 0)
+    return result(best.q, best.score, best.bytes)

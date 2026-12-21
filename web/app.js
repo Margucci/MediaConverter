@@ -155,7 +155,9 @@ function gauge(label, value, pct) {
 }
 
 // ---------- system panel ----------
-const SERIES = [["gpu", "GPU", "var(--s1)"], ["enc", "GPU encoder", "var(--s2)"], ["cpu", "CPU", "var(--s3)"]];
+// Colours are assigned in this order, which is the order the palette was validated in. The decoder line is
+// also dashed, so it does not depend on telling its yellow from the encoder's orange.
+const SERIES = [["gpu", "GPU", "var(--s1)"], ["enc", "GPU encoder", "var(--s2)"], ["cpu", "CPU", "var(--s3)"], ["dec", "GPU decoder", "var(--s4)", "5 3"]];
 const RANGES = [["2m", "2 min"], ["15m", "15 min"], ["1h", "1 h"], ["24h", "24 h"]];
 const AXIS = {  // where the time ruler's ticks sit, in seconds before now
   "2m": [[120, "-2:00"], [90, "-1:30"], [60, "-1:00"], [30, "-0:30"], [0, "now"]],
@@ -174,7 +176,7 @@ function setRange(name) {
 }
 
 function timeline(history, shown) {
-  // GPU, encoder and CPU on one 0 to 100% chart, with a mark wherever a job changed stage.
+  // GPU, encoder, decoder and CPU on one 0 to 100% chart, with a mark wherever a job changed stage.
   const W = state.chartW || 320, H = 196, left = 34, right = 6, top = 22, bottom = 22;
   const pw = W - left - right, ph = H - top - bottom, span = history.seconds, now = Date.now() / 1000;
   const x = (t) => left + pw * Math.max(0, Math.min(1, 1 - (now - t) / span)), y = (v) => top + ph - ph * Math.max(0, Math.min(100, v)) / 100;
@@ -199,9 +201,9 @@ function timeline(history, shown) {
       lastLabel = ex;
     }
   }
-  for (const [key, , color] of [...shown].reverse()) {  // drawn so the first series ends up on top
+  for (const [key, , color, dash] of [...shown].reverse()) {  // drawn so the first series ends up on top
     let run = [];
-    const flush = () => { if (run.length > 1) chart.append(svg("polyline", { points: run.join(" "), fill: "none", stroke: color, "stroke-width": 2, "stroke-linejoin": "round" })); run = []; };
+    const flush = () => { if (run.length > 1) chart.append(svg("polyline", { points: run.join(" "), fill: "none", stroke: color, "stroke-width": 2, "stroke-linejoin": "round", "stroke-dasharray": dash || null })); run = []; };
     for (const p of history.points) {
       if (p[key] === null || p[key] === undefined) flush(); else run.push(`${x(p.t).toFixed(1)},${y(p[key]).toFixed(1)}`);
     }
@@ -258,7 +260,7 @@ function sidePanel(st) {
   const range = state.sysRange || "2m";
   const history = range !== "2m" && state.sysHistory && state.sysHistory.range === range ? state.sysHistory
     : { range: "2m", seconds: 120, points: sys.history || [], events: sys.events || [] };
-  const current = { gpu: gpu ? gpu.load : null, enc: gpu ? gpu.encoder_load : null, cpu: sys.cpu };
+  const current = { gpu: gpu ? gpu.load : null, enc: gpu ? gpu.encoder_load : null, cpu: sys.cpu, dec: gpu ? gpu.decoder_load : null };
   const shown = SERIES.filter(([key]) => current[key] !== null && current[key] !== undefined);
   const kids = [h("div", { class: "label" }, gpu ? `System · ${gpu.name}` : "System"),
     h("div", { class: "ranges" }, h("span", { class: "msg" }, "History"),
@@ -458,7 +460,18 @@ const showJob = guard(async (id) => {
       h("tbody", {}, d.search.map((s) => h("tr", {},
         h("td", {}, `${s.encoder} · ${s.config}`),
         h("td", { class: "mono", style: "font-size:12px" }, s.error ? String(s.error) : (s.trials || []).map((t) => `${t.q}: ${t.vmaf}/${t.p1}`).join("   ")),
-        h("td", {}, s.error ? "encoder error" : s.no_saving ? "stopped: too large to save space" : s.reached_target ? `q ${s.q}, ${bytes(s.sample_bytes)}` : "target not reached")))))));
+        h("td", {}, s.error ? "encoder error" : s.no_saving ? "stopped: too large to save space" : s.ceiling && !s.reached_target ? "stopped: encoder at its bitrate ceiling" : s.reached_target ? `q ${s.q}, ${bytes(s.sample_bytes)}` : "target not reached")))))));
+  }
+  if (d.timing) {
+    const tm = d.timing, secs = (n) => n >= 90 ? `${(n / 60).toFixed(1)} min` : `${Math.round(n)} s`, rows = [];
+    if (tm.search_seconds) {
+      const enc = tm.search_encode_seconds, mea = tm.search_measure_seconds, known = enc + mea > 0;
+      rows.push(["Quality search", secs(tm.search_seconds) + (known ? `: ${secs(enc)} encoding samples (${Math.round(100 * enc / (enc + mea))}%), ${secs(mea)} measuring them (${Math.round(100 * mea / (enc + mea))}%)` : "")]);
+    }
+    if (tm.encode_seconds) rows.push(["Encode", secs(tm.encode_seconds) + (tm.encode_fps ? ` at ${tm.encode_fps} fps` : "")]);
+    if (tm.metadata_seconds) rows.push(["Dynamic metadata", secs(tm.metadata_seconds)]);
+    if (tm.verify_seconds) rows.push(["Verification", secs(tm.verify_seconds)]);
+    if (rows.length) parts.push(h("h3", {}, "Time"), kv(rows));
   }
   if (d.attempts && d.attempts.length > 1) parts.push(h("h3", {}, "Encode attempts"), h("div", { class: "msg mono" }, d.attempts.map((a) => `q ${a.q}: ${bytes(a.size)}${a.vmaf ? `, VMAF ${a.vmaf.mean}` : ""}`).join("  |  ")));
   if (d.error_output) parts.push(h("h3", {}, "Encoder output"), h("pre", {}, d.error_output));
@@ -597,7 +610,7 @@ const SETTINGS = [
   ["Hardware and audio", [
     ["hardware", "Encoder hardware", "select", [["auto", "Automatic"], ["nvidia", "NVIDIA"], ["intel", "Intel"], ["vaapi", "AMD / VAAPI"], ["cpu", "CPU only"]], ""],
     ["cpu_fallback", "Fall back to the CPU encoder when the GPU cannot reach the target", "checkbox", null, ""],
-    ["hw_decode", "Decode on the GPU (NVIDIA)", "checkbox", null, "The GPU decodes the source for encodes and for quality measurement, which frees the CPU. It is used only if a self-test decodes test clips identically on the GPU and on the CPU. A GPU decoder does not report damaged data, so the damage check during conversion stops; the health check before converting replaces it."],
+    ["hw_decode", "Decode on the GPU (NVIDIA)", "checkbox", null, "On by default. The GPU decodes the source for encodes and for quality measurement, which frees the CPU. It is used only if a self-test decodes test clips identically on the GPU and on the CPU. A GPU decoder does not report damaged data, so the damage check during conversion stops; the health check before converting replaces it."],
     ["source_check", "Health check before converting", "select", [["off", "Off"], ["quick", "Quick: read every packet"], ["thorough", "Thorough: decode everything on the CPU"]], "Runs before the quality search. A damaged file is handled as set under Sources with damaged data."],
     ["concurrency", "Files processed at once", "number", null, ""],
     ["lookahead", "Analyze the next file while the current one encodes", "checkbox", null, "The next file's analysis and quality search run during the current file's encode and verification, then it waits its turn to encode. Saves time between files, mostly with a GPU encoder. Both files appear on the Queue page."],
@@ -616,7 +629,7 @@ const SETTINGS = [
 const systemNotices = (s, sys) => [
   sys && !sys.libvmaf ? h("div", { class: "st bad", style: "padding:10px 12px" }, "ffmpeg was built without libvmaf. Quality measurement will fail.") : null,
   sys && s.dynamic_hdr === "carry" && sys.dynamic_tools_missing && sys.dynamic_tools_missing.length ? h("div", { class: "st bad", style: "padding:10px 12px" }, `Dolby Vision and HDR10+ sources are left untouched: ${sys.dynamic_tools_missing.join(", ")} not installed.`) : null,
-  sys && s.hw_decode && sys.gpu_decode && !(sys.gpu_decode.available && sys.gpu_decode.measure) ? h("div", { class: "st bad", style: "padding:10px 12px" }, `GPU decoding is on but ${sys.gpu_decode.available ? "only encodes use it" : "the CPU decoder is in use"}: ${sys.gpu_decode.detail}.`) : null,
+  sys && s.hw_decode && sys.gpu_decode && sys.gpu_decode.applicable && !(sys.gpu_decode.available && sys.gpu_decode.measure) ? h("div", { class: "st bad", style: "padding:10px 12px" }, `GPU decoding is on but ${sys.gpu_decode.available ? "only encodes use it" : "the CPU decoder is in use"}: ${sys.gpu_decode.detail}.`) : null,
   sys && sys.audio_metric === false ? h("div", { class: "st bad", style: "padding:10px 12px" }, "The audio quality metric (Zimtohrli) is not installed. Audio is copied instead of re-encoded to Opus.") : null].filter(Boolean);
 
 function viewSettings() {
@@ -818,13 +831,12 @@ function viewStats() {
 function inlineCode(text) {
   return text.split("`").map((part, i) => (i % 2 ? h("code", {}, part) : part));
 }
-function changelogNodes(text) {
+function changelogBlock(lines) {
   const out = [];
   let list = null, item = null;
-  for (const raw of text.split("\n")) {
+  for (const raw of lines) {
     const line = raw.trimEnd();
-    if (line.startsWith("## ")) { list = item = null; out.push(h("h3", {}, line.slice(3).replace(/[\[\]]/g, ""))); }
-    else if (line.startsWith("### ")) { list = item = null; out.push(h("h4", {}, line.slice(4))); }
+    if (line.startsWith("### ")) { list = item = null; out.push(h("h4", {}, line.slice(4))); }
     else if (line.startsWith("- ")) {
       if (!list) { list = h("ul", {}); out.push(list); }
       item = h("li", {}, inlineCode(line.slice(2)));
@@ -834,6 +846,28 @@ function changelogNodes(text) {
     else if (line.startsWith("# ") || !line.trim()) { if (!line.trim()) item = null; }
     else { list = item = null; out.push(h("p", { class: "msg" }, inlineCode(line))); }
   }
+  return out;
+}
+/* The latest version is drawn in full. Each earlier version shows its "Highlights" section and
+   opens to the rest of its entry. A version without highlights is shown closed. */
+function changelogNodes(text) {
+  const versions = [];
+  for (const line of text.split("\n")) {
+    if (line.startsWith("## ")) versions.push({ title: line.slice(3).replace(/[\[\]]/g, "").trim(), lines: [] });
+    else if (versions.length) versions[versions.length - 1].lines.push(line);
+  }
+  const out = [];
+  versions.forEach((v, index) => {
+    out.push(h("h3", {}, v.title));
+    if (index === 0) { out.push(...changelogBlock(v.lines)); return; }
+    const start = v.lines.findIndex((l) => l.trim() === "### Highlights");
+    let end = start < 0 ? -1 : v.lines.findIndex((l, i) => i > start && l.startsWith("### "));
+    if (start >= 0 && end < 0) end = v.lines.length;
+    const highlights = start < 0 ? [] : v.lines.slice(start + 1, end);
+    const rest = start < 0 ? v.lines : [...v.lines.slice(0, start), ...v.lines.slice(end)];
+    out.push(...changelogBlock(highlights));
+    if (rest.some((l) => l.trim())) out.push(h("details", { class: "fullentry" }, h("summary", {}, `Full changelog for ${v.title.split(" ")[0]}`), ...changelogBlock(rest)));
+  });
   return out;
 }
 
