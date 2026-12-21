@@ -9,7 +9,7 @@
   again; files already recorded are skipped.
 
 .EXAMPLE
-  powershell -ExecutionPolicy Bypass -File "D:\!Media Converter\Scan-MediaLibrary.ps1" -Path M:\
+  powershell -ExecutionPolicy Bypass -File .\Scan-MediaLibrary.ps1 -Path "X:\Media"
 #>
 [CmdletBinding()]
 param(
