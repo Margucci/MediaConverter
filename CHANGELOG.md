@@ -3,6 +3,12 @@
 All notable changes are recorded here. Versions follow [Semantic Versioning](https://semver.org/).
 The version number lives in the `VERSION` file and is shown in the web UI under Settings.
 
+## [Unreleased]
+
+### Changed
+- README: added a notice that the project is under active development and should not be installed yet,
+  a status table, and removed the registry sign-in step now that the image is public.
+
 ## [0.1.0] - 2026-12-20
 
 First build.
