@@ -69,6 +69,11 @@ function statusCell(job) {
   if (STAGES.includes(s)) return h("span", { class: "st run" }, `● ${STAGE_LABEL[STAGES.indexOf(s)]} ${Math.round(job.progress * 100)}%`);
   if (s === "queued") return h("span", { class: "st wait" }, "○ Standby");
   if (s === "done" && job.kind === "test") return h("span", { class: "st ok" }, "✓ Test complete");
+  if (s === "done" && job.kind === "check") {
+    const verdict = (job.detail.health || {}).verdict;
+    const look = { healthy: ["ok", "✓ Healthy"], repaired: ["ok", "✓ Repaired"], repairable: ["skip", "■ Repairable"], damaged: ["bad", "✗ Damaged"], unreadable: ["bad", "✗ Unreadable"] }[verdict] || ["wait", "Checked"];
+    return h("span", { class: "st " + look[0] }, look[1]);
+  }
   if (s === "done") return h("span", { class: "st ok" }, `✓ Verified −${Math.round(100 * (1 - job.output_size / job.source_size))}%`);
   if (s === "skipped") return h("span", { class: "st skip" }, "■ Kept original");
   if (s === "cancelled") return h("span", { class: "st wait" }, "■ Cancelled");
@@ -77,11 +82,13 @@ function statusCell(job) {
 
 function conversion(job, settings) {
   const src = job.detail.source;
+  if (job.kind === "check") return `Health check, ${job.options.check_depth === "thorough" ? "thorough" : "quick"}${job.options.check_repair ? ", repair" : ""}`;
   const target = codecName(job.options.codec || (settings && settings.codec) || "hevc");
   return src ? `${codecName(src.codec)} → ${target} 10-bit` : `→ ${target} 10-bit`;
 }
 function qualityText(job) {
   const d = job.detail;
+  if (job.kind === "check") return "";
   if (d.result) return `VMAF ${d.result.vmaf_mean.toFixed(1)}`;
   if (d.prediction) return `est. ${d.prediction.sample_vmaf.toFixed(1)}`;
   return "pending";
@@ -281,13 +288,13 @@ function jobTable(jobs, settings, history) {
   if (!jobs.length) return h("div", { class: "empty" }, history ? "Nothing has finished yet." : "The queue is empty. Add files or folders to begin.");
   const rows = jobs.map((job, i) => h("tr", { class: "click", onclick: () => showJob(job.id) },
     h("td", { class: "mono", style: "font-size:13px" }, pad(i + 1)),
-    h("td", { class: "name" }, job.kind === "test" ? h("span", { class: "tag" }, "Test") : null, base(job.path)),
+    h("td", { class: "name" }, job.kind === "test" ? h("span", { class: "tag" }, "Test") : job.kind === "check" ? h("span", { class: "tag" }, "Check") : null, base(job.path)),
     h("td", {}, conversion(job, settings)),
     h("td", { class: "mono", style: "font-size:13px" }, qualityText(job)),
-    h("td", { class: "mono", style: "font-size:13px;white-space:nowrap" }, job.status === "done" ? `${bytes(job.source_size)} → ${bytes(job.output_size)}` : bytes(job.source_size),
+    h("td", { class: "mono", style: "font-size:13px;white-space:nowrap" }, job.status === "done" && job.output_size ? `${bytes(job.source_size)} → ${bytes(job.output_size)}` : bytes(job.source_size),
       job.status === "queued" && job.estimate !== null && job.estimate !== undefined && settings && settings.queue_order === "savings"
         ? h("div", { class: "msg" }, job.facts && job.facts.skip ? "likely left untouched" : `expected saving ${bytes(job.estimate)}`) : null),
-    h("td", {}, statusCell(job), history && job.status !== "done" ? h("div", { class: "msg", style: "max-width:340px" }, job.message) : null),
+    h("td", {}, statusCell(job), history && (job.status !== "done" || job.kind === "check") ? h("div", { class: "msg", style: "max-width:340px" }, job.message) : null),
     h("td", {}, h("div", { class: "actions" },
       history
         ? [h("button", { class: "quiet small", onclick: guard((e) => { e.stopPropagation(); return api(`/jobs/${job.id}/retry`, "POST").then(refresh); }) }, "Retry"),
@@ -433,6 +440,14 @@ const showJob = guard(async (id) => {
   }
   if (d.prediction) parts.push(h("h3", {}, "Chosen settings"), kv([["Encoder", d.prediction.encoder], ["Configuration", d.prediction.config], ["Quality parameter", d.prediction.q], ["Sample VMAF", d.prediction.sample_vmaf], ["Predicted size", bytes(d.prediction.predicted_size)], ["Predicted saving", d.prediction.predicted_saving_pct + "%"]]));
   if (d.result) parts.push(h("h3", {}, "Result"), kv([["Output size", bytes(job.output_size)], ["Saving", d.result.saving_pct + "%"], ["VMAF mean", d.result.vmaf_mean], ["VMAF 1% low", d.result.vmaf_p1], ["Output", job.output_path]]));
+  const healthPart = (title, report) => {
+    const list = (name, items) => (items && items.length ? [h("div", { class: "label", style: "margin-top:8px" }, name),
+      h("div", { class: "checks one" }, items.map((e) => h("div", { class: name === "Minor notes" ? "ok" : "no" }, `${e.count > 1 ? `${e.count} × ` : ""}${e.message}${e.near !== null && e.near !== undefined ? ` (first near ${clock(e.near)})` : ""}`)))] : []);
+    parts.push(h("h3", {}, title), h("div", { class: "msg" }, report.summary),
+      ...list("Damaged data", report.damage), ...list("Timestamp faults", report.timestamps), ...list("Minor notes", report.notes));
+  };
+  if (d.health) healthPart(`File health · ${d.health.depth} check`, d.health);
+  if (d.source_health) healthPart("Source health during conversion", d.source_health);
   if (d.audio_offer) parts.push(h("h3", {}, "Audio"), h("div", { class: "msg" }, `Re-encoding the lossless audio would save about ${bytes(d.audio_estimate.transparent.saved_bytes)} (${d.audio_estimate.transparent.saved_pct}% of the file). Set Audio to Automatic in Settings and retry to apply it.`));
   if (d.audio_note) parts.push(h("h3", {}, "Audio"), h("div", { class: "msg" }, d.audio_note));
   if (d.checks) parts.push(h("h3", {}, "Verification"), h("div", { class: "checks" }, d.checks.map((c) => h("div", { class: c.ok ? "ok" : "no" }, `${c.name}: ${c.detail}`))));
@@ -462,6 +477,13 @@ const addPaths = guard(async (paths) => {
   const force = $("#force") ? $("#force").checked : false;
   const r = await api("/jobs", "POST", { paths, force });
   toast(`${r.added} of ${r.found} video files added. ${r.found - r.added} already queued or analyzed before.`);
+  state.selected.clear();
+  render();
+});
+const checkPaths = guard(async (paths) => {
+  if (!paths.length) return toast("Select at least one file or folder.");
+  const r = await api("/checks", "POST", { paths, depth: $("#checkDepth").value, repair: $("#checkRepair").checked });
+  toast(`${r.added} of ${r.found} files queued for a health check. Results appear under History.`);
   state.selected.clear();
   render();
 });
@@ -502,7 +524,7 @@ function viewLibrary() {
   const dirs = () => [...state.selected].filter((p) => b.entries.some((e) => e.dir && e.path === p));
   const rows = b.entries.map((e) => h("tr", { "data-name": e.name, hidden: hit(e.name) ? null : "" },
     h("td", { style: "width:44px" }, h("input", { type: "checkbox", "aria-label": `Select ${e.name}`, checked: state.selected.has(e.path),
-      onchange: (ev) => { if (ev.target.checked) state.selected.add(e.path); else state.selected.delete(e.path); $("#addsel").textContent = `Add selected (${state.selected.size})`; } })),
+      onchange: (ev) => { if (ev.target.checked) state.selected.add(e.path); else state.selected.delete(e.path); $("#addsel").textContent = `Add selected (${state.selected.size})`; $("#checksel").textContent = `Check selected (${state.selected.size})`; } })),
     h("td", { class: "name" }, e.dir ? h("button", { class: "small quiet", style: "text-transform:none;letter-spacing:0;font:13px 'IBM Plex Mono',monospace;border:0;padding:0;color:var(--accent)", onclick: guard(() => loadBrowse(e.path)) }, e.name + "/") : e.name),
     h("td", { class: "mono", style: "font-size:13px;white-space:nowrap" }, e.dir ? "folder" : bytes(e.size)),
     h("td", {}, e.dir ? null : h("button", { class: "quiet small", onclick: () => analyze(e.path) }, "Analyze"))));
@@ -519,6 +541,11 @@ function viewLibrary() {
       h("span", { id: "libCount", class: "msg" }, shown())) : null,
     h("div", { class: "field check", style: "padding:0 12px 10px" }, h("input", { id: "force", type: "checkbox" }),
       h("label", { for: "force" }, "Include files that were already analyzed (by default each file is checked once, then remembered)")),
+    h("div", { class: "healthbar" }, h("span", { class: "label" }, "Health check"),
+      h("select", { id: "checkDepth", "aria-label": "Health check depth" }, h("option", { value: "quick" }, "Quick: read every packet"), h("option", { value: "thorough" }, "Thorough: decode everything")),
+      h("span", { class: "field check" }, h("input", { id: "checkRepair", type: "checkbox" }), h("label", { for: "checkRepair" }, "Repair timestamp faults by rewriting the file (no re-encode)")),
+      h("button", { id: "checksel", class: "quiet small", onclick: () => checkPaths([...state.selected]) }, `Check selected (${state.selected.size})`),
+      b.path ? h("button", { class: "quiet small", onclick: () => checkPaths([b.path]) }, "Check entire folder") : null),
     b.entries.length ? h("div", { class: "scroll" }, h("table", {}, h("thead", {}, h("tr", {}, ["", "Name", "Size", ""].map((t) => h("th", { scope: "col" }, t)))), h("tbody", { id: "libRows" }, rows)))
       : h("div", { class: "empty" }, b.path ? "No folders or video files here." : "No media folders are mounted. Mount your library under /media in the container."))];
 }
@@ -561,6 +588,7 @@ const SETTINGS = [
     ["max_attempts", "Encode attempts per file", "number", null, "Each retry raises quality after a failed verification."],
     ["content_override", "Content type", "select", [["auto", "Detect automatically"], ["animation", "Animation"], ["live_action", "Live action"]], ""],
     ["dynamic_hdr", "Dolby Vision and HDR10+ sources", "select", [["skip", "Leave untouched"], ["carry", "Convert and carry the metadata across (experimental)"]], "Carry re-encodes the picture, puts the source's Dolby Vision (profile 8.1) and HDR10+ metadata back frame for frame, then reads it out of the result and requires an exact match with the source before the file is accepted. HEVC output only. Dolby Vision profiles 7 and 5 are always left untouched."],
+    ["damaged_sources", "Sources with damaged data", "select", [["keep", "Keep the original and report it"], ["convert", "Convert anyway"]], "While a file is encoded the decoder reports damaged picture or sound data. Converting such a file encodes the damage into the new file for good, so by default the original is kept and listed for replacement. GPU decoding does not report damage; use a thorough health check from the Library for that."],
     ["skip_transcoded", "Skip HEVC and AV1 files that were already transcoded (encoder tag such as hevc_nvenc or x265)", "checkbox", null, "Off: such files are analyzed once and re-encoded only if a verified saving exists."],
     ["skip_same_codec", "Skip every file already in the target codec", "checkbox", null, ""],
     ["same_codec_min_bpp", "Same-codec bitrate floor (bits per pixel)", "number", null, "0 analyzes every file. Set a floor to skip low-bitrate files without analysis; 0.18 is about 36 Mb/s at 2160p24 or 9 Mb/s at 1080p24."],
@@ -746,6 +774,13 @@ function viewStats() {
       st.reasons.length ? h("div", { class: "scroll" }, h("table", { style: "min-width:520px" },
         h("thead", {}, h("tr", {}, ["Outcome", "Reason", "Files"].map((x) => h("th", { scope: "col" }, x)))),
         h("tbody", {}, st.reasons.map((r) => h("tr", {}, h("td", {}, r.status === "failed" ? h("span", { class: "st bad" }, "Failed") : "Kept"), h("td", {}, r.category), h("td", { class: "mono" }, r.files.toLocaleString())))))) : h("div", { class: "empty" }, "Nothing yet.")),
+    h("section", { class: "panel block" },
+      h("div", { class: "between" }, h("span", { class: "label" }, "File health")),
+      st.health.checked || st.health.damaged_in_conversion ? h("div", { class: "scroll" }, h("table", { style: "min-width:420px" },
+        h("thead", {}, h("tr", {}, ["Finding", "Files"].map((x) => h("th", { scope: "col" }, x)))),
+        h("tbody", {}, st.health.verdicts.map((v) => h("tr", {}, h("td", {}, `Health check: ${v.verdict}`), h("td", { class: "mono" }, v.files.toLocaleString()))),
+          st.health.damaged_in_conversion ? h("tr", {}, h("td", {}, "Found damaged while converting, original kept"), h("td", { class: "mono" }, st.health.damaged_in_conversion.toLocaleString())) : null)))
+        : h("div", { class: "empty" }, "No health checks have run. Start one from the Library.")),
     h("section", { class: "panel block" },
       h("div", { class: "between" }, h("span", { class: "label" }, "Encoders used")),
       st.encoders.length ? h("div", { class: "scroll" }, h("table", { style: "min-width:640px" },

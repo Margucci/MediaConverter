@@ -186,3 +186,18 @@ def test_the_second_file_is_analyzed_during_the_first_encode_and_encodes_after_i
     assert first["status"] == "done" and later["status"] == "done", (first["message"], later["message"])
     assert later["started"] < first["finished"], "the second file started while the first was still encoding"
     assert most[0] == 1, "two files were never in the encode stage together"
+
+
+def test_an_mp4_source_without_track_languages_converts_and_verifies(tmp_path, monkeypatch):
+    # MP4 reports an unset language as "und", Matroska as nothing: the same track must not read as changed.
+    media, cfg = tmp_path / "media" / "Clips", tmp_path / "cfg"
+    media.mkdir(parents=True)
+    monkeypatch.setattr(config, "DATA_DIR", str(cfg))
+    monkeypatch.setattr(config, "TEMP_DIR", str(cfg / "tmp"))
+    monkeypatch.setattr(config, "MEDIA_ROOTS", [str(tmp_path / "media")])
+    src = media / "clip.mp4"
+    subprocess.run([FFMPEG, "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=320x180:r=24:d=24", "-f", "lavfi", "-i", "sine=f=440:d=24",
+                    "-c:v", "libx264", "-preset", "veryfast", "-b:v", "3M", "-c:a", "aac", str(src)], check=True)
+    _, job = run_job(src, {"output_dir": str(tmp_path / "out")})
+    assert job["status"] == "done", job["message"]
+    assert all(c["ok"] for c in job["detail"]["checks"]), [c for c in job["detail"]["checks"] if not c["ok"]]

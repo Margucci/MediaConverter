@@ -108,17 +108,55 @@ def run_piped(producer: list[str], consumer: list[str], cancel=None) -> str:
         return text
 
 
-def run_ffmpeg(args: list[str], duration: float = 0.0, on_progress=None, cancel=None, binary: str | None = None) -> None:
+class ErrorLines:
+    """What ffmpeg printed at error level during a run, each line with the media time the run had reached.
+
+    A run that succeeds can still print here: a decoder that meets damaged data reports it,
+    conceals it and carries on. Without this the report is thrown away with the exit code.
+    """
+
+    def __init__(self, keep: int = 400):
+        self.lines: list[tuple[float, str]] = []
+        self.total = 0
+        self.position = 0.0   # media seconds reached, from ffmpeg's progress
+        self._keep = keep
+        self._tail: list[str] = []
+
+    def add(self, line: str) -> None:
+        line = line.rstrip()
+        if not line:
+            return
+        self.total += 1
+        if len(self.lines) < self._keep:
+            self.lines.append((self.position, line))
+        self._tail = (self._tail + [line])[-15:]
+
+    def tail(self) -> str:
+        return "\n".join(self._tail)
+
+
+def run_ffmpeg(args: list[str], duration: float = 0.0, on_progress=None, cancel=None, binary: str | None = None,
+               errors: ErrorLines | None = None) -> None:
     """Run ffmpeg with machine-readable progress.
 
     on_progress(fraction, fps, speed) is called about once a second.
     cancel is a threading.Event; when set the process is terminated and Cancelled raised.
+    errors, when given, collects every error-level line, also from a run that succeeds.
     """
     import tempfile
+    import threading
 
     cmd = [binary or FFMPEG, "-hide_banner", "-nostdin", "-y", "-v", "error", "-nostats", "-progress", "pipe:1", *args]
     with tempfile.TemporaryFile(mode="w+", errors="replace") as err:
-        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=err, text=True, errors="replace")
+        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE if errors is not None else err,
+                                text=True, errors="replace")
+        reader = None
+        if errors is not None:  # read as it arrives, so each line can be given the time the run had reached
+            def drain():
+                for line in proc.stderr:  # type: ignore[union-attr]
+                    errors.add(line)
+            reader = threading.Thread(target=drain, daemon=True)
+            reader.start()
         fps = speed = 0.0
         try:
             for line in proc.stdout:  # type: ignore[union-attr]
@@ -130,20 +168,28 @@ def run_ffmpeg(args: list[str], duration: float = 0.0, on_progress=None, cancel=
                     fps = _float(value)
                 elif key == "speed":
                     speed = _float(value.rstrip("x"))
-                elif key in ("out_time_us", "out_time_ms") and on_progress and duration > 0:
+                elif key in ("out_time_us", "out_time_ms"):
                     seconds = _float(value) / 1_000_000
-                    on_progress(max(0.0, min(1.0, seconds / duration)), fps, speed)
+                    if errors is not None and seconds > 0:
+                        errors.position = seconds
+                    if on_progress and duration > 0:
+                        on_progress(max(0.0, min(1.0, seconds / duration)), fps, speed)
         finally:
             try:
                 proc.wait(timeout=30)
             except subprocess.TimeoutExpired:
                 proc.kill()
                 proc.wait()
+            if reader is not None:
+                reader.join(timeout=10)
         if cancel is not None and cancel.is_set():
             raise Cancelled()
         if proc.returncode != 0:
-            err.seek(0)
-            tail = "\n".join(err.read().strip().splitlines()[-15:])
+            if errors is not None:
+                tail = errors.tail()
+            else:
+                err.seek(0)
+                tail = "\n".join(err.read().strip().splitlines()[-15:])
             raise ToolError(f"ffmpeg exited with code {proc.returncode}", tail)
 
 

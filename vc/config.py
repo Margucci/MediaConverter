@@ -20,6 +20,7 @@ DEFAULTS: dict = {
     "search_depth": "balanced",      # fast | balanced | extended | thorough
     "learned_start": True,           # begin the quality search where similar earlier files ended
     "sample_seconds": 6,
+    "damaged_sources": "keep",       # keep | convert: what to do when the source's own data is damaged
     "min_savings_pct": 10.0,         # skip files whose predicted saving is below this
     "verify_subsample": 1,           # score every Nth frame in the full-file check
     "max_attempts": 3,               # full encodes per file before giving up

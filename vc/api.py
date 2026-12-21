@@ -61,6 +61,12 @@ class AddJobs(BaseModel):
     force: bool = False  # queue files even when the ledger says they were analyzed before
 
 
+class CheckFiles(BaseModel):
+    paths: list[str]
+    depth: str = "quick"   # quick: read every packet. thorough: decode everything
+    repair: bool = False   # rewrite files whose only faults are in timestamps or the index, without re-encoding
+
+
 class WatchIn(BaseModel):
     path: str
     interval_minutes: int = 60
@@ -74,7 +80,7 @@ class PathIn(BaseModel):
 def summary(job: dict) -> dict:
     """Job without the bulky parts of its detail, for list views."""
     d = job["detail"]
-    slim = {k: d[k] for k in ("source", "content", "prediction", "result", "live", "audio_offer", "timing", "test") if k in d}
+    slim = {k: d[k] for k in ("source", "content", "prediction", "result", "live", "audio_offer", "timing", "test", "health") if k in d}
     return {**{k: v for k, v in job.items() if k != "detail"}, "detail": slim}
 
 
@@ -116,7 +122,7 @@ def jobs(view: str = "queue", limit: int = 200, offset: int = 0):
     if view == "tests":
         return [summary(j) for j in db.list_jobs(None, min(limit, 1000), offset, kind="test")]
     statuses = {"queue": ["queued", *ACTIVE], "history": list(FINISHED), "all": None}.get(view)
-    return [summary(j) for j in db.list_jobs(statuses, min(limit, 1000), offset, kind="convert" if view == "history" else None,
+    return [summary(j) for j in db.list_jobs(statuses, min(limit, 1000), offset, kind=("convert", "check") if view == "history" else None,
                                              order=db.settings()["queue_order"])]
 
 
@@ -136,6 +142,18 @@ def add_jobs(body: AddJobs):
         result = scanner.enqueue(db, checked(path), options, force=body.force)
         totals = {k: totals[k] + result[k] for k in totals}
     log.log.info("Queue request: %d of %d files added from %d path(s)", totals["added"], totals["found"], len(body.paths))
+    return totals
+
+
+@app.post("/api/checks")
+def add_checks(body: CheckFiles):
+    """Queue health checks. They report on a file and, when asked, repair container faults; they never re-encode."""
+    options = {"check_depth": "thorough" if body.depth == "thorough" else "quick", "check_repair": bool(body.repair)}
+    totals = {"found": 0, "added": 0}
+    for path in body.paths:
+        result = scanner.enqueue(db, checked(path), options, force=True, kind="check")
+        totals = {k: totals[k] + result[k] for k in totals}
+    log.log.info("Health check request: %d of %d files added from %d path(s)", totals["added"], totals["found"], len(body.paths))
     return totals
 
 
@@ -174,7 +192,7 @@ def clear(which: str = "history"):
     statuses = {"history": FINISHED, "queued": ("queued",)}.get(which)
     if not statuses:
         raise HTTPException(400, "which must be history or queued")
-    deleted = db.delete_jobs(statuses)
+    deleted = db.delete_jobs(statuses) + db.delete_jobs(statuses, kind="check")
     if which == "queued":
         deleted += db.delete_jobs(statuses, kind="test")
     return {"deleted": deleted}

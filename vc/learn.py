@@ -34,6 +34,7 @@ CATEGORIES = (  # first match wins
     ("skipped", "lossy transcode", "Earlier transcode (by setting)"),
     ("skipped", "bits per pixel", "Below the bitrate floor (by setting)"),
     ("skipped", "Source is already", "Already the target codec (by setting)"),
+    ("skipped", "Source is damaged", "Damaged source"),
     ("skipped", "Shorter than", "Too short"),
     ("skipped", "Predicted saving", "Saving below the minimum"),
     ("skipped", "No setting that meets", "Saving below the minimum"),
@@ -69,6 +70,14 @@ def record(db, job: dict, settings: dict) -> None:
     """Write the outcome of a finished job. Cancelled jobs and jobs that never read their source leave nothing."""
     d, status = job.get("detail") or {}, job.get("status")
     src = d.get("source")
+    if job.get("kind") == "check":  # a health check's outcome is its verdict
+        if status == "done" and d.get("health"):
+            src = src or {}
+            db.add_outcome(finished=job.get("finished") or time.time(), kind="check", status=status, root=job.get("root", ""),
+                           category=d["health"]["verdict"], src_codec=src.get("codec", ""), width=src.get("width", 0),
+                           height=src.get("height", 0), hdr=src.get("hdr", ""), duration=src.get("duration", 0),
+                           source_size=job.get("source_size", 0), verify_seconds=d["health"].get("seconds", 0))
+        return
     if status not in ("done", "skipped", "failed") or not src:
         return
     pred, result, timing, attempts = d.get("prediction") or {}, d.get("result") or {}, d.get("timing") or {}, d.get("attempts") or []
@@ -230,6 +239,16 @@ def _breakdown(rows: list[dict], key) -> list[dict]:
     return [{"name": name, **g} for name, g in sorted(groups.items(), key=lambda kv: (-kv[1]["saved_bytes"], -kv[1]["files"]))]
 
 
+def health_counts(db, since: float, conversions: list[dict]) -> dict:
+    """Health check verdicts since the last reset, and sources a conversion found damaged."""
+    verdicts: dict[str, int] = {}
+    for row in db.outcomes(since, "check"):
+        verdicts[row["category"]] = verdicts.get(row["category"], 0) + 1
+    order = ("healthy", "repaired", "repairable", "damaged", "unreadable")
+    return {"checked": sum(verdicts.values()), "verdicts": [{"verdict": v, "files": verdicts[v]} for v in order if v in verdicts],
+            "damaged_in_conversion": sum(r["category"] == "Damaged source" for r in conversions)}
+
+
 def statistics(db, days: int = 30) -> dict:
     """Everything the Statistics page shows. Conversions only; tests are counted under learning."""
     since = db.meta("stats_since", 0.0)
@@ -277,5 +296,6 @@ def statistics(db, days: int = 30) -> dict:
                       "fps": round(sum(m["encode_fps"] for m in members) / len(members), 1),
                       "saved_bytes": sum(m["source_size"] - m["output_size"] for m in members)}
                      for name, members in sorted(encoders.items(), key=lambda kv: -len(kv[1]))],
+        "health": health_counts(db, since, rows),
         "learned": learned(db),
     }

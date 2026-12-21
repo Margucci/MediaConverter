@@ -115,6 +115,12 @@ def _tag(tags: dict, *names: str) -> str:
     return ""
 
 
+def _language(tags: dict) -> str:
+    """Track language, with "undetermined" read as none: MP4 writes "und" where Matroska writes nothing."""
+    value = _tag(tags, "language")
+    return "" if value.lower() == "und" else value
+
+
 def probe(path: str) -> MediaInfo:
     out = run([
         FFPROBE, "-v", "error", "-show_format", "-show_streams", "-show_chapters",
@@ -168,14 +174,14 @@ def probe(path: str) -> MediaInfo:
                 channels=_int(s.get("channels")), layout=s.get("channel_layout", ""),
                 sample_rate=_int(s.get("sample_rate")),
                 bitrate=_int(s.get("bit_rate")) or _int(_tag(tags, "BPS")),
-                language=_tag(tags, "language"), title=_tag(tags, "title"),
+                language=_language(tags), title=_tag(tags, "title"),
                 flags=",".join(k for k in AUDIO_FLAGS if disp.get(k)),
             )
             known_audio_bits += a.bitrate
             info.audio.append(a)
         elif kind == "subtitle":
             info.subtitles.append({"index": s["index"], "codec": s.get("codec_name", ""),
-                                   "language": _tag(tags, "language"), "title": _tag(tags, "title")})
+                                   "language": _language(tags), "title": _tag(tags, "title")})
         elif kind == "attachment":
             info.attachments += 1
         else:

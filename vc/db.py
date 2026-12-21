@@ -264,14 +264,15 @@ class Database:
                 self._conn.execute("COMMIT")
 
     def list_jobs(self, statuses: list[str] | None = None, limit: int = 200, offset: int = 0,
-                  kind: str | None = None, order: str = "added") -> list[dict]:
+                  kind: str | tuple | None = None, order: str = "added") -> list[dict]:
         sql, args, where = "SELECT * FROM jobs", [], []
         if statuses:
             where.append(f"status IN ({','.join('?' * len(statuses))})")
             args += statuses
-        if kind:
-            where.append("kind=?")
-            args.append(kind)
+        if kind:  # one kind, or several
+            kinds = [kind] if isinstance(kind, str) else list(kind)
+            where.append(f"kind IN ({','.join('?' * len(kinds))})")
+            args += kinds
         if where:
             sql += " WHERE " + " AND ".join(where)
         sql += " ORDER BY CASE WHEN status IN ('analyzing','sampling','encoding','verifying','finalizing') THEN 0 WHEN status='queued' THEN 1 ELSE 2 END, " + ("CASE WHEN status='queued' THEN estimate IS NULL END, CASE WHEN status='queued' THEN -estimate END, " if order == "savings" else "") + "CASE WHEN status='queued' THEN id END, COALESCE(finished, created) DESC LIMIT ? OFFSET ?"

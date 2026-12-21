@@ -7,7 +7,7 @@ import time
 
 from . import config, learn, scanner
 from .log import log
-from .pipeline import Failed, Pipeline, Skip, check_supported, purge_leftovers
+from .pipeline import Failed, HealthCheck, Pipeline, Skip, check_supported, purge_leftovers
 from .probe import probe
 from .tools import Cancelled
 
@@ -183,7 +183,8 @@ class Manager:
 
     def _run_job(self, job: dict, settings: dict, cancel: threading.Event) -> None:
         try:
-            Pipeline(self.db, job, settings, cancel,
+            runner = HealthCheck if job.get("kind") == "check" else Pipeline
+            runner(self.db, job, settings, cancel,
                      enter_encode=lambda waiting: self._enter_encode(job["id"], cancel, waiting)).run()
         except Exception as exc:
             log.exception("Job %d stopped by an internal error", job["id"])
