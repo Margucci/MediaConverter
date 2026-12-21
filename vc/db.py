@@ -17,6 +17,7 @@ CREATE TABLE IF NOT EXISTS jobs (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     path TEXT NOT NULL,
     root TEXT NOT NULL DEFAULT '',
+    kind TEXT NOT NULL DEFAULT 'convert',
     status TEXT NOT NULL DEFAULT 'queued',
     progress REAL NOT NULL DEFAULT 0,
     message TEXT NOT NULL DEFAULT '',
@@ -70,6 +71,9 @@ class Database:
         self._conn.row_factory = sqlite3.Row
         self._conn.execute("PRAGMA journal_mode=WAL")
         self._conn.executescript(SCHEMA)
+        columns = {r["name"] for r in self._conn.execute("PRAGMA table_info(jobs)")}
+        if "kind" not in columns:  # databases created by 0.1.0
+            self._conn.execute("ALTER TABLE jobs ADD COLUMN kind TEXT NOT NULL DEFAULT 'convert'")
 
     def _exec(self, sql: str, args: tuple = ()):
         with self._lock:
@@ -106,7 +110,8 @@ class Database:
         job["detail"] = json.loads(job["detail"])
         return job
 
-    def add_job(self, path: str, root: str = "", options: dict | None = None, force: bool = False) -> int | None:
+    def add_job(self, path: str, root: str = "", options: dict | None = None, force: bool = False,
+                kind: str = "convert") -> int | None:
         """Queue a file.
 
         Returns None when it is already queued or running, or when the ledger shows this exact
@@ -120,11 +125,11 @@ class Database:
             for row in self._exec("SELECT status FROM jobs WHERE path=? ORDER BY id DESC LIMIT 1", (path,)):
                 if row["status"] == "queued" or row["status"] in ACTIVE:
                     return None
-            if not force and self.ledger_seen(path, st.st_size, st.st_mtime):
+            if kind == "convert" and not force and self.ledger_seen(path, st.st_size, st.st_mtime):
                 return None
             cur = self._exec(
-                "INSERT INTO jobs(path, root, options, source_size, source_mtime, created) VALUES(?,?,?,?,?,?)",
-                (path, root, json.dumps(options or {}), st.st_size, st.st_mtime, time.time()))
+                "INSERT INTO jobs(path, root, kind, options, source_size, source_mtime, created) VALUES(?,?,?,?,?,?,?)",
+                (path, root, kind, json.dumps(options or {}), st.st_size, st.st_mtime, time.time()))
             return cur.lastrowid
 
     def claim_next(self) -> dict | None:
@@ -145,16 +150,22 @@ class Database:
         cols = ", ".join(f"{k}=?" for k in fields)
         self._exec(f"UPDATE jobs SET {cols} WHERE id=?", (*fields.values(), job_id))
 
-    def list_jobs(self, statuses: list[str] | None = None, limit: int = 200, offset: int = 0) -> list[dict]:
-        sql, args = "SELECT * FROM jobs", []
+    def list_jobs(self, statuses: list[str] | None = None, limit: int = 200, offset: int = 0,
+                  kind: str | None = None) -> list[dict]:
+        sql, args, where = "SELECT * FROM jobs", [], []
         if statuses:
-            sql += f" WHERE status IN ({','.join('?' * len(statuses))})"
+            where.append(f"status IN ({','.join('?' * len(statuses))})")
             args += statuses
+        if kind:
+            where.append("kind=?")
+            args.append(kind)
+        if where:
+            sql += " WHERE " + " AND ".join(where)
         sql += " ORDER BY CASE WHEN status IN ('analyzing','sampling','encoding','verifying','finalizing') THEN 0 WHEN status='queued' THEN 1 ELSE 2 END, CASE WHEN status='queued' THEN id END, COALESCE(finished, created) DESC LIMIT ? OFFSET ?"
         return [self._job(r) for r in self._exec(sql, (*args, limit, offset))]
 
-    def delete_jobs(self, statuses: tuple[str, ...]) -> int:
-        cur = self._exec(f"DELETE FROM jobs WHERE status IN ({','.join('?' * len(statuses))})", statuses)
+    def delete_jobs(self, statuses: tuple[str, ...], kind: str = "convert") -> int:
+        cur = self._exec(f"DELETE FROM jobs WHERE kind=? AND status IN ({','.join('?' * len(statuses))})", (kind, *statuses))
         return cur.rowcount
 
     def delete_job(self, job_id: int) -> None:
@@ -169,7 +180,7 @@ class Database:
                    (path, root, source_size, output_size, time.time()))
 
     def stats(self) -> dict:
-        counts = {r["status"]: r["n"] for r in self._exec("SELECT status, COUNT(*) n FROM jobs GROUP BY status")}
+        counts = {r["status"]: r["n"] for r in self._exec("SELECT status, COUNT(*) n FROM jobs WHERE kind='convert' GROUP BY status")}
         row = self._exec("SELECT COALESCE(SUM(source_size - output_size),0) saved, COALESCE(SUM(source_size),0) src, "
                          "COALESCE(SUM(output_size),0) out, COUNT(*) n FROM savings").fetchone()
         return {"counts": counts, "saved_bytes": row["saved"], "converted_source_bytes": row["src"],

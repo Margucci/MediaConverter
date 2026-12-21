@@ -75,3 +75,16 @@ def test_earlier_transcodes_are_recognised():
     from vc.probe import previously_transcoded
     assert previously_transcoded("Lavc60.31.102 hevc_nvenc") and previously_transcoded("Lavc58 libx265")
     assert not previously_transcoded("") and not previously_transcoded("mkvmerge v58.0.0")
+
+
+def test_test_set_covers_every_kind_before_repeating():
+    import random
+    from vc import testbench
+    kinds = [dict(codec="h264", height=1080, width=1920, video_bitrate=8_000_000),
+             dict(codec="hevc", height=2160, width=3840, video_bitrate=50_000_000, hdr="hdr10"),
+             dict(codec="hevc", height=1080, width=1920, video_bitrate=7_000_000, video_encoder="Lavc60 hevc_nvenc")]
+    infos = [info(path=f"/media/{k}_{n}.mkv", **kind) for k, kind in enumerate(kinds) for n in range(20)]
+    picked = testbench.choose(infos, 6, random.Random(1))
+    groups = [group for _, group in picked]
+    assert len(picked) == 6 and len(set(groups[:3])) == 3 and len(set(groups)) == 3
+    assert any("transcode" in g for g in groups) and any("2160p · HDR10 · high bitrate" in g for g in groups)

@@ -83,3 +83,23 @@ def test_unreachable_target_keeps_the_original(env):
     db = Database()
     assert db.add_job(str(src)) is None, "a failed file is remembered and not retried on every scan"
     assert db.ledger_clear("failed") == 1 and db.add_job(str(src)) is not None
+
+
+def test_test_jobs_measure_without_touching_anything(env):
+    src, out, _ = env
+    from vc.db import Database
+    from vc.pipeline import Pipeline
+    before = (src.stat().st_size, src.stat().st_mtime)
+    db = Database()
+    db.update_settings({"search_depth": "fast", "sample_seconds": 3, "hardware": "cpu", "output_dir": str(out)})
+    for depth in ("samples", "full"):
+        job_id = db.add_job(str(src), options={"test_depth": depth}, kind="test")
+        Pipeline(db, db.claim_next(), db.settings(), threading.Event()).run()
+        job = db.get_job(job_id)
+        assert job["status"] == "done", job["message"]
+        assert job["detail"]["prediction"]["predicted_saving_pct"] > 0
+        assert ("result" in job["detail"]) == (depth == "full")
+    assert (src.stat().st_size, src.stat().st_mtime) == before and not out.exists()
+    assert db.ledger_stats() == {} and db.stats()["converted"] == 0
+    assert db.add_job(str(src)) is not None, "a tested file is still eligible for conversion"
+    assert len(db.list_jobs(kind="test")) == 2

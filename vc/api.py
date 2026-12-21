@@ -10,7 +10,9 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import __version__, audio, classify, config, hardware, scanner
+import threading
+
+from . import __version__, audio, classify, config, hardware, scanner, telemetry, testbench
 from .db import ACTIVE, FINISHED, Database
 from .probe import probe
 from .worker import Manager
@@ -19,6 +21,7 @@ WEB_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__)
 
 db: Database
 manager: Manager
+sampler = telemetry.Sampler()
 
 
 @asynccontextmanager
@@ -28,7 +31,9 @@ async def lifespan(app: FastAPI):
     db = Database()
     manager = Manager(db)
     manager.start()
+    sampler.start()
     yield
+    sampler.stop()
     manager.stop()
 
 
@@ -64,7 +69,7 @@ class PathIn(BaseModel):
 def summary(job: dict) -> dict:
     """Job without the bulky parts of its detail, for list views."""
     d = job["detail"]
-    slim = {k: d[k] for k in ("source", "content", "prediction", "result", "live", "audio_offer") if k in d}
+    slim = {k: d[k] for k in ("source", "content", "prediction", "result", "live", "audio_offer", "timing", "test") if k in d}
     return {**{k: v for k, v in job.items() if k != "detail"}, "detail": slim}
 
 
@@ -77,14 +82,17 @@ def system(refresh: bool = False):
 @app.get("/api/status")
 def status():
     """Everything the dashboard polls, in one call."""
-    return {"stats": db.stats(), "ledger": db.ledger_stats(), "gpus": hardware.gpu_stats(), "settings": db.settings(),
+    system = sampler.snapshot()
+    return {"stats": db.stats(), "ledger": db.ledger_stats(), "gpus": system["gpus"], "system": system, "settings": db.settings(),
             "active": [db.get_job(i) for i in manager.running_ids()], "time": time.time()}
 
 
 @app.get("/api/jobs")
 def jobs(view: str = "queue", limit: int = 200, offset: int = 0):
+    if view == "tests":
+        return [summary(j) for j in db.list_jobs(None, min(limit, 1000), offset, kind="test")]
     statuses = {"queue": ["queued", *ACTIVE], "history": list(FINISHED), "all": None}.get(view)
-    return [summary(j) for j in db.list_jobs(statuses, min(limit, 1000), offset)]
+    return [summary(j) for j in db.list_jobs(statuses, min(limit, 1000), offset, kind="convert" if view == "history" else None)]
 
 
 @app.get("/api/jobs/{job_id}")
@@ -140,7 +148,49 @@ def clear(which: str = "history"):
     statuses = {"history": FINISHED, "queued": ("queued",)}.get(which)
     if not statuses:
         raise HTTPException(400, "which must be history or queued")
-    return {"deleted": db.delete_jobs(statuses)}
+    deleted = db.delete_jobs(statuses)
+    if which == "queued":
+        deleted += db.delete_jobs(statuses, kind="test")
+    return {"deleted": deleted}
+
+
+class TestSelect(BaseModel):
+    paths: list[str] = []      # empty means every media folder
+    count: int = 12
+    pool: int = 300            # how many random files are read to choose from
+    depth: str = "samples"     # samples | full
+    options: dict = {}
+
+
+@app.post("/api/tests/select")
+def tests_select(body: TestSelect):
+    """Pick a varied set of files and queue them as tests. Originals are never modified."""
+    if body.depth not in ("samples", "full"):
+        raise HTTPException(400, "depth must be samples or full")
+    if testbench.state()["running"]:
+        raise HTTPException(409, "a selection is already running")
+    paths = [checked(p) for p in body.paths] or [r for r in config.MEDIA_ROOTS if os.path.isdir(r)]
+    options = {"search_depth": "thorough", **{k: v for k, v in body.options.items() if k in config.DEFAULTS}}
+    threading.Thread(target=testbench.select_and_queue, name="vc-testbench", daemon=True,
+                     args=(db, paths, max(1, min(body.count, 200)), max(10, min(body.pool, 5000)), body.depth, options)).start()
+    return {"ok": True}
+
+
+@app.get("/api/tests")
+def tests():
+    return {"selection": testbench.state(), "jobs": [summary(j) for j in db.list_jobs(None, 1000, 0, kind="test")]}
+
+
+@app.get("/api/tests/export")
+def tests_export():
+    """Full detail of every test, for tuning."""
+    return {"version": __version__, "settings": db.settings(), "encoders": hardware.detect(),
+            "tests": db.list_jobs(None, 1000, 0, kind="test")}
+
+
+@app.post("/api/tests/clear")
+def tests_clear():
+    return {"deleted": db.delete_jobs(("queued", *FINISHED), kind="test")}
 
 
 @app.get("/api/savings")

@@ -29,7 +29,10 @@ class Pipeline:
         self.job = job
         self.s = {**settings, **{k: v for k, v in job["options"].items() if k in config.DEFAULTS}}
         self.cancel = cancel
-        self.detail: dict = {}
+        # Test jobs measure and report. They never write to the library, the ledger or the savings totals.
+        self.test = job.get("kind") == "test"
+        self.test_full = self.test and job["options"].get("test_depth") == "full"
+        self.detail: dict = {"test": {"depth": "full" if self.test_full else "samples"}} if self.test else {}
         self.workdir = os.path.join(config.TEMP_DIR, f"job_{job['id']}")
         self.temp_out = ""
         self._last_write = 0.0
@@ -60,7 +63,8 @@ class Pipeline:
             os.makedirs(self.workdir, exist_ok=True)
             self._run()
         except Skip as exc:
-            self.db.ledger_put(self.job["path"], "kept", str(exc), __version__)
+            if not self.test:
+                self.db.ledger_put(self.job["path"], "kept", str(exc), __version__)
             self.db.update_job(job_id, status="skipped", message=str(exc), detail=self.detail, finished=time.time(), progress=1)
         except Cancelled:
             self.db.update_job(job_id, status="cancelled", message="Cancelled", detail=self.detail, finished=time.time())
@@ -68,7 +72,8 @@ class Pipeline:
             text = str(exc)
             if isinstance(exc, ToolError) and exc.stderr:
                 self.detail["error_output"] = exc.stderr
-            self.db.ledger_put(self.job["path"], "failed", text, __version__)
+            if not self.test:
+                self.db.ledger_put(self.job["path"], "failed", text, __version__)
             self.db.update_job(job_id, status="failed", message=text, detail=self.detail, finished=time.time())
         finally:
             self.detail.pop("live", None)
@@ -105,6 +110,7 @@ class Pipeline:
         audio_saved = sum(a["saved_bytes"] for a in plan)
 
         self.report("sampling", 0, "Extracting samples")
+        started = time.time()
         samples = quality.extract_samples(info, self.workdir, config.SEARCH_SAMPLES.get(s["search_depth"], 6),
                                           float(s["sample_seconds"]), cancel=self.cancel)
         sample_bytes = sum(os.path.getsize(p) for p in samples)
@@ -129,7 +135,12 @@ class Pipeline:
             self.detail["prediction"] = {"encoder": encoder, "config": best.candidate.label, "q": best.q,
                                          "predicted_size": int(predicted_total), "predicted_saving_pct": round(saving, 1),
                                          "sample_vmaf": round(best.score.mean, 2)}
-            if saving < s["min_savings_pct"]:
+            self.detail.setdefault("timing", {})["search_seconds"] = round(time.time() - started, 1)
+            if self.test and not self.test_full:
+                self.db.update_job(self.job["id"], status="done", progress=1, detail=self.detail, finished=time.time(),
+                                   message=f"Test (samples): predicted {saving:.0f}% saving at q {best.q}, VMAF {best.score.mean:.1f}")
+                return
+            if saving < s["min_savings_pct"] and not self.test:
                 raise Skip(f"Predicted saving {saving:.1f}% is below the {s['min_savings_pct']:g}% threshold; original kept")
             outcome = self._encode_and_verify(info, best, plan)
             if outcome is True:
@@ -139,7 +150,7 @@ class Pipeline:
 
     # stages -----------------------------------------------------------------
     def _check_supported(self, info: MediaInfo, codec: str) -> None:
-        if info.converted_by:
+        if info.converted_by and not self.test:
             raise Skip(f"Already converted by MediaConverter {info.converted_by}")
         if info.hdr == "dv":
             raise Skip("Dolby Vision is not supported yet; original kept so the dynamic metadata is not lost")
@@ -208,6 +219,8 @@ class Pipeline:
     def _destination(self) -> str:
         src = self.job["path"]
         stem = os.path.splitext(os.path.basename(src))[0] + ".mkv"
+        if self.test:  # scratch space only; removed when the test ends
+            return os.path.join(self.workdir, "output", stem)
         if self.s["output_mode"] == "replace":
             return os.path.join(os.path.dirname(src), stem)
         root = self.job["root"]
@@ -222,9 +235,15 @@ class Pipeline:
         q = best.q
         for attempt in range(1, int(s["max_attempts"]) + 1):
             self.report("encoding", 0, f"Encoding with {spec.label}, q {q} (attempt {attempt})")
+            t0 = time.time()
             self._encode_full(info, cand, q, plan)
+            t1 = time.time()
             self.report("verifying", 0, "Verifying output")
             checks, score = self._verify(info, plan)
+            timing = self.detail.setdefault("timing", {})
+            timing["encode_seconds"], timing["verify_seconds"] = round(t1 - t0, 1), round(time.time() - t1, 1)
+            if info.frames and t1 > t0:
+                timing["encode_fps"] = round(info.frames / (t1 - t0), 1)
             out_size = os.path.getsize(self.temp_out)
             self.detail["attempts"].append({"encoder": cand.encoder, "config": cand.label, "q": q, "size": out_size,
                                             "vmaf": score.to_dict() if score else None, "checks": checks})
@@ -234,6 +253,9 @@ class Pipeline:
             if structural:
                 raise Failed("Verification failed: " + "; ".join(f"{c['name']} ({c['detail']})" for c in structural))
             if not failed:
+                if self.test:
+                    self._finish_test(info, out_size, cand, q, score)
+                    return True
                 if out_size >= info.size:
                     raise Skip("Output that meets the quality target is not smaller than the source; original kept")
                 self._finalize(info, dest, out_size, cand, q, score)
@@ -242,6 +264,16 @@ class Pipeline:
                 break
             q -= 2
         return f"{spec.label} did not reach the quality target on the full file"
+
+    def _finish_test(self, info: MediaInfo, out_size: int, cand: Candidate, q: int, score) -> None:
+        """Record what a full test encode achieved, then discard the output."""
+        os.remove(self.temp_out)
+        self.temp_out = ""
+        saving = 100 * (1 - out_size / info.size)
+        self.detail["result"] = {"encoder": cand.encoder, "config": cand.label, "q": q,
+                                 "vmaf_mean": round(score.mean, 2), "vmaf_p1": round(score.p1, 2), "saving_pct": round(saving, 1)}
+        self.db.update_job(self.job["id"], status="done", progress=1, output_size=out_size, detail=self.detail, finished=time.time(),
+                           message=f"Test (full): verified, {saving:.0f}% saving at q {q}, VMAF {score.mean:.1f}. Output discarded")
 
     def _encode_full(self, info: MediaInfo, cand: Candidate, q: int, plan: list[dict]) -> None:
         va = video_args(cand, q, info)

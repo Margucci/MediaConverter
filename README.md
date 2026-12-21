@@ -2,7 +2,7 @@
 
 > [!WARNING]
 > **Under active development. Do not install.**
-> This is a pre-release (0.1.x). The GPU encode paths have not yet been tested on real hardware, behaviour and
+> This is a pre-release (0.x). The GPU encode paths have not yet been tested on real hardware, behaviour and
 > settings will change without notice, and replace mode modifies or removes source files. Do not point it at a
 > library you care about. This notice will be removed when a release is ready for use.
 
@@ -16,6 +16,8 @@ before it is kept.
 - Manual queue, watch folders and a schedule window, with selectable concurrency.
 - Every analyzed file is recorded, so scans never analyze or re-encode the same file twice.
 - Space saved is tracked per file, per library folder and per day.
+- Test bench: picks a varied set of library files and measures them without changing anything.
+- Live system utilization (CPU, RAM, GPU, VRAM) on the dashboard.
 - Current version: see `VERSION` and [CHANGELOG.md](CHANGELOG.md).
 
 ## Status
@@ -26,6 +28,8 @@ before it is kept.
 | NVIDIA, Intel and AMD GPU encoding | Implemented, not yet tested on real hardware |
 | Dolby Vision, HDR10+, interlaced and 12-bit sources | Not supported. These files are skipped and left untouched |
 | HDR10 static metadata passthrough | Checked per file during verification, not yet tested on real content |
+| Test bench | Implemented, covered by automated tests on CPU encoders |
+| System utilization | CPU and RAM tested. NVIDIA and AMD GPU readings not yet tested on real hardware. Intel GPU load is not reported |
 | Web UI login | None. Trusted LAN only |
 
 ## How a file is processed

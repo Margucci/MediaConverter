@@ -3,9 +3,18 @@
 All notable changes are recorded here. Versions follow [Semantic Versioning](https://semver.org/).
 The version number lives in the `VERSION` file and is shown in the web UI under Settings.
 
-## [Unreleased]
+## [0.2.0] - 2026-12-21
 
 ### Added
+- Test bench. The app reads a pool of files from the chosen folders, groups them by codec, resolution,
+  dynamic range, bitrate tier and original versus earlier transcode, and queues a set that covers every group
+  before repeating one. Test jobs run the normal quality search (and, at full depth, the full encode and
+  verification) but never replace a source, write to the output folder, or touch the analysis record or the
+  savings totals. Results are listed per file and per group, and can be exported as JSON.
+- System utilization on the dashboard: CPU and RAM, plus GPU load and VRAM with a two-minute history.
+  NVIDIA is read through `nvidia-smi` and also reports encoder load and temperature. AMD is read through sysfs.
+  Intel GPU load is not reported.
+- Per-job timing: search, encode and verification seconds, and encode speed in frames per second.
 - GPL-3.0 licence.
 - Dependabot configuration for GitHub Actions, Python packages and the base image.
 

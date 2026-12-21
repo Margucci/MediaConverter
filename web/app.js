@@ -4,7 +4,8 @@
 
 const $ = (sel) => document.querySelector(sel);
 const main = $("#main");
-const state = { view: "queue", status: null, jobs: [], browsePath: "", selected: new Set(), timer: null };
+const state = { view: "queue", status: null, jobs: [], browsePath: "", selected: new Set(), timer: null,
+  tb: { path: "", count: 12, pool: 300, depth: "samples", codec: "hevc" } };
 
 // ---------- helpers ----------
 function h(tag, attrs, ...children) {
@@ -67,6 +68,7 @@ function statusCell(job) {
   const s = job.status;
   if (STAGES.includes(s)) return h("span", { class: "st run" }, `● ${STAGE_LABEL[STAGES.indexOf(s)]} ${Math.round(job.progress * 100)}%`);
   if (s === "queued") return h("span", { class: "st wait" }, "○ Standby");
+  if (s === "done" && job.kind === "test") return h("span", { class: "st ok" }, "✓ Test complete");
   if (s === "done") return h("span", { class: "st ok" }, `✓ Verified −${Math.round(100 * (1 - job.output_size / job.source_size))}%`);
   if (s === "skipped") return h("span", { class: "st skip" }, "■ Kept original");
   if (s === "cancelled") return h("span", { class: "st wait" }, "■ Cancelled");
@@ -117,7 +119,7 @@ function programPanel(job, n, settings) {
   }
   const encoder = d.prediction ? d.prediction.encoder.replace("_", " ").toUpperCase() : "";
   return h("section", { class: "panel program" },
-    h("div", { class: "between label" }, h("span", {}, `Program · Channel ${n}`),
+    h("div", { class: "between label" }, h("span", {}, `${job.kind === "test" ? "Test" : "Program"} · Channel ${n}`),
       h("span", { class: "accent" }, [codecName(job.options.codec || settings.codec) + " 10-bit", encoder].filter(Boolean).join(" · "))),
     h("div", { class: "file mono" }, base(job.path)),
     h("div", { class: "stages" }, STAGE_LABEL.map((name, i) => h("div", { class: "stage" + (i < idx ? " done" : i === idx ? " now" : "") }, name))),
@@ -145,19 +147,41 @@ function gauge(label, value, pct) {
     h("div", { class: "track" }, h("i", { style: `width:${Math.max(0, Math.min(100, pct || 0))}%` })));
 }
 
+function spark(history, key) {
+  // Last two minutes of one metric as a small line, 0 to 100%.
+  const pts = history.map((p) => p[key]).filter((v) => v !== null && v !== undefined);
+  if (pts.length < 2) return null;
+  const step = 100 / (pts.length - 1);
+  const line = pts.map((v, i) => `${(i * step).toFixed(1)},${(24 - 0.24 * Math.max(0, Math.min(100, v))).toFixed(1)}`).join(" ");
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("viewBox", "0 0 100 24");
+  svg.setAttribute("preserveAspectRatio", "none");
+  svg.setAttribute("aria-hidden", "true");
+  svg.setAttribute("class", "spark");
+  const poly = document.createElementNS("http://www.w3.org/2000/svg", "polyline");
+  poly.setAttribute("points", line);
+  svg.append(poly);
+  return svg;
+}
+
 function sidePanel(st) {
-  const gpu = st.gpus[0];
+  const sys = st.system || { gpus: st.gpus, history: [] };
+  const gpu = sys.gpus[0];
   const counts = st.stats.counts;
   const total = Object.values(counts).reduce((a, b) => a + b, 0);
-  const kids = [];
+  const gb = (b) => (b / 1073741824).toFixed(1);
+  const pct = (v) => (v === null || v === undefined ? "n/a" : `${Math.round(v)}%`);
+  const kids = [h("div", { class: "label" }, gpu ? `System · ${gpu.name}` : "System")];
   if (gpu) {
-    kids.push(h("div", { class: "label" }, `GPU · ${gpu.name}`),
-      gauge("Encoder load", gpu.encoder_load === null ? "n/a" : `${gpu.encoder_load}%`, gpu.encoder_load),
-      gauge("VRAM", `${(gpu.mem_used_mb / 1024).toFixed(1)} / ${(gpu.mem_total_mb / 1024).toFixed(0)} GB`, 100 * gpu.mem_used_mb / gpu.mem_total_mb),
-      gauge("Temperature", `${gpu.temp_c} °C`, gpu.temp_c));
+    kids.push(gauge("GPU", pct(gpu.load), gpu.load), spark(sys.history, "gpu"),
+      gauge("VRAM", `${(gpu.mem_used_mb / 1024).toFixed(1)} / ${(gpu.mem_total_mb / 1024).toFixed(0)} GB`, 100 * gpu.mem_used_mb / gpu.mem_total_mb));
+    if (gpu.encoder_load !== null && gpu.encoder_load !== undefined) kids.push(gauge("GPU encoder", pct(gpu.encoder_load), gpu.encoder_load));
+    if (gpu.temp_c !== null && gpu.temp_c !== undefined) kids.push(gauge("GPU temperature", `${gpu.temp_c} °C`, gpu.temp_c));
   } else {
-    kids.push(h("div", { class: "label" }, "GPU"), h("div", { class: "msg" }, "No live GPU telemetry. Telemetry is available for NVIDIA cards; encoder availability is listed under Settings."));
+    kids.push(h("div", { class: "msg" }, "No GPU telemetry. Load and VRAM are reported for NVIDIA cards (nvidia-smi) and AMD cards (sysfs). Intel does not expose them here."));
   }
+  kids.push(gauge("CPU", pct(sys.cpu), sys.cpu), spark(sys.history, "cpu"),
+    gauge("RAM", sys.ram_total ? `${gb(sys.ram_used)} / ${gb(sys.ram_total)} GB` : "n/a", sys.ram_total ? 100 * sys.ram_used / sys.ram_total : 0));
   kids.push(h("div", { class: "recovered" },
     h("span", { class: "label" }, "Space recovered"), h("b", {}, bytes(st.stats.saved_bytes)),
     h("span", {}, `${(counts.done || 0).toLocaleString()} converted · ${(counts.skipped || 0).toLocaleString()} kept · ${(counts.failed || 0).toLocaleString()} failed · ${total.toLocaleString()} total`)));
@@ -168,7 +192,7 @@ function jobTable(jobs, settings, history) {
   if (!jobs.length) return h("div", { class: "empty" }, history ? "Nothing has finished yet." : "The queue is empty. Add files or folders to begin.");
   const rows = jobs.map((job, i) => h("tr", { class: "click", onclick: () => showJob(job.id) },
     h("td", { class: "mono", style: "font-size:13px" }, pad(i + 1)),
-    h("td", { class: "name" }, base(job.path)),
+    h("td", { class: "name" }, job.kind === "test" ? h("span", { class: "tag" }, "Test") : null, base(job.path)),
     h("td", {}, conversion(job, settings)),
     h("td", { class: "mono", style: "font-size:13px" }, qualityText(job)),
     h("td", { class: "mono", style: "font-size:13px;white-space:nowrap" }, job.status === "done" ? `${bytes(job.source_size)} → ${bytes(job.output_size)}` : bytes(job.source_size)),
@@ -228,6 +252,66 @@ function viewHistory() {
     h("div", { class: "between" }, h("span", { class: "label" }, `History · ${state.jobs.length} shown`),
       h("button", { class: "quiet", onclick: guard(() => api("/jobs/clear?which=history", "POST").then(refresh)) }, "Clear history")),
     jobTable(state.jobs, st ? st.settings : null, true))];
+}
+
+// ---------- test bench ----------
+const median = (xs) => { const s = [...xs].sort((a, b) => a - b); return s.length ? s[Math.floor(s.length / 2)] : null; };
+
+function viewTests() {
+  const t = state.tests;
+  if (!t) return [h("div", { class: "panel empty" }, "Loading…")];
+  const sel = t.selection;
+  const tb = state.tb;
+  const keep = (key) => (e) => { tb[key] = e.target.value; };
+  const start = guard(async () => {
+    const folder = tb.path.trim();
+    await api("/tests/select", "POST", { paths: folder ? [folder] : [], count: Number(tb.count) || 12,
+      pool: Number(tb.pool) || 300, depth: tb.depth, options: { codec: tb.codec } });
+    toast("Selecting test files.");
+    refresh();
+  });
+  const saving = (j) => (j.detail.result ? j.detail.result.saving_pct : j.detail.prediction ? j.detail.prediction.predicted_saving_pct : null);
+  const vmaf = (j) => (j.detail.result ? j.detail.result.vmaf_mean : j.detail.prediction ? j.detail.prediction.sample_vmaf : null);
+  const groups = {};
+  for (const j of t.jobs) if (j.status === "done") (groups[j.options.test_group || "other"] = groups[j.options.test_group || "other"] || []).push(j);
+  const rows = t.jobs.map((j) => {
+    const d = j.detail, p = d.prediction || {}, tm = d.timing || {};
+    return h("tr", { class: "click", onclick: () => showJob(j.id) },
+      h("td", { class: "name" }, base(j.path)),
+      h("td", {}, j.options.test_group || ""),
+      h("td", {}, p.encoder ? `${p.encoder} · ${p.config}` : ""),
+      h("td", { class: "mono" }, p.q !== undefined ? p.q : ""),
+      h("td", { class: "mono" }, vmaf(j) !== null ? vmaf(j).toFixed(1) : ""),
+      h("td", { class: "mono" }, saving(j) !== null ? `${saving(j)}%${d.result ? "" : " est."}` : ""),
+      h("td", { class: "mono" }, tm.encode_fps ? `${tm.encode_fps} fps` : tm.search_seconds ? `${tm.search_seconds}s search` : ""),
+      h("td", {}, statusCell(j), j.status !== "done" && j.message ? h("div", { class: "msg", style: "max-width:300px" }, j.message) : null));
+  });
+  return [
+    h("section", { class: "panel block" },
+      h("div", { class: "between" }, h("span", { class: "label" }, "Test bench"),
+        h("button", { onclick: start, disabled: sel.running }, sel.running ? "Selecting…" : "Select and queue test set")),
+      h("div", { class: "msg", style: "padding:0 12px 12px" }, "Picks a varied set of files from the library (by codec, resolution, dynamic range, bitrate and whether they were transcoded before), then runs the analysis on each. Originals are never modified and test output is discarded. Nothing is added to the analysis record or the space-saved totals."),
+      h("div", { class: "form" },
+        h("div", { class: "field" }, h("label", { class: "label", for: "tb-path" }, "Folder"), h("input", { id: "tb-path", type: "text", placeholder: "All media folders", value: tb.path, oninput: keep("path") }), h("span", { class: "help" }, "Leave empty to draw from the whole library.")),
+        h("div", { class: "field" }, h("label", { class: "label", for: "tb-count" }, "Files to test"), h("input", { id: "tb-count", type: "number", min: 1, max: 200, value: tb.count, oninput: keep("count") })),
+        h("div", { class: "field" }, h("label", { class: "label", for: "tb-pool" }, "Files read to choose from"), h("input", { id: "tb-pool", type: "number", min: 10, max: 5000, value: tb.pool, oninput: keep("pool") }), h("span", { class: "help" }, "A random pool is read with ffprobe; the test set is chosen from it.")),
+        h("div", { class: "field" }, h("label", { class: "label", for: "tb-depth" }, "Depth"), h("select", { id: "tb-depth", onchange: keep("depth") }, h("option", { value: "samples", selected: tb.depth === "samples" }, "Samples only: settings and predicted saving (fast)"), h("option", { value: "full", selected: tb.depth === "full" }, "Full encode and verification (slow, needs temp space)"))),
+        h("div", { class: "field" }, h("label", { class: "label", for: "tb-codec" }, "Codec"), h("select", { id: "tb-codec", onchange: keep("codec") }, h("option", { value: "hevc", selected: tb.codec === "hevc" }, "HEVC"), h("option", { value: "av1", selected: tb.codec === "av1" }, "AV1")))),
+      sel.message ? h("div", { class: "msg", style: "padding:0 12px 12px" }, sel.running ? `${sel.message} (${sel.probed} of ${sel.pool})` : sel.message) : null),
+    Object.keys(groups).length ? h("section", { class: "panel block" },
+      h("div", { class: "between" }, h("span", { class: "label" }, "Results by kind of source")),
+      h("div", { class: "scroll" }, h("table", {}, h("thead", {}, h("tr", {}, ["Source", "Tests", "Median saving", "Median VMAF", "Median q"].map((x) => h("th", { scope: "col" }, x)))),
+        h("tbody", {}, Object.entries(groups).map(([g, js]) => h("tr", {}, h("td", {}, g), h("td", { class: "mono" }, js.length),
+          h("td", { class: "mono" }, `${median(js.map(saving).filter((v) => v !== null))}%`), h("td", { class: "mono" }, median(js.map(vmaf).filter((v) => v !== null))),
+          h("td", { class: "mono" }, median(js.map((j) => (j.detail.prediction || {}).q).filter((v) => v !== undefined))))))))) : null,
+    h("section", { class: "panel block" },
+      h("div", { class: "between" }, h("span", { class: "label" }, `Tests · ${t.jobs.length}`),
+        h("div", { class: "actions" },
+          h("a", { class: "btn-link", href: "/api/tests/export", download: "mediaconverter-tests.json" }, "Export results (JSON)"),
+          h("button", { class: "quiet", onclick: guard(() => api("/tests/clear", "POST").then(refresh)) }, "Clear tests"))),
+      t.jobs.length ? h("div", { class: "scroll" }, h("table", {}, h("thead", {}, h("tr", {}, ["File", "Source", "Chosen configuration", "q", "VMAF", "Saving", "Speed", "Status"].map((x) => h("th", { scope: "col" }, x)))), h("tbody", {}, rows)))
+        : h("div", { class: "empty" }, "No tests yet.")),
+  ];
 }
 
 // ---------- job detail dialog ----------
@@ -412,13 +496,13 @@ function viewSettings() {
 }
 
 // ---------- routing and refresh ----------
-const VIEWS = { queue: viewQueue, library: viewLibrary, watch: viewWatch, history: viewHistory, settings: viewSettings };
+const VIEWS = { queue: viewQueue, library: viewLibrary, watch: viewWatch, history: viewHistory, tests: viewTests, settings: viewSettings };
 
 function render() {
   renderHeader();
   const active = document.activeElement;
   if (active && main.contains(active) && ["INPUT", "SELECT"].includes(active.tagName)) return; // do not redraw under the user's cursor
-  main.replaceChildren(...VIEWS[state.view]());
+  main.replaceChildren(...VIEWS[state.view]().filter(Boolean));
 }
 
 async function refresh() {
@@ -427,8 +511,9 @@ async function refresh() {
     state.status = await api("/status");
     if (state.view === "queue" || state.view === "history") state.jobs = await api("/jobs?view=" + state.view);
     if (state.view === "history") state.savings = await api("/savings");
+    if (state.view === "tests") state.tests = await api("/tests");
   } catch (e) { /* server unreachable: keep the last state on screen */ }
-  if (state.view === "queue" || state.view === "history" || first) render(); else renderHeader();
+  if (["queue", "history", "tests"].includes(state.view) || first) render(); else renderHeader();
 }
 
 function route() {
