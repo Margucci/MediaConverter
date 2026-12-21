@@ -18,6 +18,7 @@ DEFAULTS: dict = {
     "vmaf_floor": 92.0,              # 1st percentile VMAF the output must reach
     "sample_margin": 0.5,            # extra VMAF demanded of samples, absorbs sampling error
     "search_depth": "balanced",      # fast | balanced | extended | thorough
+    "learned_start": True,           # begin the quality search where similar earlier files ended
     "sample_seconds": 6,
     "min_savings_pct": 10.0,         # skip files whose predicted saving is below this
     "verify_subsample": 1,           # score every Nth frame in the full-file check

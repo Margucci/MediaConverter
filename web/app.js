@@ -5,7 +5,7 @@
 const $ = (sel) => document.querySelector(sel);
 const main = $("#main");
 const state = { view: "queue", status: null, jobs: [], browsePath: "", selected: new Set(), timer: null,
-  filter: "", tb: { paths: [], count: 50, pool: 1000, depth: "samples", codec: "hevc" } };
+  filter: "", stats: null, statsDays: 30, statsAt: 0, tb: { paths: [], count: 50, pool: 1000, depth: "samples", codec: "hevc" } };
 
 // ---------- helpers ----------
 function h(tag, attrs, ...children) {
@@ -243,7 +243,7 @@ function savingsPanel() {
       h("span", { class: "mono", style: "color:var(--ok);font-weight:700;font-size:18px" }, `${bytes(sv.saved_bytes)} across ${sv.converted.toLocaleString()} files (${pct(sv.converted_source_bytes, sv.converted_output_bytes)})`)),
     sv.converted ? h("div", { class: "row", style: "padding:0 4px" }, table("Library folder", sv.by_root, "root"), table("Day (last 30)", sv.by_day, "day"))
       : h("div", { class: "empty" }, "No conversions have completed yet."),
-    h("div", { class: "msg", style: "padding:10px 12px" }, "These totals are permanent. Clearing the history below does not change them."));
+    h("div", { class: "msg", style: "padding:10px 12px" }, "Clearing the history below does not change these totals. They count from the last counter reset on the Statistics page."));
 }
 
 function viewHistory() {
@@ -464,6 +464,7 @@ const SETTINGS = [
     ["vmaf_target", "VMAF target (mean)", "number", null, "Average quality the output must reach. 96 is visually transparent for most viewers."],
     ["vmaf_floor", "VMAF floor (worst 1% of frames)", "number", null, "Protects difficult scenes that an average would hide."],
     ["search_depth", "Search depth", "select", [["fast", "Fast"], ["balanced", "Balanced"], ["extended", "Extended"], ["thorough", "Thorough"]], "More configurations (B-frames, AQ) and samples take longer and usually find a smaller file. Counts are for the encoder in use."],
+    ["learned_start", "Start the quality search where similar earlier files ended", "checkbox", null, ""],
     ["min_savings_pct", "Minimum saving (%)", "number", null, "Files predicted to save less than this are left untouched."],
     ["verify_subsample", "Verification coverage", "select", [[1, "Full: every frame"], [3, "Moderate: every 3rd frame"], [5, "Fast: every 5th frame"]], "How many frames of the finished file are scored with VMAF. Fewer frames verify faster. A file whose sample result was within 1 point of the worst-1% floor, and every retry, is scored on every frame regardless. Frame count and structural checks always cover the whole file."],
     ["max_attempts", "Encode attempts per file", "number", null, "Each retry raises quality after a failed verification."],
@@ -536,6 +537,143 @@ function viewSettings() {
   return sections;
 }
 
+// ---------- statistics ----------
+const SVG_NS = "http://www.w3.org/2000/svg";
+function svg(tag, attrs, ...children) {
+  const el = document.createElementNS(SVG_NS, tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (v === null || v === undefined || v === false) continue;
+    if (k.startsWith("on")) el.addEventListener(k.slice(2), v); else el.setAttribute(k, v);
+  }
+  for (const c of children.flat()) if (c !== null && c !== undefined && c !== false) el.append(c.nodeType ? c : document.createTextNode(String(c)));
+  return el;
+}
+function span(sec) {
+  if (!sec) return "0 min";
+  const hours = sec / 3600;
+  return hours >= 48 ? `${(hours / 24).toFixed(1)} days` : hours >= 1 ? `${hours.toFixed(1)} h` : `${Math.max(1, Math.round(sec / 60))} min`;
+}
+const RANGE_NAMES = { sdr: "SDR", hdr10: "HDR10", hdr10plus: "HDR10+", hlg: "HLG", dv: "Dolby Vision" };
+const CODEC_NAMES = { h264: "H.264", hevc: "HEVC", av1: "AV1", mpeg4: "MPEG-4", mpeg2video: "MPEG-2", vc1: "VC-1", vp9: "VP9" };
+const CONTENT_NAMES = { animation: "Animation", live_action: "Live action" };
+
+/* Space saved per day: one series, so one colour and no legend. Columns grow from a single
+   baseline, are capped at 24px wide and have a rounded top. Hover shows the day's figures. */
+function dayChart(days) {
+  const W = 900, H = 220, left = 64, right = 12, top = 12, bottom = 28;
+  const max = Math.max(...days.map((d) => d.saved_bytes), 1);
+  const unit = 1024 ** Math.min(4, Math.floor(Math.log(max) / Math.log(1024)));
+  const step = [1, 2, 5, 10, 20, 50, 100, 200, 500, 1000].find((s) => max / unit / s <= 4) * unit;
+  const peak = Math.ceil(max / step) * step;
+  const y = (v) => top + (H - top - bottom) * (1 - v / peak);
+  const band = (W - left - right) / days.length, bar = Math.min(24, Math.max(2, band - 2));
+  const tip = h("div", { class: "tip", hidden: true });
+  const show = (d, e) => {
+    tip.replaceChildren(h("b", {}, d.day), h("div", {}, `Saved ${bytes(d.saved_bytes)}`),
+      h("div", {}, `${d.converted} converted, ${d.kept} kept, ${d.failed} failed`));
+    tip.hidden = false;
+    const box = tip.parentElement.getBoundingClientRect();
+    tip.style.left = `${Math.min(box.width - 190, Math.max(0, e.clientX - box.left + 12))}px`;
+    tip.style.top = `${Math.max(0, e.clientY - box.top - 70)}px`;
+  };
+  const ticks = [];
+  for (let v = 0; v <= peak; v += step) ticks.push(v);
+  const every = Math.ceil(days.length / 10);
+  const chart = svg("svg", { viewBox: `0 0 ${W} ${H}`, class: "chart", role: "img", "aria-label": "Space saved per day. The same figures are in the table below." },
+    ticks.map((v) => svg("g", {}, svg("line", { x1: left, x2: W - right, y1: y(v), y2: y(v), class: "grid" }),
+      svg("text", { x: left - 8, y: y(v) + 4, "text-anchor": "end", class: "tick" }, v ? bytes(v).replace(".00", "") : "0"))),
+    days.map((d, i) => {
+      const x = left + band * i + (band - bar) / 2, yy = y(d.saved_bytes), hgt = Math.max(0, H - bottom - yy), r = Math.min(4, bar / 2, hgt);
+      return svg("g", {},
+        hgt > 0 ? svg("path", { class: "col", d: `M${x},${H - bottom}V${yy + r}Q${x},${yy} ${x + r},${yy}H${x + bar - r}Q${x + bar},${yy} ${x + bar},${yy + r}V${H - bottom}Z` }) : null,
+        i % every === 0 ? svg("text", { x: x + bar / 2, y: H - 8, "text-anchor": "middle", class: "tick" }, d.day.slice(5)) : null,
+        svg("rect", { x: left + band * i, y: top, width: band, height: H - top - bottom, class: "hit", onmousemove: (e) => show(d, e), onmouseleave: () => { tip.hidden = true; } }));
+    }));
+  return h("div", { class: "chartbox" }, chart, tip);
+}
+
+function viewStats() {
+  const st = state.stats;
+  if (!st) return [h("div", { class: "panel empty" }, "Loading…")];
+  const t = st.totals, L = st.learned;
+  const since = (ts) => (ts ? `since ${new Date(ts * 1000).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })}` : "since the first job");
+  const reset = (what, question, done) => guard(async () => {
+    if (!confirm(question)) return;
+    await api(`/statistics/reset?what=${what}`, "POST");
+    state.stats = await api("/statistics?days=" + state.statsDays);
+    render(); toast(done);
+  });
+  const tile = (label, value, note) => h("div", { class: "stat" }, h("span", { class: "label" }, label), h("b", {}, value), note ? h("span", { class: "msg" }, note) : null);
+  const top = (rows) => Math.max(...rows.map((r) => r.saved_bytes), 1);
+  const breakdown = (title, first, rows, name) => h("section", { class: "panel block" },
+    h("div", { class: "between" }, h("span", { class: "label" }, title)),
+    rows.length ? h("div", { class: "scroll" }, h("table", { style: "min-width:640px" },
+      h("thead", {}, h("tr", {}, [first, "Files", "Converted", "Kept", "Failed", "Space saved"].map((x) => h("th", { scope: "col" }, x)))),
+      h("tbody", {}, rows.map((r) => h("tr", {}, h("td", { class: "name" }, name(r.name)), h("td", { class: "mono" }, r.files.toLocaleString()),
+        h("td", { class: "mono" }, r.converted.toLocaleString()), h("td", { class: "mono" }, r.kept.toLocaleString()), h("td", { class: "mono" }, r.failed.toLocaleString()),
+        h("td", { class: "mono" }, h("span", { class: "mag" }, h("i", { style: `width:${Math.max(0, 100 * r.saved_bytes / top(rows)).toFixed(1)}%` })),
+          r.converted ? `${bytes(r.saved_bytes)} (${(100 * r.saved_bytes / (r.source_bytes || 1)).toFixed(0)}%)` : "")))))) : h("div", { class: "empty" }, "Nothing yet."));
+  const plain = (map) => (v) => map[v] || v;
+  const days = [];
+  if (st.by_day.length) {  // every day in the window gets a column, also the days nothing ran
+    const known = Object.fromEntries(st.by_day.map((d) => [d.day, d]));
+    const end = new Date(), first = new Date(st.by_day[0].day + "T12:00:00");
+    for (const d = new Date(first); d <= end; d.setDate(d.getDate() + 1)) {
+      const key = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+      days.push(known[key] || { day: key, converted: 0, kept: 0, failed: 0, saved_bytes: 0 });
+    }
+  }
+  return [
+    h("section", { class: "panel block" },
+      h("div", { class: "between" }, h("span", { class: "label" }, `Statistics · ${since(st.since)}`),
+        h("button", { class: "quiet", onclick: reset("counters", "Reset the statistics counters? Totals, breakdowns and the space-saved figure start again from zero. The analysis record and the learned data are kept, so no file is analyzed again.", "Counters reset.") }, "Reset counters")),
+      h("div", { class: "tiles" },
+        tile("Files processed", t.processed.toLocaleString()),
+        tile("Converted", t.converted.toLocaleString(), t.retried ? `${t.retried} needed a second encode` : null),
+        tile("Kept as they were", t.kept.toLocaleString()),
+        tile("Failed", t.failed.toLocaleString()),
+        tile("Space saved", bytes(t.saved_bytes), t.converted ? `${t.saved_pct}% of ${bytes(t.source_bytes)} converted` : null),
+        tile("Processing time", span(t.processing_seconds), t.video_seconds ? `for ${span(t.video_seconds)} of video converted` : null),
+        tile("Average VMAF", t.vmaf_mean !== null ? t.vmaf_mean.toFixed(1) : "n/a", t.vmaf_p1 !== null ? `worst 1% of frames: ${t.vmaf_p1.toFixed(1)}` : null))),
+    h("section", { class: "panel block" },
+      h("div", { class: "between" }, h("span", { class: "label" }, "Space saved per day"),
+        h("select", { "aria-label": "Period", onchange: guard(async (e) => { state.statsDays = Number(e.target.value); state.stats = await api("/statistics?days=" + state.statsDays); e.target.blur(); render(); }) },
+          [[30, "Last 30 days"], [90, "Last 90 days"], [365, "Last year"]].map(([v, x]) => h("option", { value: v, selected: state.statsDays === v }, x)))),
+      days.length ? dayChart(days) : h("div", { class: "empty" }, "No jobs have finished in this period."),
+      days.length ? h("details", { class: "tableview" }, h("summary", {}, "Show as a table"),
+        h("div", { class: "scroll" }, h("table", { style: "min-width:520px" }, h("thead", {}, h("tr", {}, ["Day", "Converted", "Kept", "Failed", "Space saved"].map((x) => h("th", { scope: "col" }, x)))),
+          h("tbody", {}, [...st.by_day].reverse().map((d) => h("tr", {}, h("td", { class: "mono" }, d.day), h("td", { class: "mono" }, d.converted), h("td", { class: "mono" }, d.kept), h("td", { class: "mono" }, d.failed), h("td", { class: "mono" }, bytes(d.saved_bytes)))))))) : null),
+    breakdown("By source codec", "Codec", st.by_codec, plain(CODEC_NAMES)),
+    breakdown("By resolution", "Resolution", st.by_resolution, (v) => v),
+    breakdown("By dynamic range", "Range", st.by_range, plain(RANGE_NAMES)),
+    breakdown("By content type", "Content", st.by_content.filter((r) => r.name !== "unknown"), plain(CONTENT_NAMES)),
+    breakdown("By library folder", "Folder", st.by_root, (v) => (v === "unknown" ? "(single files)" : v)),
+    h("section", { class: "panel block" },
+      h("div", { class: "between" }, h("span", { class: "label" }, "Why files were kept or failed")),
+      st.reasons.length ? h("div", { class: "scroll" }, h("table", { style: "min-width:520px" },
+        h("thead", {}, h("tr", {}, ["Outcome", "Reason", "Files"].map((x) => h("th", { scope: "col" }, x)))),
+        h("tbody", {}, st.reasons.map((r) => h("tr", {}, h("td", {}, r.status === "failed" ? h("span", { class: "st bad" }, "Failed") : "Kept"), h("td", {}, r.category), h("td", { class: "mono" }, r.files.toLocaleString())))))) : h("div", { class: "empty" }, "Nothing yet.")),
+    h("section", { class: "panel block" },
+      h("div", { class: "between" }, h("span", { class: "label" }, "Encoders used")),
+      st.encoders.length ? h("div", { class: "scroll" }, h("table", { style: "min-width:640px" },
+        h("thead", {}, h("tr", {}, ["Encoder and configuration", "Files", "Median q", "Average speed", "Space saved"].map((x) => h("th", { scope: "col" }, x)))),
+        h("tbody", {}, st.encoders.map((e) => h("tr", {}, h("td", { class: "name" }, e.name), h("td", { class: "mono" }, e.files.toLocaleString()), h("td", { class: "mono" }, e.median_q ?? ""),
+          h("td", { class: "mono" }, e.fps ? `${e.fps} fps` : ""), h("td", { class: "mono" }, bytes(e.saved_bytes))))))) : h("div", { class: "empty" }, "Nothing yet.")),
+    h("section", { class: "panel block" },
+      h("div", { class: "between" }, h("span", { class: "label" }, `Learned from earlier files · ${since(L.since)}`),
+        h("button", { class: "quiet", onclick: reset("learning", "Forget what the app has learned? Quality searches start from the fixed default again until new files build the history back up. Counters are not changed.", "Learned data reset.") }, "Reset learned data")),
+      h("div", { class: "msg", style: "padding:0 12px 12px" },
+        `A new file's quality search starts at the level that similar earlier files needed. The search still measures the file and settles on the smallest setting that passes, so this changes how many trials it takes, not the result. ${L.files.toLocaleString()} file${L.files === 1 ? "" : "s"} in the history${L.from_tests ? `, ${L.from_tests.toLocaleString()} from the Test bench` : ""}. A group is used once it has ${L.min_files} files.`,
+        L.trials_fixed_start !== null || L.trials_learned_start !== null ? ` Trials per file: ${L.trials_fixed_start !== null ? `${L.trials_fixed_start} from the fixed start (${L.trials_fixed_files} files)` : ""}${L.trials_fixed_start !== null && L.trials_learned_start !== null ? ", " : ""}${L.trials_learned_start !== null ? `${L.trials_learned_start} from a learned start (${L.trials_learned_files} files)` : ""}.` : ""),
+      L.groups.length ? h("div", { class: "scroll" }, h("table", { style: "min-width:760px" },
+        h("thead", {}, h("tr", {}, ["Encoder", "Source", "Content", "Files", "Typical q", "Range of q", "Sample minus full file, worst 1%", "In use"].map((x) => h("th", { scope: "col" }, x)))),
+        h("tbody", {}, L.groups.map((g) => h("tr", {}, h("td", { class: "name" }, g.encoder), h("td", {}, `${CODEC_NAMES[g.codec] || g.codec} · ${g.resolution} · ${g.range}`), h("td", {}, CONTENT_NAMES[g.content] || g.content),
+          h("td", { class: "mono" }, g.files), h("td", { class: "mono" }, g.median_q), h("td", { class: "mono" }, `${g.lowest_q} to ${g.highest_q}`),
+          h("td", { class: "mono" }, g.p1_gap !== null ? `${g.p1_gap > 0 ? "+" : ""}${g.p1_gap} (${g.p1_gap_files} files)` : ""),
+          h("td", {}, g.usable ? h("span", { class: "st ok" }, "✓ Yes") : h("span", { class: "msg" }, "Not yet"))))))) : h("div", { class: "empty" }, "No history yet. It builds up as files are converted or tested.")),
+  ];
+}
+
 // ---------- about ----------
 /* The changelog is Markdown in the Keep a Changelog layout. Only what that layout uses is drawn:
    version headings, section headings, bullets and `code`. Everything goes through textContent. */
@@ -605,7 +743,7 @@ function viewAbout() {
 }
 
 // ---------- routing and refresh ----------
-const VIEWS = { queue: viewQueue, library: viewLibrary, watch: viewWatch, history: viewHistory, tests: viewTests, settings: viewSettings, about: viewAbout };
+const VIEWS = { queue: viewQueue, library: viewLibrary, watch: viewWatch, history: viewHistory, stats: viewStats, tests: viewTests, settings: viewSettings, about: viewAbout };
 
 function render() {
   renderHeader();
@@ -621,6 +759,11 @@ async function refresh() {
     if (state.view === "queue" || state.view === "history") state.jobs = await api("/jobs?view=" + state.view);
     if (state.view === "history") state.savings = await api("/savings");
     if (state.view === "tests") state.tests = await api("/tests");
+    if (state.view === "stats" && Date.now() - state.statsAt > 15000) {  // slow-moving figures: every 15 seconds is enough
+      const fresh = await api("/statistics?days=" + state.statsDays), changed = JSON.stringify(fresh) !== JSON.stringify(state.stats);
+      state.stats = fresh; state.statsAt = Date.now();
+      if (changed) render();  // only when something moved, so a tooltip or an open table is not redrawn away
+    }
   } catch (e) { /* server unreachable: keep the last state on screen */ }
   if (["queue", "history", "tests"].includes(state.view) || first) render(); else renderHeader();
 }
@@ -630,6 +773,7 @@ function route() {
   state.view = VIEWS[view] ? view : "queue";
   state.jobs = [];
   if (state.view === "watch") state.watches = null;
+  if (state.view === "stats") state.statsAt = 0;
   main.replaceChildren();
   render();
   refresh();

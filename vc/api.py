@@ -13,7 +13,7 @@ from pydantic import BaseModel
 
 import threading
 
-from . import __version__, about, audio, audiocheck, classify, config, dynamic, hardware, log, scanner, telemetry, testbench
+from . import __version__, about, audio, audiocheck, classify, config, dynamic, hardware, learn, log, scanner, telemetry, testbench
 from .db import ACTIVE, FINISHED, Database
 from .probe import probe
 from .worker import Manager
@@ -215,6 +215,25 @@ def tests_clear():
 @app.get("/api/savings")
 def savings(days: int = 30):
     return {**db.stats(), **db.savings_report(days)}
+
+
+@app.get("/api/statistics")
+def statistics(days: int = 30):
+    return learn.statistics(db, max(1, min(days, 3650)))
+
+
+@app.post("/api/statistics/reset")
+def statistics_reset(what: str = "counters"):
+    """Start counting again from now. counters: totals and breakdowns. learning: the history the search start is taken from.
+
+    Nothing is deleted from the analysis record, so no file is analyzed again because of a reset.
+    """
+    key = {"counters": "stats_since", "learning": "learning_since"}.get(what)
+    if not key:
+        raise HTTPException(400, "what must be counters or learning")
+    db.set_meta(key, time.time())
+    log.log.info("Statistics reset: %s", what)
+    return {"ok": True}
 
 
 @app.post("/api/ledger/clear")

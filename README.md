@@ -22,6 +22,8 @@ before it is kept.
   compared with the source afterwards. Off by default.
 - Test bench: picks a varied set of library files and measures them without changing anything.
 - Live system utilization (CPU, RAM, GPU, VRAM) on the dashboard.
+- Statistics: totals, space saved per day and breakdowns by codec, resolution, dynamic range, content and folder, with a reset.
+- Learns from finished files: the quality search for a new file starts where similar earlier files ended, which saves trial encodes. The result is still measured per file.
 - About page with version, license and changelog; settings export; log export, optionally with file and folder names redacted.
 - Current version: see `VERSION` and [CHANGELOG.md](CHANGELOG.md).
 
@@ -35,6 +37,7 @@ before it is kept.
 | Dolby Vision profiles 7 and 5, interlaced and 12-bit sources | Not supported. These files are skipped and left untouched |
 | HDR10 static metadata passthrough | Checked per file during verification, not yet tested on real content |
 | Test bench | Implemented, covered by automated tests on CPU encoders |
+| Statistics and learned search start | Implemented, covered by automated tests. The learned start has not yet run on a real library |
 | Audio re-encoding and verification | Implemented and tested on synthetic audio. Thresholds are not yet calibrated on real content |
 | System utilization | CPU and RAM tested. NVIDIA and AMD GPU readings not yet tested on real hardware. Intel GPU load is not reported |
 | Web UI login | None. Trusted LAN only |

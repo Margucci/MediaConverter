@@ -21,6 +21,18 @@ The version number lives in the `VERSION` file and is shown in the web UI under 
   A redacted variant replaces file and folder names with codes and removes track titles. The same name
   always gets the same code, so a file can still be followed through the log; the codes are keyed per
   installation so they cannot be matched against guessed names.
+- Statistics page: files processed, converted, kept and failed, space saved, processing time and average
+  quality; space saved per day; breakdowns by source codec, resolution, dynamic range, content type and
+  library folder; why files were kept or failed; and the encoders used. "Reset counters" starts the counts
+  again from zero. It also restarts the totals on the dashboard. History and the record of analyzed files
+  are not affected.
+- Learned search start (Settings > Quality, on by default). The app records what each finished file and
+  each Test bench file needed, and starts the quality search for a new file at the level similar earlier
+  files settled on: same encoder, quality target, source codec, resolution class and dynamic range, and a
+  similar bitrate for the picture size. It is used only when at least three earlier files agree. The search
+  still measures every file and settles on the same answer as before, so this changes how many trial
+  encodes a file takes and not the result. The Statistics page lists what has been learned and has its own
+  reset. Nothing leaves the installation.
 - Application log: job starts, stages, results and tool error output are written to `logs/mediaconverter.log`
   in the data folder (rotating, five files of 2 MB) and to the container log.
 
@@ -29,6 +41,8 @@ The version number lives in the `VERSION` file and is shown in the web UI under 
   it is off) are left out of the set, and the selection message says how many and why.
 - The image now includes `dovi_tool`, `hdr10plus_tool` and MKVToolNix.
 - The skip message for Dolby Vision and HDR10+ sources names the setting that converts them.
+- The `dovi_tool` and `hdr10plus_tool` downloads are checked against pinned SHA-256 sums when the image is built.
+- The page header keeps the menu on one line at common window widths.
 
 ### Fixed
 - Test bench selection on a library dominated by one codec picked only that codec: it served the most

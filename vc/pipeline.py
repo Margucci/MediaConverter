@@ -5,7 +5,7 @@ import os
 import shutil
 import time
 
-from . import __version__, audio, audiocheck, classify, config, dynamic, hardware, quality
+from . import __version__, audio, audiocheck, classify, config, dynamic, hardware, learn, quality
 from .db import ACTIVE
 from .encoders import SPECS, Candidate, candidates, video_args
 from .log import log
@@ -174,6 +174,10 @@ class Pipeline:
             if self.temp_out:
                 shutil.rmtree(self.temp_out + ".dyn", ignore_errors=True)
             done = self.db.get_job(job_id) or {}
+            try:
+                learn.record(self.db, done, self.s)
+            except Exception:  # bookkeeping must never change a job's result
+                log.exception("Job %d: the outcome could not be recorded", job_id)
             level = log.error if done.get("status") == "failed" else log.info
             level("Job %d finished, %s: %s", job_id, done.get("status", "unknown"), done.get("message", ""))
 
@@ -237,7 +241,10 @@ class Pipeline:
             budget = sample_bytes * (src_video_bytes + audio_saved - info.size * s["min_savings_pct"] / 100) / src_video_bytes
         self._no_saving = False
         for encoder in encoders:
-            best = self._search(encoder, samples, info, animation, budget)
+            start = learn.predict(self.db, info, content, encoder, s)
+            if start:
+                self.detail["learned_start"] = {"encoder": encoder, **start}
+            best = self._search(encoder, samples, info, animation, budget, start["q"] if start else None)
             if best is None:
                 continue
             predicted_video = src_video_bytes * best.sample_bytes / sample_bytes
@@ -245,7 +252,7 @@ class Pipeline:
             saving = 100 * (1 - predicted_total / info.size)
             self.detail["prediction"] = {"encoder": encoder, "config": best.candidate.label, "q": best.q,
                                          "predicted_size": int(predicted_total), "predicted_saving_pct": round(saving, 1),
-                                         "sample_vmaf": round(best.score.mean, 2)}
+                                         "sample_vmaf": round(best.score.mean, 2), "sample_p1": round(best.score.p1, 2)}
             self.detail.setdefault("timing", {})["search_seconds"] = round(time.time() - started, 1)
             if self.test and not self.test_full:
                 self.db.update_job(self.job["id"], status="done", progress=1, detail=self.detail, finished=time.time(),
@@ -265,12 +272,13 @@ class Pipeline:
     def _check_supported(self, info: MediaInfo, codec: str) -> None:
         check_supported(info, {**self.s, "codec": codec}, self.test)
 
-    def _search(self, encoder: str, samples: list[str], info: MediaInfo, animation: bool, budget: float | None = None):
+    def _search(self, encoder: str, samples: list[str], info: MediaInfo, animation: bool, budget: float | None = None,
+                hint: int | None = None):
         s = self.s
         target, floor = s["vmaf_target"] + s["sample_margin"], s["vmaf_floor"]
         cands = candidates(encoder, s["search_depth"], animation)
         trials_done = [0]
-        expected = 5 + 3 * (len(cands) - 1)
+        expected = (3 if hint is not None else 5) + 3 * (len(cands) - 1)
 
         def on_trial(cand: Candidate, trial):
             trials_done[0] += 1
@@ -291,11 +299,11 @@ class Pipeline:
             try:
                 if first is None:
                     result = quality.search(samples, cand, info, self.workdir, target, floor, on_trial=on_trial,
-                                            on_step=on_step, cancel=self.cancel, max_bytes=budget)
+                                            on_step=on_step, cancel=self.cancel, max_bytes=budget, hint=hint)
                 else:  # later candidates only need the neighbourhood of the first answer
                     result = quality.search(samples, cand, info, self.workdir, target, floor, q_lo=first.q - 3,
-                                            q_hi=first.q + 4, q_start=first.q, on_trial=on_trial,
-                                            on_step=on_step, cancel=self.cancel, max_bytes=budget)
+                                            q_hi=first.q + 4, on_trial=on_trial, on_step=on_step, cancel=self.cancel,
+                                            max_bytes=budget, hint=first.q)
             except ToolError as exc:
                 self.detail["search"].append({"encoder": encoder, "config": cand.label, "error": (exc.stderr or str(exc)).splitlines()[-1:]})
                 continue

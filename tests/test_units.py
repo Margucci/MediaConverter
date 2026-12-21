@@ -204,3 +204,111 @@ def test_startup_removes_what_an_interrupted_job_left_behind(tmp_path, monkeypat
     assert not work.exists() and not partial.exists() and not (out / ".Episode 01.mkv.vcpart.dyn").exists()
     assert finished.exists() and (media / "Episode 01.mp4").exists() and (media / "Episode 02.mp4").exists()
     assert purge_leftovers(db) == 0
+
+
+def test_a_hinted_search_reaches_the_same_answer_in_fewer_trials(monkeypatch, tmp_path):
+    last_q = [0]
+
+    def encode(src, dst, cand, q, info, cancel=None):
+        last_q[0] = q
+        open(dst, "w").close()
+        return 4000 - 100 * q
+    monkeypatch.setattr(quality, "encode_video_only", encode)
+    monkeypatch.setattr(quality, "vmaf_frames", lambda *a, **k: [100.0 - last_q[0]] * 200)
+    cand = candidates("libx265", "fast", False)[0]          # q range 12 to 30
+    plain = quality.search(["s"], cand, info(), str(tmp_path), 85.0, 0.0)
+    assert plain.q == 15
+    # Whatever the hint, right, near, far or outside the range, the answer is the one the plain search finds.
+    for hint in range(5, 40):
+        hinted = quality.search(["s"], cand, info(), str(tmp_path), 85.0, 0.0, hint=hint)
+        assert hinted.q == 15, hint
+        if abs(hint - 15) <= 1:
+            assert len(hinted.trials) <= 3 < len(plain.trials), (hint, len(hinted.trials))
+        if abs(hint - 15) <= 2:
+            assert len(hinted.trials) <= len(plain.trials) + 1, (hint, len(hinted.trials))
+    # The extremes still resolve: nothing passes, or everything does.
+    assert not quality.search(["s"], cand, info(), str(tmp_path), 99.0, 0.0, hint=20).reached
+    assert quality.search(["s"], cand, info(), str(tmp_path), 10.0, 0.0, hint=20).q == cand.spec.q_max
+
+
+def _finished(n, q, **over):
+    job = {"id": n, "kind": "convert", "status": "done", "message": "Verified, 50% smaller", "root": "/media/TV", "finished": 1_800_000_000 + n,
+           "source_size": 4_000_000_000, "output_size": 2_000_000_000,
+           "detail": {"source": {"codec": "h264", "width": 1920, "height": 1080, "hdr": "sdr", "fps": 23.976, "duration": 1440.0, "video_bitrate": 8_000_000},
+                      "content": "live_action", "search": [{"trials": [1, 2, 3, 4, 5]}],
+                      "prediction": {"encoder": "hevc_nvenc", "config": "5 B-frames", "q": q, "sample_vmaf": 97.0, "sample_p1": 93.5},
+                      "attempts": [{"vmaf": {"mean": 96.8, "p1": 92.4}}],
+                      "result": {"encoder": "hevc_nvenc", "config": "5 B-frames", "q": q, "vmaf_mean": 96.8, "vmaf_p1": 92.4},
+                      "timing": {"search_seconds": 60, "encode_seconds": 300, "verify_seconds": 240, "encode_fps": 115.0}}}
+    job.update(over)
+    if job["status"] != "done":  # in these examples the file was turned away before any search
+        for key in ("prediction", "result", "attempts", "search"):
+            del job["detail"][key]
+    return job
+
+
+def test_the_search_start_is_learned_from_similar_files_and_statistics_can_be_reset(tmp_path, monkeypatch):
+    from vc import config, learn
+    from vc.db import Database
+    monkeypatch.setattr(config, "DATA_DIR", str(tmp_path))
+    db = Database()
+    settings = db.settings()
+    new_file = info(codec="h264", video_bitrate=8_500_000)
+    assert learn.predict(db, new_file, "live_action", "hevc_nvenc", settings) is None, "no history: the fixed start is used"
+    for n, q in enumerate([22, 23, 23]):
+        learn.record(db, _finished(n, q), settings)
+    learn.record(db, _finished(9, 27, kind="test", status="done"), settings)  # a Test bench result counts too
+    start = learn.predict(db, new_file, "live_action", "hevc_nvenc", settings)
+    assert start == {"q": 23, "based_on": 3, "lowest": 22, "highest": 23}, "the three that agree decide; the outlier at 27 does not"
+    # Not similar: another encoder, another codec, another resolution, HDR, a far lower bitrate, or other quality demands.
+    assert learn.predict(db, new_file, "live_action", "libx265", settings) is None
+    assert learn.predict(db, info(codec="hevc", video_bitrate=8_500_000), "live_action", "hevc_nvenc", settings) is None
+    assert learn.predict(db, info(codec="h264", width=3840, height=2160, video_bitrate=34_000_000), "live_action", "hevc_nvenc", settings) is None
+    assert learn.predict(db, info(codec="h264", video_bitrate=8_500_000, hdr="hdr10"), "live_action", "hevc_nvenc", settings) is None
+    assert learn.predict(db, info(codec="h264", video_bitrate=2_000_000), "live_action", "hevc_nvenc", settings) is None
+    assert learn.predict(db, new_file, "live_action", "hevc_nvenc", {**settings, "vmaf_target": 94.0}) is None
+    assert learn.predict(db, new_file, "live_action", "hevc_nvenc", {**settings, "learned_start": False}) is None
+    # Files of the same content type decide when there are enough of them.
+    for n, q in enumerate([18, 18, 19]):
+        job = _finished(20 + n, q)
+        job["detail"]["content"] = "animation"
+        learn.record(db, job, settings)
+    assert learn.predict(db, new_file, "animation", "hevc_nvenc", settings)["q"] == 18
+    assert learn.predict(db, new_file, "live_action", "hevc_nvenc", settings)["q"] == 23
+
+    learn.record(db, _finished(30, 0, status="skipped", message="Predicted saving 4.0% is below the 10% threshold; original kept", output_size=0), settings)
+    learn.record(db, _finished(31, 0, status="failed", message="Verification failed: duration (1s vs 2s)", output_size=0), settings)
+    learn.record(db, _finished(32, 0, status="cancelled"), settings)
+    stats = learn.statistics(db)
+    totals = stats["totals"]
+    assert (totals["processed"], totals["converted"], totals["kept"], totals["failed"]) == (8, 6, 1, 1), "tests and cancelled jobs are not counted"
+    assert totals["saved_bytes"] == 6 * 2_000_000_000 and totals["saved_pct"] == 50.0 and totals["vmaf_mean"] == 96.8
+    assert stats["by_codec"][0]["name"] == "h264" and stats["by_resolution"][0]["name"] == "1080p" and stats["by_root"][0]["name"] == "/media/TV"
+    assert {(r["status"], r["category"]) for r in stats["reasons"]} == {("skipped", "Saving below the minimum"), ("failed", "Verification failed")}
+    assert stats["encoders"][0] == {"name": "hevc_nvenc · 5 B-frames", "files": 6, "median_q": 20.5, "fps": 115.0, "saved_bytes": 12_000_000_000}
+    group = stats["learned"]["groups"][0]
+    assert stats["learned"]["files"] == 7 and stats["learned"]["from_tests"] == 1 and group["usable"] and group["p1_gap"] == 1.1
+
+    # Resetting the counters empties the statistics and the dashboard total, and leaves the learned data alone.
+    db.record_saving("/media/TV/a.mkv", "/media/TV", 4_000_000_000, 2_000_000_000)
+    assert db.stats()["saved_bytes"] == 2_000_000_000
+    db.set_meta("stats_since", 1_900_000_000)
+    assert learn.statistics(db)["totals"]["processed"] == 0 and learn.statistics(db)["learned"]["files"] == 7
+    assert learn.predict(db, new_file, "live_action", "hevc_nvenc", settings)["q"] == 23
+    # Resetting the learned data is separate.
+    db.set_meta("learning_since", 1_900_000_000)
+    assert learn.predict(db, new_file, "live_action", "hevc_nvenc", settings) is None and learn.statistics(db)["learned"]["files"] == 0
+    # Similar files that needed very different levels give no start: a wrong start costs more trials than it saves.
+    for n, q in enumerate([14, 20, 26, 31]):
+        learn.record(db, _finished(40 + n, q, finished=1_900_000_100 + n), settings)
+    assert learn.predict(db, new_file, "live_action", "hevc_nvenc", settings) is None
+
+
+def test_every_skip_and_failure_message_has_a_category():
+    from vc import learn
+    for status, needle, label in learn.CATEGORIES:
+        assert learn.categorize(status, f"x {needle} y") in {label, *[l for s, n, l in learn.CATEGORIES if s == status]}
+    assert learn.categorize("skipped", "Dolby Vision and HDR10+ source; original kept so the dynamic metadata is not lost.") == "Dolby Vision or HDR10+ left untouched"
+    assert learn.categorize("skipped", "Source is already HEVC at 0.050 bits per pixel, below the 0.18 floor; little to gain") == "Below the bitrate floor (by setting)"
+    assert learn.categorize("failed", "Original kept: hevc_nvenc did not reach the quality target on the full file") == "Quality target not reached"
+    assert learn.categorize("failed", "ffmpeg exited with code 1") == "Error" and learn.categorize("done", "") == "Converted"
