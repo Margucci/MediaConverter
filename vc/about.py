@@ -5,12 +5,13 @@ import io
 import json
 import os
 import platform
+import re
 import time
 import zipfile
 from importlib import metadata
 
 from . import __version__, audiocheck, config, hardware, log
-from .tools import FFMPEG, FFMPEG_VMAF, run
+from .tools import DOVI_TOOL, FFMPEG, FFMPEG_VMAF, HDR10PLUS_TOOL, MKVMERGE, installed, run
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 REPOSITORY = "https://github.com/Margucci/MediaConverter"
@@ -54,6 +55,20 @@ def _ffmpeg(binary: str) -> dict:
     return _cache[binary]
 
 
+def _tool(binary: str) -> str:
+    """Version a command-line tool reports, or a note that it is absent."""
+    if binary not in _cache:
+        version = "not installed"
+        if installed(binary):
+            try:
+                found = re.search(r"v?(\d+(?:\.\d+)+)", run([binary, "--version"], timeout=20).stdout)
+                version = found.group(1) if found else "installed"
+            except Exception:
+                version = "installed"
+        _cache[binary] = version
+    return _cache[binary]
+
+
 def _package(name: str) -> str:
     try:
         return metadata.version(name)
@@ -70,6 +85,9 @@ def components() -> list[dict]:
     rows += [
         {"name": "libvmaf (inside FFmpeg)", "version": "available" if hardware.has_libvmaf() else "not available", "license": "BSD-2-Clause-Patent"},
         {"name": "Zimtohrli", "version": _package("zimtohrli") if audiocheck.available() else "not installed", "license": "Apache-2.0"},
+        {"name": "dovi_tool (Dolby Vision metadata)", "version": _tool(DOVI_TOOL), "license": "MIT"},
+        {"name": "hdr10plus_tool (HDR10+ metadata)", "version": _tool(HDR10PLUS_TOOL), "license": "MIT"},
+        {"name": "MKVToolNix", "version": _tool(MKVMERGE), "license": "GPL-2.0"},
         {"name": "Python", "version": platform.python_version(), "license": "PSF-2.0"},
         {"name": "FastAPI", "version": _package("fastapi"), "license": "MIT"},
         {"name": "Uvicorn", "version": _package("uvicorn"), "license": "BSD-3-Clause"},

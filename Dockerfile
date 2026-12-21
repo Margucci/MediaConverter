@@ -2,10 +2,14 @@
 # Two ffmpeg builds are installed:
 #   jellyfin-ffmpeg  encoding and probing. Bundles the NVIDIA, Intel and AMD driver stacks.
 #   BtbN static      quality measurement only (libvmaf), runs on the CPU.
+# Dolby Vision and HDR10+ metadata is carried across an encode with dovi_tool,
+# hdr10plus_tool and MKVToolNix.
 FROM python:3.12-slim-bookworm
 
 ARG JELLYFIN_FFMPEG_PACKAGE=jellyfin-ffmpeg8
 ARG VMAF_FFMPEG_URL=https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-linux64-gpl.tar.xz
+ARG DOVI_TOOL_VERSION=2.3.4
+ARG HDR10PLUS_TOOL_VERSION=1.7.2
 
 RUN set -eux; \
     apt-get update; \
@@ -14,7 +18,7 @@ RUN set -eux; \
     curl -fsSL https://repo.jellyfin.org/jellyfin_team.gpg.key | gpg --dearmor --yes --output /etc/apt/keyrings/jellyfin.gpg; \
     printf 'Types: deb\nURIs: https://repo.jellyfin.org/debian\nSuites: bookworm\nComponents: main\nArchitectures: amd64\nSigned-By: /etc/apt/keyrings/jellyfin.gpg\n' > /etc/apt/sources.list.d/jellyfin.sources; \
     apt-get update; \
-    apt-get install -y --no-install-recommends "${JELLYFIN_FFMPEG_PACKAGE}"; \
+    apt-get install -y --no-install-recommends "${JELLYFIN_FFMPEG_PACKAGE}" mkvtoolnix; \
     mkdir -p /opt/vmaf /tmp/ff; \
     curl -fsSL "${VMAF_FFMPEG_URL}" -o /tmp/ff/ffmpeg.tar.xz; \
     tar -xJf /tmp/ff/ffmpeg.tar.xz -C /tmp/ff --strip-components=1; \
@@ -22,6 +26,16 @@ RUN set -eux; \
     /opt/vmaf/ffmpeg -hide_banner -filters | grep -q libvmaf; \
     /usr/lib/jellyfin-ffmpeg/ffmpeg -hide_banner -version | head -n 1; \
     rm -rf /tmp/ff; \
+    mkdir -p /tmp/dyn; \
+    curl -fsSL "https://github.com/quietvoid/dovi_tool/releases/download/${DOVI_TOOL_VERSION}/dovi_tool-${DOVI_TOOL_VERSION}-x86_64-unknown-linux-musl.tar.gz" | tar -xz -C /tmp/dyn; \
+    curl -fsSL "https://github.com/quietvoid/hdr10plus_tool/releases/download/${HDR10PLUS_TOOL_VERSION}/hdr10plus_tool-${HDR10PLUS_TOOL_VERSION}-x86_64-unknown-linux-musl.tar.gz" | tar -xz -C /tmp/dyn; \
+    install -m 0755 "$(find /tmp/dyn -type f -name dovi_tool)" /usr/local/bin/dovi_tool; \
+    install -m 0755 "$(find /tmp/dyn -type f -name hdr10plus_tool)" /usr/local/bin/hdr10plus_tool; \
+    dovi_tool --version; hdr10plus_tool --version; mkvmerge --version; \
+    for option in --color-range --default-track-flag --forced-display-flag; do \
+        mkvmerge -o /tmp/dyn/x.mkv "$option" 0:1 /tmp/dyn/absent.mkv 2>&1 | grep -q "absent.mkv"; \
+    done; \
+    rm -rf /tmp/dyn; \
     apt-get purge -y gnupg xz-utils; apt-get autoremove -y; \
     rm -rf /var/lib/apt/lists/*
 

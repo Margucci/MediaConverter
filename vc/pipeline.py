@@ -5,7 +5,7 @@ import os
 import shutil
 import time
 
-from . import __version__, audio, audiocheck, classify, config, hardware, quality
+from . import __version__, audio, audiocheck, classify, config, dynamic, hardware, quality
 from .encoders import SPECS, Candidate, candidates, video_args
 from .log import log
 from .redact import quote
@@ -42,6 +42,7 @@ class Pipeline:
         self.workdir = os.path.join(config.TEMP_DIR, f"job_{job['id']}")
         self.temp_out = ""
         self._last_write = 0.0
+        self._carried: dynamic.Carried | None = None  # Dolby Vision / HDR10+ metadata lifted from the source
 
     # reporting ------------------------------------------------------------
     def report(self, status: str | None = None, progress: float | None = None, message: str | None = None, force: bool = True):
@@ -89,6 +90,8 @@ class Pipeline:
             shutil.rmtree(self.workdir, ignore_errors=True)
             if self.temp_out and os.path.exists(self.temp_out):
                 os.remove(self.temp_out)
+            if self.temp_out:
+                shutil.rmtree(self.temp_out + ".dyn", ignore_errors=True)
             done = self.db.get_job(job_id) or {}
             level = log.error if done.get("status") == "failed" else log.info
             level("Job %d finished, %s: %s", job_id, done.get("status", "unknown"), done.get("message", ""))
@@ -181,10 +184,14 @@ class Pipeline:
     def _check_supported(self, info: MediaInfo, codec: str) -> None:
         if info.converted_by and not self.test:
             raise Skip(f"Already converted by MediaConverter {info.converted_by}")
-        if info.hdr == "dv":
-            raise Skip("Dolby Vision is not supported yet; original kept so the dynamic metadata is not lost")
-        if info.hdr == "hdr10plus":
-            raise Skip("HDR10+ is not supported yet; original kept so the dynamic metadata is not lost")
+        if dynamic.present(info):
+            kind = dynamic.describe(info)
+            if self.s["dynamic_hdr"] != "carry":
+                raise Skip(f"{kind} source; original kept so the dynamic metadata is not lost. "
+                           f"Converting these files can be turned on in Settings")
+            reason = dynamic.unsupported(info, codec)
+            if reason:
+                raise Skip(f"{reason}; original kept")
         if info.interlaced:
             raise Skip("Interlaced video is not supported yet")
         if info.bit_depth > 10:
@@ -276,16 +283,29 @@ class Pipeline:
         log.info("Job %d writing to %s", self.job["id"], quote(dest))
         q = best.q
         for attempt in range(1, int(s["max_attempts"]) + 1):
+            if dynamic.present(info) and self._carried is None:
+                # Read once, before the first full encode: if it cannot be read there is no point encoding.
+                self.report("analyzing", 0, f"Reading {dynamic.describe(info)} metadata from the source")
+                self._carried = dynamic.extract(info, os.path.join(self.workdir, "dynamic"), self.cancel)
+                self.detail["dynamic_hdr"] = {"kind": dynamic.describe(info), "dolby_vision_frames": self._carried.rpu_frames,
+                                              "hdr10plus_frames": self._carried.hdr10plus_frames}
             self.report("encoding", 0, f"Encoding with {spec.label}, q {q} (attempt {attempt})")
             t0 = time.time()
             self._encode_full(info, cand, q, plan)
             t1 = time.time()
             self._check_audio(info, plan)
+            carrying = 0.0
+            if self._carried is not None:
+                t2 = time.time()
+                self.report("encoding", 1, f"Putting the {dynamic.describe(info)} metadata into the encoded video")
+                dynamic.inject(self.temp_out, self._carried, self.cancel)
+                carrying = time.time() - t2
+                self.detail.setdefault("timing", {})["metadata_seconds"] = round(carrying, 1)
             sub, coverage = self._coverage(best, attempt)
             self.report("verifying", 0, f"Verifying output, {coverage.split(':')[0]}")
             checks, score = self._verify(info, plan, sub, coverage)
             timing = self.detail.setdefault("timing", {})
-            timing["encode_seconds"], timing["verify_seconds"] = round(t1 - t0, 1), round(time.time() - t1, 1)
+            timing["encode_seconds"], timing["verify_seconds"] = round(t1 - t0, 1), round(time.time() - t1 - carrying, 1)
             if info.frames and t1 > t0:
                 timing["encode_fps"] = round(info.frames / (t1 - t0), 1)
             out_size = os.path.getsize(self.temp_out)
@@ -432,6 +452,11 @@ class Pipeline:
         check("subtitle tracks", len(out.subtitles) == len(info.subtitles), f"{len(out.subtitles)} of {len(info.subtitles)}")
         check("attachments", out.attachments == info.attachments, f"{out.attachments} of {info.attachments}")
         check("chapters", out.chapters == info.chapters, f"{out.chapters} of {info.chapters}")
+        if self._carried is not None:
+            if info.hdr == "dv":
+                check("Dolby Vision signalling", (out.hdr, out.dv_profile, out.dv_compat) == ("dv", info.dv_profile, info.dv_compat),
+                      f"profile {out.dv_profile}.{out.dv_compat}" if out.hdr == "dv" else "missing")
+            checks.extend(dynamic.verify(self.temp_out, self._carried, os.path.join(self.workdir, "dynamic"), self.cancel))
         if info.hdr != "sdr":
             check("HDR signalling", (out.color_transfer, out.color_primaries) == (info.color_transfer, info.color_primaries),
                   f"{out.color_transfer}/{out.color_primaries}")

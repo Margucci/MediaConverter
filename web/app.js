@@ -466,6 +466,7 @@ const SETTINGS = [
     ["verify_subsample", "Verification coverage", "select", [[1, "Full: every frame"], [3, "Moderate: every 3rd frame"], [5, "Fast: every 5th frame"]], "How many frames of the finished file are scored with VMAF. Fewer frames verify faster. A file whose sample result was within 1 point of the worst-1% floor, and every retry, is scored on every frame regardless. Frame count and structural checks always cover the whole file."],
     ["max_attempts", "Encode attempts per file", "number", null, "Each retry raises quality after a failed verification."],
     ["content_override", "Content type", "select", [["auto", "Detect automatically"], ["animation", "Animation"], ["live_action", "Live action"]], ""],
+    ["dynamic_hdr", "Dolby Vision and HDR10+ sources", "select", [["skip", "Leave untouched"], ["carry", "Convert and carry the metadata across (experimental)"]], "Carry re-encodes the picture, puts the source's Dolby Vision (profile 8.1) and HDR10+ metadata back frame for frame, then reads it out of the result and requires an exact match with the source before the file is accepted. HEVC output only. Dolby Vision profiles 7 and 5 are always left untouched."],
     ["skip_transcoded", "Skip HEVC and AV1 files that were already transcoded (encoder tag such as hevc_nvenc or x265)", "checkbox", null, "Off: such files are analyzed once and re-encoded only if a verified saving exists."],
     ["skip_same_codec", "Skip every file already in the target codec", "checkbox", null, ""],
     ["same_codec_min_bpp", "Same-codec bitrate floor (bits per pixel)", "number", null, "0 analyzes every file. Set a floor to skip low-bitrate files without analysis; 0.18 is about 36 Mb/s at 2160p24 or 9 Mb/s at 1080p24."],
@@ -528,6 +529,7 @@ function viewSettings() {
         h("button", { class: "quiet small", onclick: guard(async () => { const r = await api("/ledger/clear?outcome=failed", "POST"); toast(`${r.deleted} failed records forgotten.`); refresh(); }) }, "Forget failed"),
         h("button", { class: "quiet small", onclick: guard(async () => { if (!confirm("Forget every analysis record? All files become eligible for analysis again.")) return; const r = await api("/ledger/clear", "POST"); toast(`${r.deleted} records forgotten.`); refresh(); }) }, "Forget all"))),
     sys && !sys.libvmaf ? h("div", { class: "st bad", style: "padding:10px 12px" }, "ffmpeg was built without libvmaf. Quality measurement will fail.") : null,
+    sys && s.dynamic_hdr === "carry" && sys.dynamic_tools_missing && sys.dynamic_tools_missing.length ? h("div", { class: "st bad", style: "padding:10px 12px" }, `Dolby Vision and HDR10+ sources are left untouched: ${sys.dynamic_tools_missing.join(", ")} not installed.`) : null,
     sys && sys.audio_metric === false ? h("div", { class: "st bad", style: "padding:10px 12px" }, "The audio quality metric (Zimtohrli) is not installed. Audio is copied instead of re-encoded to Opus.") : null));
   return sections;
 }

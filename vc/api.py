@@ -13,7 +13,7 @@ from pydantic import BaseModel
 
 import threading
 
-from . import __version__, about, audio, audiocheck, classify, config, hardware, log, scanner, telemetry, testbench
+from . import __version__, about, audio, audiocheck, classify, config, dynamic, hardware, log, scanner, telemetry, testbench
 from .db import ACTIVE, FINISHED, Database
 from .probe import probe
 from .worker import Manager
@@ -93,6 +93,7 @@ def _depths(encoders: dict) -> dict:
 def system(refresh: bool = False):
     encoders = hardware.detect(force=refresh)
     return {"version": __version__, "encoders": encoders, "search_depths": _depths(encoders), "libvmaf": hardware.has_libvmaf(), "audio_metric": audiocheck.available(),
+            "dynamic_tools_missing": dynamic.missing_tools(),
             "gpus": hardware.gpu_stats(), "media_roots": config.MEDIA_ROOTS, "running": manager.running_ids()}
 
 

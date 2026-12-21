@@ -75,6 +75,9 @@ class MediaInfo:
     frames: int = 0
     hdr: str = "sdr"  # sdr | hdr10 | hdr10plus | hlg | dv
     dv_profile: int = 0
+    dv_compat: int = 0  # base layer compatibility: 1 HDR10, 2 SDR, 4 HLG, 0 none
+    dv_el: bool = False  # an enhancement layer is present (profile 7)
+    hdr10plus: bool = False  # HDR10+ dynamic metadata present; can accompany Dolby Vision
     has_static_hdr_metadata: bool = False
     audio: list[AudioStream] = field(default_factory=list)
     subtitles: list[dict] = field(default_factory=list)
@@ -157,6 +160,8 @@ def probe(path: str) -> MediaInfo:
             for sd in s.get("side_data_list", []):
                 if "DOVI" in sd.get("side_data_type", ""):
                     info.hdr, info.dv_profile = "dv", _int(sd.get("dv_profile"))
+                    info.dv_compat = _int(sd.get("dv_bl_signal_compatibility_id"))
+                    info.dv_el = bool(_int(sd.get("el_present_flag")))
         elif kind == "audio":
             a = AudioStream(
                 index=s["index"], codec=s.get("codec_name", ""), profile=s.get("profile", ""),
@@ -211,7 +216,9 @@ def _inspect_first_frame(info: MediaInfo) -> None:
             kind = sd.get("side_data_type", "")
             if "Mastering display" in kind or "Content light level" in kind:
                 info.has_static_hdr_metadata = True
-            if "2094-40" in kind and info.hdr == "hdr10":
-                info.hdr = "hdr10plus"
+            if "2094-40" in kind:
+                info.hdr10plus = True
+                if info.hdr == "hdr10":
+                    info.hdr = "hdr10plus"
             if "Dolby Vision" in kind and info.hdr != "dv":
                 info.hdr = "dv"

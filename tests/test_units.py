@@ -143,3 +143,20 @@ def test_search_stops_when_no_passing_setting_could_save_space(monkeypatch, tmp_
 def test_extended_depth_sits_between_balanced_and_thorough():
     counts = [len(candidates("hevc_nvenc", d, False)) for d in ("fast", "balanced", "extended", "thorough")]
     assert counts == [1, 2, 3, 5]
+
+
+def test_dynamic_hdr_support_is_limited_to_what_can_be_proven(monkeypatch):
+    from vc import dynamic
+    monkeypatch.setattr(dynamic, "installed", lambda tool: True)
+    hdr = dict(codec="hevc", color_transfer="smpte2084")
+    p81 = info(hdr="dv", dv_profile=8, dv_compat=1, **hdr)
+    assert dynamic.present(p81) and dynamic.unsupported(p81, "hevc") is None
+    assert dynamic.unsupported(info(hdr="hdr10plus", hdr10plus=True, **hdr), "hevc") is None
+    assert dynamic.describe(info(hdr="dv", dv_profile=8, dv_compat=1, hdr10plus=True, **hdr)) == "Dolby Vision and HDR10+"
+    assert "AV1" in dynamic.unsupported(p81, "av1")
+    assert "profile 7" in dynamic.unsupported(info(hdr="dv", dv_profile=7, dv_compat=6, dv_el=True, **hdr), "hevc")
+    assert "profile 5" in dynamic.unsupported(info(hdr="dv", dv_profile=5, **hdr), "hevc")
+    assert "8.4" in dynamic.unsupported(info(hdr="dv", dv_profile=8, dv_compat=4, **hdr), "hevc")
+    assert not dynamic.present(info(hdr="hdr10", **hdr))
+    monkeypatch.setattr(dynamic, "installed", lambda tool: "dovi" not in tool)
+    assert "dovi_tool" in dynamic.unsupported(p81, "hevc") and dynamic.unsupported(info(hdr="hdr10plus", hdr10plus=True, **hdr), "hevc") is None

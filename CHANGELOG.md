@@ -1,7 +1,35 @@
 # Changelog
 
 All notable changes are recorded here. Versions follow [Semantic Versioning](https://semver.org/).
-The version number lives in the `VERSION` file and is shown in the web UI under Settings.
+The version number lives in the `VERSION` file and is shown in the web UI under About and Settings.
+
+## [0.3.0] - 2026-12-21
+
+### Added
+- Dolby Vision and HDR10+ sources can be converted (Settings > Quality > Dolby Vision and HDR10+ sources). Off by
+  default and marked experimental. The metadata is read out of the source with `dovi_tool` and
+  `hdr10plus_tool`, the picture is encoded as usual, the metadata is put back into the encoded video frame
+  for frame, and the file is rebuilt with MKVToolNix using the encoded file's own timestamps. The finished
+  file's metadata is then read out again and must match the source exactly (Dolby Vision byte for byte,
+  HDR10+ value for value) or the original is kept. Supported: HDR10+, and Dolby Vision profile 8.1, alone
+  or together, into HEVC output. Profiles 7 and 5, profile 8.4 and AV1 output are left untouched with the
+  reason shown.
+- About page: version, license, source repository, included software with the versions detected at run time,
+  and this changelog.
+- Export settings: every setting and watch folder as one JSON file.
+- Export logs: one zip with the application log, the last 500 jobs in full, system details and the settings.
+  A redacted variant replaces file and folder names with codes and removes track titles. The same name
+  always gets the same code, so a file can still be followed through the log; the codes are keyed per
+  installation so they cannot be matched against guessed names.
+- Application log: job starts, stages, results and tool error output are written to `logs/mediaconverter.log`
+  in the data folder (rotating, five files of 2 MB) and to the container log.
+
+### Changed
+- The image now includes `dovi_tool`, `hdr10plus_tool` and MKVToolNix.
+- The skip message for Dolby Vision and HDR10+ sources names the setting that converts them.
+
+### Removed
+- `tools/Scan-MediaLibrary.ps1`, which is no longer needed.
 
 ## [0.2.0] - 2026-12-21
 
