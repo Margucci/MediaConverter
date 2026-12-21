@@ -18,16 +18,23 @@ DEFAULTS: dict = {
     "vmaf_floor": 92.0,              # 1st percentile VMAF the output must reach
     "sample_margin": 0.5,            # extra VMAF demanded of samples, absorbs sampling error
     "search_depth": "balanced",      # fast | balanced | extended | thorough
+    "learned_start": True,           # begin the quality search where similar earlier files ended
     "sample_seconds": 6,
+    "damaged_sources": "keep",       # keep | convert: what to do when the source's own data is damaged
     "min_savings_pct": 10.0,         # skip files whose predicted saving is below this
     "verify_subsample": 1,           # score every Nth frame in the full-file check
     "max_attempts": 3,               # full encodes per file before giving up
     "output_mode": "directory",      # directory | replace
     "output_dir": "/output",
     "backup_dir": "",                # replace mode: move originals here instead of deleting
+    "hw_decode": False,              # decode on the NVIDIA GPU for encodes and quality measurement
+    "source_check": "off",           # off | quick | thorough: health check before a file is converted
     "concurrency": 1,
+    "lookahead": True,               # analyze the next file while the current one encodes and verifies
+    "queue_order": "added",          # added | savings (biggest expected saving first)
     "audio_mode": "copy",            # copy | auto | lossless | transparent
     "audio_offer_pct": 5.0,          # share of the file audio re-encoding must save: applied in auto mode, offered in copy mode
+    "dynamic_hdr": "skip",           # skip | carry: Dolby Vision and HDR10+ sources are left alone, or converted with the metadata carried across
     "content_override": "auto",      # auto | animation | live_action
     "skip_same_codec": False,        # skip every source already in the target codec
     "skip_transcoded": False,        # skip sources that an earlier lossy transcode produced (ENCODER tag)

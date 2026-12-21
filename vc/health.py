@@ -1,0 +1,207 @@
+"""Is a source file intact, and can a fault be repaired?
+
+Three places use this:
+
+  * Every conversion. Error lines the decoder printed while the whole source was read
+    are kept and classified. A re-encode hides damaged picture or sound data for good:
+    the decoder conceals it, the result is encoded into the new file, and the quality
+    check passes because it compares against the same damaged source.
+  * The quick check. Every packet is read without decoding. Finds truncated files and
+    faults in the container.
+  * The thorough check. Video and audio are decoded in full on the CPU. Finds damaged
+    data inside the streams. Hardware decoders conceal damage without reporting it, so
+    this check never uses one.
+
+Faults fall in two groups. Timestamp and index faults live in the container: writing the
+same streams into a new file repairs them, and nothing is re-encoded. Damaged or missing
+data cannot be repaired from the file itself; such a file is reported so it can be replaced.
+"""
+from __future__ import annotations
+
+import os
+import re
+import subprocess
+import time
+
+from .probe import MediaInfo, probe
+from .tools import FFMPEG, FFPROBE, ErrorLines, ToolError, run_ffmpeg
+
+# Faults a new container fixes.
+TIMESTAMPS = re.compile(
+    r"non[- ]monoton|DTS \S+ .*out of order|invalid dts|invalid pts|pts has no value|Timestamps are unset|"
+    r"timestamp discontinuity|Invalid timestamps|Packet with invalid duration|Unknown-sized element", re.I)
+# Messages decoders also print for streams that play correctly: a recording that starts in the
+# middle of a group of pictures, or an encoder that broke a rule decoders tolerate.
+MINOR = re.compile(
+    r"mmco: unref short failure|co located POCs unavailable|number of reference frames|"
+    r"reference picture missing during reorder|Missing reference picture|illegal short term buffer state|"
+    r"Could not find ref with POC|Increasing reorder buffer|unknown SEI|SEI type \d+|"
+    r"Skipping invalid undecodable NALU|Application provided duration|Last message repeated", re.I)
+# While a file is being converted the same stream of messages also carries the encoder's and
+# the muxer's. Only lines that come from reading or decoding the source count.
+FROM_SOURCE = re.compile(
+    r"^\[(in#|[vas]ist#|dec:|(h264|hevc|mpeg4|mpeg2video|mpeg1video|vc1|av1|libdav1d|vp9|vp8|ac3|eac3|aac|dca|truehd|mlp|"
+    r"mp3|mp3float|mp2|vorbis|wmv\d|wmav\d|msmpeg4\w*|matroska,webm|mov,mp4,m4a,3gp,3g2,mj2|avi|mpegts|mpeg|asf|flv|ogg|NULL) @)|"
+    r"Truncating packet|Error while decoding|corrupt|Invalid data found|File ended prematurely|"
+    r"Error submitting packet to decoder|Decoding error", re.I)
+ADDRESS = re.compile(r" @ 0x[0-9a-f]+")
+LEVEL = re.compile(r"\[(error|warning|fatal|panic)\] ")
+CORRUPT = re.compile(r"corrupt", re.I)
+# The checks ask ffmpeg for warnings too, with each line's level shown: timestamp faults and
+# packets the container flags as corrupt are only warnings when nothing is being decoded.
+VERBOSITY = ["-v", "level+warning"]
+NUMBERS = re.compile(r"\b(0x[0-9a-f]+|\d+)\b")
+VERDICTS = {"healthy": "Healthy", "repairable": "Repairable", "repaired": "Repaired", "damaged": "Damaged", "unreadable": "Unreadable"}
+
+
+def clock(seconds: float) -> str:
+    seconds = int(max(0, seconds))
+    return f"{seconds // 3600}:{seconds % 3600 // 60:02d}:{seconds % 60:02d}"
+
+
+def classify(errors: ErrorLines, source_only: bool = False, timed: bool = True) -> dict:
+    """Sort collected error lines into damage, timestamp faults and minor notes.
+
+    Lines that differ only in numbers are counted as one finding, with the first time seen.
+    """
+    groups: dict[str, dict[str, dict]] = {"damage": {}, "timestamps": {}, "notes": {}}
+    for position, raw in errors.lines:
+        if source_only and not FROM_SOURCE.search(raw):
+            continue
+        level = LEVEL.search(raw)
+        line = LEVEL.sub("", ADDRESS.sub("", raw)).strip()
+        kind = "notes" if MINOR.search(line) else "timestamps" if TIMESTAMPS.search(line) else "damage"
+        if level and level.group(1) == "warning" and (kind == "notes" or (kind == "damage" and not CORRUPT.search(line))):
+            continue  # other warnings are routine
+        entry = groups[kind].setdefault(NUMBERS.sub("#", line), {"message": line, "count": 0, "near": round(position, 1) if timed and position > 0 else None})
+        entry["count"] += 1
+    result = {kind: sorted(found.values(), key=lambda e: (e["near"] is None, e["near"] or 0))[:25] for kind, found in groups.items()}
+    result["lines"] = errors.total
+    return result
+
+
+def verdict(findings: dict) -> str:
+    return "damaged" if findings["damage"] else "repairable" if findings["timestamps"] else "healthy"
+
+
+def describe(report: dict) -> str:
+    """One line for the job list."""
+    count = lambda kind: sum(e["count"] for e in report.get(kind, []))
+    plural = lambda n, word: f"{n} {word}{'' if n == 1 else 's'}"
+    first = next((e for e in report.get("damage", []) if e.get("near") is not None), None)
+    where = f", first near {clock(first['near'])}" if first else ""
+    return {
+        "healthy": "Healthy: no faults found" + (f" ({plural(count('notes'), 'minor note')})" if report.get("notes") else ""),
+        "repairable": f"Repairable: {plural(count('timestamps'), 'timestamp fault')}, no damaged data",
+        "repaired": "Repaired: rewritten without re-encoding, every track and packet accounted for",
+        "damaged": f"Damaged: {plural(count('damage'), 'error')} in the file's data{where}. It cannot be repaired from this file; replace it",
+        "unreadable": "Unreadable: the file could not be opened",
+    }[report["verdict"]]
+
+
+def check(info: MediaInfo, depth: str = "quick", cancel=None, on_progress=None) -> dict:
+    """Read the whole file and report what is wrong with it.
+
+    quick reads every packet without decoding: truncation, container faults and timestamp order.
+    thorough does that and then decodes video and audio in full on the CPU.
+    """
+    started = time.time()
+    packets = ErrorLines()
+    try:
+        run_ffmpeg([*VERBOSITY, "-i", info.path, "-map", "0:v?", "-map", "0:a?", "-map", "0:s?", "-c", "copy", "-f", "null", "-"],
+                   duration=info.duration, on_progress=on_progress if depth != "thorough" else None, cancel=cancel, errors=packets)
+    except ToolError as exc:
+        packets.add(f"The file could not be read to the end ({exc})")
+    findings = classify(packets, timed=False)
+    if depth == "thorough":
+        decoded = ErrorLines()
+        video = ["-map", f"0:{info.v_index}"] if info.v_index >= 0 else []
+        try:
+            run_ffmpeg([*VERBOSITY, "-err_detect", "crccheck", "-i", info.path, *video, "-map", "0:a?", "-f", "null", "-"],
+                       duration=info.duration, on_progress=on_progress, cancel=cancel, errors=decoded)
+        except ToolError as exc:
+            decoded.add(f"Decoding error: the file could not be decoded to the end ({exc})")
+        # Only what the demuxer and the decoders said. The discarded output has timestamp rules of its own.
+        inside = classify(decoded, source_only=True)
+        known = {NUMBERS.sub("#", e["message"]) for e in findings["damage"]}
+        findings["damage"] = [e for e in inside["damage"] if NUMBERS.sub("#", e["message"]) not in known] + findings["damage"]
+        findings["damage"].sort(key=lambda e: (e["near"] is None, e["near"] or 0))
+        findings["notes"] += inside["notes"]
+        findings["lines"] += inside["lines"]
+    if info.duration <= 0:
+        findings["timestamps"].append({"message": "The file header holds no duration", "count": 1, "near": None})
+    elif packets.position and packets.position < info.duration * 0.95 - 2:
+        # Reported, not judged: some files declare a duration longer than their streams.
+        findings["notes"].append({"message": f"Streams end at {clock(packets.position)}; the header says {clock(info.duration)}", "count": 1, "near": None})
+    report = {"depth": depth, "verdict": verdict(findings), **findings, "seconds": round(time.time() - started, 1)}
+    report["summary"] = describe(report)
+    return report
+
+
+def during_conversion(errors: ErrorLines, decoder: str) -> dict | None:
+    """What a conversion's own read of the source showed. None when nothing was reported."""
+    findings = classify(errors, source_only=True)
+    if not (findings["damage"] or findings["timestamps"] or findings["notes"]):
+        return None
+    report = {"depth": "conversion", "decoder": decoder, "verdict": verdict(findings), **findings}
+    report["summary"] = describe(report)
+    return report
+
+
+# repair ---------------------------------------------------------------------------
+
+def remux_args(info: MediaInfo, out: str) -> list[str]:
+    """The same streams, untouched, in a new Matroska file with timestamps and index written afresh."""
+    cmd = ["-fflags", "+genpts", "-i", info.path, "-map", "0:v?", "-map", "0:a?", "-map", "0:s?", "-map", "0:t?",
+           "-map_metadata", "0", "-map_chapters", "0", "-ignore_unknown", "-c", "copy"]
+    for pos, sub in enumerate(info.subtitles):
+        if sub["codec"] == "mov_text":  # MP4 timed text has no Matroska form
+            cmd += [f"-c:s:{pos}", "srt"]
+    return cmd + ["-max_muxing_queue_size", "4096", "-default_mode", "passthrough", "-f", "matroska", out]
+
+
+def packet_counts(path: str) -> dict[str, int]:
+    """Packets per video and audio stream, in stream order within each kind: {"v0": 34560, "a0": 67500, ...}."""
+    out = subprocess.run([FFPROBE, "-v", "error", "-count_packets", "-show_entries", "stream=codec_type,nb_read_packets",
+                          "-of", "csv=p=0", path], capture_output=True, text=True, timeout=6 * 3600).stdout
+    counts: dict[str, int] = {}
+    seen = {"video": 0, "audio": 0}
+    for line in out.splitlines():
+        parts = [p for p in line.strip().split(",") if p]
+        if len(parts) >= 2 and parts[0] in seen and parts[-1].isdigit():
+            counts[f"{parts[0][0]}{seen[parts[0]]}"] = int(parts[-1])
+            seen[parts[0]] += 1
+    return counts
+
+
+def compare(source: MediaInfo, output_path: str, depth: str = "quick", cancel=None) -> list[dict]:
+    """Checks a repaired file must pass before it may stand in for its source."""
+    out = probe(output_path)
+    rows = []
+
+    def row(name: str, ok: bool, detail: str):
+        rows.append({"name": name, "ok": bool(ok), "detail": detail})
+
+    row("Video", (out.codec, out.width, out.height, out.pix_fmt) == (source.codec, source.width, source.height, source.pix_fmt),
+        f"{out.codec} {out.width}x{out.height} {out.pix_fmt}, source {source.codec} {source.width}x{source.height} {source.pix_fmt}")
+    tracks = lambda info: [(a.codec, a.channels, "" if a.language in ("", "und") else a.language) for a in info.audio]
+    row("Audio tracks", tracks(out) == tracks(source),
+        f"{len(out.audio)} of {len(source.audio)}, same codecs, channels and languages")
+    row("Subtitle tracks", len(out.subtitles) == len(source.subtitles), f"{len(out.subtitles)} of {len(source.subtitles)}")
+    row("Attachments and chapters", (out.attachments, out.chapters) == (source.attachments, source.chapters),
+        f"{out.attachments} attachments and {out.chapters} chapters, source {source.attachments} and {source.chapters}")
+    before, after = packet_counts(source.path), packet_counts(output_path)
+    row("Packets", bool(before) and before == after,
+        "every video and audio packet carried over" if before and before == after else f"source {before}, output {after}")
+    again = check(out, "quick", cancel)  # timestamp order is a property of the packets, so the packet pass decides
+    row("Second check", again["verdict"] == "healthy", again["summary"])
+    row("Duration", out.duration > 0 and (source.duration <= 0 or abs(out.duration - source.duration) <= max(2.0, 0.01 * source.duration)),
+        f"{clock(out.duration)}" + (f", source {clock(source.duration)}" if source.duration > 0 else ", none in the source header"))
+    return rows
+
+
+def repair(info: MediaInfo, out: str, depth: str = "quick", cancel=None, on_progress=None) -> list[dict]:
+    """Write the repaired file to `out` and return the checks it went through. The caller decides what replaces what."""
+    os.makedirs(os.path.dirname(out), exist_ok=True)
+    run_ffmpeg(remux_args(info, out), duration=info.duration, on_progress=on_progress, cancel=cancel)
+    return compare(info, out, depth, cancel)

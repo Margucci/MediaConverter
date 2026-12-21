@@ -29,7 +29,9 @@ CREATE TABLE IF NOT EXISTS jobs (
     output_path TEXT NOT NULL DEFAULT '',
     created REAL NOT NULL,
     started REAL,
-    finished REAL
+    finished REAL,
+    facts TEXT,                          -- what a look at the waiting file found, for ordering the queue
+    estimate INTEGER                     -- bytes this file is expected to save; NULL until looked at
 );
 CREATE INDEX IF NOT EXISTS jobs_status ON jobs(status);
 CREATE INDEX IF NOT EXISTS jobs_path ON jobs(path);
@@ -50,6 +52,42 @@ CREATE TABLE IF NOT EXISTS savings (
     output_size INTEGER NOT NULL,
     finished REAL NOT NULL
 );
+CREATE TABLE IF NOT EXISTS outcomes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    finished REAL NOT NULL,
+    kind TEXT NOT NULL,                  -- convert | test
+    status TEXT NOT NULL,                -- done | skipped | failed
+    category TEXT NOT NULL DEFAULT '',   -- why a file was kept or failed, in a few words
+    root TEXT NOT NULL DEFAULT '',
+    src_codec TEXT NOT NULL DEFAULT '',
+    width INTEGER NOT NULL DEFAULT 0,
+    height INTEGER NOT NULL DEFAULT 0,
+    hdr TEXT NOT NULL DEFAULT 'sdr',
+    content TEXT NOT NULL DEFAULT '',
+    bpp REAL NOT NULL DEFAULT 0,         -- source video bits per pixel per frame
+    duration REAL NOT NULL DEFAULT 0,
+    source_size INTEGER NOT NULL DEFAULT 0,
+    output_size INTEGER NOT NULL DEFAULT 0,
+    predicted_size INTEGER NOT NULL DEFAULT 0,  -- whole-file size the sample search predicted
+    out_codec TEXT NOT NULL DEFAULT '',
+    encoder TEXT NOT NULL DEFAULT '',
+    config TEXT NOT NULL DEFAULT '',
+    target REAL NOT NULL DEFAULT 0,      -- mean VMAF demanded of the samples (target plus margin)
+    floor REAL NOT NULL DEFAULT 0,
+    search_q INTEGER,                    -- what the sample search chose
+    final_q INTEGER,                     -- what the verified output used, after any retry
+    sample_mean REAL, sample_p1 REAL,    -- sample scores at search_q
+    first_mean REAL, first_p1 REAL,      -- whole-file scores of the first full encode, at search_q
+    vmaf_mean REAL, vmaf_p1 REAL,        -- whole-file scores of the accepted output
+    trials INTEGER NOT NULL DEFAULT 0,   -- sample trials the search ran
+    hinted INTEGER NOT NULL DEFAULT 0,   -- the search started from a learned value
+    attempts INTEGER NOT NULL DEFAULT 0,
+    search_seconds REAL NOT NULL DEFAULT 0,
+    encode_seconds REAL NOT NULL DEFAULT 0,
+    verify_seconds REAL NOT NULL DEFAULT 0,
+    encode_fps REAL NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS outcomes_finished ON outcomes(finished);
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS watch (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -74,6 +112,11 @@ class Database:
         columns = {r["name"] for r in self._conn.execute("PRAGMA table_info(jobs)")}
         if "kind" not in columns:  # databases created by 0.1.0
             self._conn.execute("ALTER TABLE jobs ADD COLUMN kind TEXT NOT NULL DEFAULT 'convert'")
+        if "predicted_size" not in {r["name"] for r in self._conn.execute("PRAGMA table_info(outcomes)")}:  # 0.4.0
+            self._conn.execute("ALTER TABLE outcomes ADD COLUMN predicted_size INTEGER NOT NULL DEFAULT 0")
+        if "estimate" not in columns:  # databases created before 0.4.0
+            self._conn.execute("ALTER TABLE jobs ADD COLUMN facts TEXT")
+            self._conn.execute("ALTER TABLE jobs ADD COLUMN estimate INTEGER")
 
     def _exec(self, sql: str, args: tuple = ()):
         with self._lock:
@@ -102,12 +145,60 @@ class Database:
                        (key, json.dumps(value)))
         return self.settings()
 
+    # internal values that are not user settings (keys start with an underscore) ----
+    def meta(self, key: str, default=None):
+        row = self._exec("SELECT value FROM settings WHERE key=?", ("_" + key,)).fetchone()
+        return json.loads(row["value"]) if row else default
+
+    def set_meta(self, key: str, value) -> None:
+        self._exec("INSERT INTO settings(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                   ("_" + key, json.dumps(value)))
+
+    def add_outcome(self, **fields) -> None:
+        cols = ", ".join(fields)
+        self._exec(f"INSERT INTO outcomes({cols}) VALUES({','.join('?' * len(fields))})", tuple(fields.values()))
+
+    def outcomes(self, since: float = 0.0, kind: str | None = None) -> list[dict]:
+        sql, args = "SELECT * FROM outcomes WHERE finished >= ?", [since]
+        if kind:
+            sql += " AND kind=?"
+            args.append(kind)
+        return [dict(r) for r in self._exec(sql + " ORDER BY finished", tuple(args))]
+
+    def backfill_outcomes(self, record) -> int:
+        """Once: carry over what was finished before outcomes were kept.
+
+        History rows go through `record`. Conversions whose history row was cleared survive only in
+        the savings table, and are carried over with what that table knows about them. Only results
+        older than the first outcome on record are touched, so nothing is counted twice.
+        """
+        if self.meta("outcomes_backfilled"):
+            return 0
+        first = self._exec("SELECT MIN(finished) FROM outcomes").fetchone()[0] or float("inf")
+        added, known = 0, set()
+        for job in self.list_jobs(list(FINISHED), 1_000_000, 0, kind="convert"):
+            if job["status"] != "cancelled" and (job["finished"] or 0) < first and (job["detail"] or {}).get("source"):
+                record(job)
+                known.add(job["path"])
+                added += 1
+        for row in self._exec("SELECT * FROM savings WHERE finished < ? ORDER BY finished", (first,)).fetchall():
+            if row["path"] not in known:
+                self.add_outcome(finished=row["finished"], kind="convert", status="done", category="Converted", root=row["root"], hdr="",
+                                 source_size=row["source_size"], output_size=row["output_size"])
+                added += 1
+        self.set_meta("outcomes_backfilled", True)
+        return added
+
+    def outcome_count(self) -> int:
+        return self._exec("SELECT COUNT(*) FROM outcomes").fetchone()[0]
+
     # jobs -----------------------------------------------------------------
     @staticmethod
     def _job(row) -> dict:
         job = dict(row)
         job["options"] = json.loads(job["options"])
         job["detail"] = json.loads(job["detail"])
+        job["facts"] = json.loads(job["facts"]) if job.get("facts") else None
         return job
 
     def add_job(self, path: str, root: str = "", options: dict | None = None, force: bool = False,
@@ -132,9 +223,13 @@ class Database:
                 (path, root, kind, json.dumps(options or {}), st.st_size, st.st_mtime, time.time()))
             return cur.lastrowid
 
-    def claim_next(self) -> dict | None:
+    # Waiting jobs in the order they will run. "savings" puts the biggest expected saving first;
+    # files not looked at yet keep their place in line behind those that have an estimate.
+    QUEUE_ORDER = {"added": "id", "savings": "estimate IS NULL, estimate DESC, id"}
+
+    def claim_next(self, order: str = "added") -> dict | None:
         with self._lock:
-            row = self._exec("SELECT * FROM jobs WHERE status='queued' ORDER BY id LIMIT 1").fetchone()
+            row = self._exec(f"SELECT * FROM jobs WHERE status='queued' ORDER BY {self.QUEUE_ORDER.get(order, 'id')} LIMIT 1").fetchone()
             if row is None:
                 return None
             self._exec("UPDATE jobs SET status='analyzing', progress=0, message='', started=? WHERE id=?", (time.time(), row["id"]))
@@ -145,23 +240,42 @@ class Database:
         return self._job(row) if row else None
 
     def update_job(self, job_id: int, **fields) -> None:
-        if "detail" in fields:
-            fields["detail"] = json.dumps(fields["detail"])
+        for key in ("detail", "facts"):
+            if key in fields:
+                fields[key] = json.dumps(fields[key])
         cols = ", ".join(f"{k}=?" for k in fields)
         self._exec(f"UPDATE jobs SET {cols} WHERE id=?", (*fields.values(), job_id))
 
+    def waiting(self, looked_at: bool, limit: int = 100000) -> list[dict]:
+        """Queued jobs that have, or have not yet, been looked at for an estimate."""
+        sql = f"SELECT * FROM jobs WHERE status='queued' AND facts IS {'NOT ' if looked_at else ''}NULL ORDER BY id LIMIT ?"
+        return [self._job(r) for r in self._exec(sql, (limit,))]
+
+    def forget_estimates(self) -> None:
+        self._exec("UPDATE jobs SET facts=NULL, estimate=NULL WHERE status='queued'")
+
+    def set_estimates(self, estimates: dict[int, int]) -> None:
+        """Expected saving in bytes per job id, written in one transaction."""
+        with self._lock:
+            self._conn.execute("BEGIN")
+            try:
+                self._conn.executemany("UPDATE jobs SET estimate=? WHERE id=? AND status='queued'", [(v, k) for k, v in estimates.items()])
+            finally:
+                self._conn.execute("COMMIT")
+
     def list_jobs(self, statuses: list[str] | None = None, limit: int = 200, offset: int = 0,
-                  kind: str | None = None) -> list[dict]:
+                  kind: str | tuple | None = None, order: str = "added") -> list[dict]:
         sql, args, where = "SELECT * FROM jobs", [], []
         if statuses:
             where.append(f"status IN ({','.join('?' * len(statuses))})")
             args += statuses
-        if kind:
-            where.append("kind=?")
-            args.append(kind)
+        if kind:  # one kind, or several
+            kinds = [kind] if isinstance(kind, str) else list(kind)
+            where.append(f"kind IN ({','.join('?' * len(kinds))})")
+            args += kinds
         if where:
             sql += " WHERE " + " AND ".join(where)
-        sql += " ORDER BY CASE WHEN status IN ('analyzing','sampling','encoding','verifying','finalizing') THEN 0 WHEN status='queued' THEN 1 ELSE 2 END, CASE WHEN status='queued' THEN id END, COALESCE(finished, created) DESC LIMIT ? OFFSET ?"
+        sql += " ORDER BY CASE WHEN status IN ('analyzing','sampling','encoding','verifying','finalizing') THEN 0 WHEN status='queued' THEN 1 ELSE 2 END, " + ("CASE WHEN status='queued' THEN estimate IS NULL END, CASE WHEN status='queued' THEN -estimate END, " if order == "savings" else "") + "CASE WHEN status='queued' THEN id END, COALESCE(finished, created) DESC LIMIT ? OFFSET ?"
         return [self._job(r) for r in self._exec(sql, (*args, limit, offset))]
 
     def delete_jobs(self, statuses: tuple[str, ...], kind: str = "convert") -> int:
@@ -180,20 +294,26 @@ class Database:
                    (path, root, source_size, output_size, time.time()))
 
     def stats(self) -> dict:
-        counts = {r["status"]: r["n"] for r in self._exec("SELECT status, COUNT(*) n FROM jobs WHERE kind='convert' GROUP BY status")}
+        """Dashboard totals. Savings count from the last statistics reset."""
+        since = self.meta("stats_since", 0.0)
+        # Counted from the outcome record, like the saving beside them, so clearing the history changes neither.
+        counts = {r["status"]: r["n"] for r in self._exec(
+            "SELECT status, COUNT(*) n FROM outcomes WHERE kind='convert' AND finished >= ? GROUP BY status", (since,))}
         row = self._exec("SELECT COALESCE(SUM(source_size - output_size),0) saved, COALESCE(SUM(source_size),0) src, "
-                         "COALESCE(SUM(output_size),0) out, COUNT(*) n FROM savings").fetchone()
+                         "COALESCE(SUM(output_size),0) out, COUNT(*) n FROM savings WHERE finished >= ?",
+                         (since,)).fetchone()
         return {"counts": counts, "saved_bytes": row["saved"], "converted_source_bytes": row["src"],
                 "converted_output_bytes": row["out"], "converted": row["n"]}
 
     def savings_report(self, days: int = 30) -> dict:
+        since = self.meta("stats_since", 0.0)
         by_root = [dict(r) for r in self._exec(
             "SELECT root, COUNT(*) files, SUM(source_size) source_bytes, SUM(output_size) output_bytes "
-            "FROM savings GROUP BY root ORDER BY SUM(source_size - output_size) DESC")]
+            "FROM savings WHERE finished >= ? GROUP BY root ORDER BY SUM(source_size - output_size) DESC", (since,))]
         by_day = [dict(r) for r in self._exec(
             "SELECT date(finished, 'unixepoch', 'localtime') day, COUNT(*) files, SUM(source_size) source_bytes, "
             "SUM(output_size) output_bytes FROM savings WHERE finished >= ? GROUP BY day ORDER BY day DESC",
-            (time.time() - days * 86400,))]
+            (max(since, time.time() - days * 86400),))]
         return {"by_root": by_root, "by_day": by_day}
 
     # ledger: every file that has been analyzed, so nothing is checked twice ----

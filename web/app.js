@@ -5,7 +5,7 @@
 const $ = (sel) => document.querySelector(sel);
 const main = $("#main");
 const state = { view: "queue", status: null, jobs: [], browsePath: "", selected: new Set(), timer: null,
-  filter: "", tb: { paths: [], count: 50, pool: 1000, depth: "samples", codec: "hevc" } };
+  filter: "", sysRange: localStorage.getItem("vc-range") || "2m", sysHistory: null, sysHover: null, sysTable: false, chartW: 0, stats: null, statsDays: 30, statsAt: 0, tb: { paths: [], count: 50, pool: 1000, depth: "samples", codec: "hevc" } };
 
 // ---------- helpers ----------
 function h(tag, attrs, ...children) {
@@ -69,6 +69,11 @@ function statusCell(job) {
   if (STAGES.includes(s)) return h("span", { class: "st run" }, `● ${STAGE_LABEL[STAGES.indexOf(s)]} ${Math.round(job.progress * 100)}%`);
   if (s === "queued") return h("span", { class: "st wait" }, "○ Standby");
   if (s === "done" && job.kind === "test") return h("span", { class: "st ok" }, "✓ Test complete");
+  if (s === "done" && job.kind === "check") {
+    const verdict = (job.detail.health || {}).verdict;
+    const look = { healthy: ["ok", "✓ Healthy"], repaired: ["ok", "✓ Repaired"], repairable: ["skip", "■ Repairable"], damaged: ["bad", "✗ Damaged"], unreadable: ["bad", "✗ Unreadable"] }[verdict] || ["wait", "Checked"];
+    return h("span", { class: "st " + look[0] }, look[1]);
+  }
   if (s === "done") return h("span", { class: "st ok" }, `✓ Verified −${Math.round(100 * (1 - job.output_size / job.source_size))}%`);
   if (s === "skipped") return h("span", { class: "st skip" }, "■ Kept original");
   if (s === "cancelled") return h("span", { class: "st wait" }, "■ Cancelled");
@@ -77,11 +82,13 @@ function statusCell(job) {
 
 function conversion(job, settings) {
   const src = job.detail.source;
+  if (job.kind === "check") return `Health check, ${job.options.check_depth === "thorough" ? "thorough" : "quick"}${job.options.check_repair ? ", repair" : ""}`;
   const target = codecName(job.options.codec || (settings && settings.codec) || "hevc");
   return src ? `${codecName(src.codec)} → ${target} 10-bit` : `→ ${target} 10-bit`;
 }
 function qualityText(job) {
   const d = job.detail;
+  if (job.kind === "check") return "";
   if (d.result) return `VMAF ${d.result.vmaf_mean.toFixed(1)}`;
   if (d.prediction) return `est. ${d.prediction.sample_vmaf.toFixed(1)}`;
   return "pending";
@@ -147,56 +154,147 @@ function gauge(label, value, pct) {
     h("div", { class: "track" }, h("i", { style: `width:${Math.max(0, Math.min(100, pct || 0))}%` })));
 }
 
-function spark(history, key) {
-  // Last two minutes of one metric as a small line, 0 to 100%.
-  const pts = history.map((p) => p[key]).filter((v) => v !== null && v !== undefined);
-  if (pts.length < 2) return null;
-  const step = 100 / (pts.length - 1);
-  const line = pts.map((v, i) => `${(i * step).toFixed(1)},${(24 - 0.24 * Math.max(0, Math.min(100, v))).toFixed(1)}`).join(" ");
-  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-  svg.setAttribute("viewBox", "0 0 100 24");
-  svg.setAttribute("preserveAspectRatio", "none");
-  svg.setAttribute("aria-hidden", "true");
-  svg.setAttribute("class", "spark");
-  const poly = document.createElementNS("http://www.w3.org/2000/svg", "polyline");
-  poly.setAttribute("points", line);
-  svg.append(poly);
-  return svg;
+// ---------- system panel ----------
+const SERIES = [["gpu", "GPU", "var(--s1)"], ["enc", "GPU encoder", "var(--s2)"], ["cpu", "CPU", "var(--s3)"]];
+const RANGES = [["2m", "2 min"], ["15m", "15 min"], ["1h", "1 h"], ["24h", "24 h"]];
+const AXIS = {  // where the time ruler's ticks sit, in seconds before now
+  "2m": [[120, "-2:00"], [90, "-1:30"], [60, "-1:00"], [30, "-0:30"], [0, "now"]],
+  "15m": [[900, "-15 min"], [600, "-10 min"], [300, "-5 min"], [0, "now"]],
+  "1h": [[3600, "-60 min"], [2700, "-45"], [1800, "-30"], [900, "-15"], [0, "now"]],
+  "24h": [[86400, "-24 h"], [64800, "-18 h"], [43200, "-12 h"], [21600, "-6 h"], [0, "now"]],
+};
+const percent = (v) => (v === null || v === undefined ? "n/a" : `${Math.round(v)}%`);
+const timeOfDay = (t, seconds) => new Date(t * 1000).toLocaleTimeString([], seconds ? {} : { hour: "numeric", minute: "2-digit" });
+
+function setRange(name) {
+  state.sysRange = name;
+  localStorage.setItem("vc-range", name);
+  state.sysHistory = null;
+  refresh();
+}
+
+function timeline(history, shown) {
+  // GPU, encoder and CPU on one 0 to 100% chart, with a mark wherever a job changed stage.
+  const W = state.chartW || 320, H = 196, left = 34, right = 6, top = 22, bottom = 22;
+  const pw = W - left - right, ph = H - top - bottom, span = history.seconds, now = Date.now() / 1000;
+  const x = (t) => left + pw * Math.max(0, Math.min(1, 1 - (now - t) / span)), y = (v) => top + ph - ph * Math.max(0, Math.min(100, v)) / 100;
+  const chart = svg("svg", { class: "chart timeline", width: W, height: H, viewBox: `0 0 ${W} ${H}`, role: "img",
+    "aria-label": `${shown.map((s) => s[1]).join(", ")} load over the last ${RANGES.find((r) => r[0] === history.range)[1]}` });
+  for (const p of [0, 25, 50, 75, 100]) {
+    chart.append(svg("line", { x1: left, x2: left + pw, y1: y(p), y2: y(p), class: p ? "grid" : "grid base" }),
+      svg("text", { x: left - 6, y: y(p) + 3.5, "text-anchor": "end", class: "tick" }, `${p}%`));
+  }
+  for (const [ago, label] of AXIS[history.range]) {
+    const tx = left + pw * (1 - ago / span);
+    chart.append(svg("line", { x1: tx, x2: tx, y1: top + ph, y2: top + ph + 4, class: "grid base" }),
+      svg("text", { x: tx, y: H - 5, "text-anchor": ago ? "middle" : "end", class: "tick" }, label));
+  }
+  let lastLabel = -Infinity;
+  for (const e of history.events) {
+    const ex = x(e.t);
+    chart.append(svg("line", { x1: ex, x2: ex, y1: top - 6, y2: top + ph, class: "event" }));
+    if (ex - lastLabel > 66) {  // only where a label has room; near the right edge it sits left of its line
+      const flip = ex > left + pw - 60;
+      chart.append(svg("text", { x: flip ? ex - 3 : ex + 3, y: top - 9, "text-anchor": flip ? "end" : "start", class: "tick event-label" }, e.label));
+      lastLabel = ex;
+    }
+  }
+  for (const [key, , color] of [...shown].reverse()) {  // drawn so the first series ends up on top
+    let run = [];
+    const flush = () => { if (run.length > 1) chart.append(svg("polyline", { points: run.join(" "), fill: "none", stroke: color, "stroke-width": 2, "stroke-linejoin": "round" })); run = []; };
+    for (const p of history.points) {
+      if (p[key] === null || p[key] === undefined) flush(); else run.push(`${x(p.t).toFixed(1)},${y(p[key]).toFixed(1)}`);
+    }
+    flush();
+  }
+  const cross = svg("line", { y1: top, y2: top + ph, class: "cross", visibility: "hidden" });
+  const tip = h("div", { class: "tip", hidden: true });
+  const point = (fraction) => {
+    const t = now - span * (1 - fraction);
+    let best = null;
+    for (const p of history.points) if (!best || Math.abs(p.t - t) < Math.abs(best.t - t)) best = p;
+    if (!best) return;
+    const near = history.events.filter((e) => Math.abs(e.t - best.t) <= span / 30);
+    cross.setAttribute("x1", x(best.t)); cross.setAttribute("x2", x(best.t)); cross.setAttribute("visibility", "visible");
+    tip.replaceChildren(h("b", {}, timeOfDay(best.t, span <= 3600)),
+      ...shown.map(([key, name, color]) => h("div", { class: "tiprow" }, h("i", { style: `background:${color}` }), h("span", {}, name), h("span", { class: "mono" }, percent(best[key])))),
+      ...near.map((e) => h("div", { class: "msg" }, `${e.job ? `Job ${e.job}: ` : ""}${e.label}`)));
+    tip.hidden = false;
+    tip.style.left = `${Math.min(W - 176, Math.max(0, x(best.t) + 10))}px`;
+    tip.style.top = `${top + 4}px`;
+  };
+  chart.append(cross, svg("rect", { x: left, y: top, width: pw, height: ph, fill: "transparent",
+    onmousemove: (e) => { const box = chart.getBoundingClientRect(); state.sysHover = (e.clientX - box.left - left) / pw; point(state.sysHover); },
+    onmouseleave: () => { state.sysHover = null; tip.hidden = true; cross.setAttribute("visibility", "hidden"); } }));
+  if (state.sysHover !== null && state.sysHover !== undefined) point(state.sysHover);  // a redraw keeps the reading under the pointer
+  const rows = [...history.points].reverse().slice(0, 60);
+  const table = h("details", { class: "tableview", open: state.sysTable, ontoggle: (e) => { state.sysTable = e.target.open; } },
+    h("summary", {}, "Show as a table"),
+    h("div", { class: "scroll", style: "max-height:220px;overflow-y:auto" }, h("table", {},
+      h("thead", {}, h("tr", {}, ["Time", ...shown.map((s) => s[1])].map((t) => h("th", { scope: "col" }, t)))),
+      h("tbody", {}, rows.map((p) => h("tr", {}, h("td", { class: "mono" }, timeOfDay(p.t, span <= 3600)), shown.map(([key]) => h("td", { class: "mono" }, percent(p[key])))))))));
+  return [h("div", { class: "chartbox timelinebox" }, chart, tip), table];
+}
+
+function memoryPanel(sys) {
+  const m = sys.memory, gb = (b) => `${(b / 1073741824).toFixed(1)} GB`;
+  if (!m || !m.total) return null;
+  const parts = [["This app", m.app, "var(--s1)"], ["ZFS cache", m.zfs_cache, "var(--s3)"], [m.app === null && m.zfs_cache === null ? "In use" : "Everything else", m.other, "var(--s-other)"]]
+    .filter((p) => p[1] !== null && p[1] !== undefined);
+  return h("div", { class: "gauge" },
+    h("div", { class: "between" }, h("span", { class: "label", style: "color:var(--text)" }, "Memory"), h("span", { class: "mono", style: "font-size:13px" }, `${gb(m.total)} installed`)),
+    h("div", { class: "stack", role: "img", "aria-label": `Memory: ${parts.map((p) => `${p[0]} ${gb(p[1])}`).join(", ")}, free ${gb(m.free)}` },
+      parts.map(([, v, color]) => h("i", { style: `width:${Math.max(0.6, 100 * v / m.total).toFixed(2)}%;background:${color}` }))),
+    h("div", { class: "legend" },
+      parts.map(([name, v, color]) => h("div", {}, h("i", { style: `background:${color}` }), h("span", {}, name), h("span", { class: "mono" }, gb(v)))),
+      h("div", {}, h("i", { class: "free" }), h("span", {}, "Free"), h("span", { class: "mono" }, gb(m.free)))));
 }
 
 function sidePanel(st) {
-  const sys = st.system || { gpus: st.gpus, history: [] };
+  const sys = st.system || { gpus: st.gpus, history: [], events: [] };
   const gpu = sys.gpus[0];
   const counts = st.stats.counts;
   const total = Object.values(counts).reduce((a, b) => a + b, 0);
-  const gb = (b) => (b / 1073741824).toFixed(1);
-  const pct = (v) => (v === null || v === undefined ? "n/a" : `${Math.round(v)}%`);
-  const kids = [h("div", { class: "label" }, gpu ? `System · ${gpu.name}` : "System")];
+  const range = state.sysRange || "2m";
+  const history = range !== "2m" && state.sysHistory && state.sysHistory.range === range ? state.sysHistory
+    : { range: "2m", seconds: 120, points: sys.history || [], events: sys.events || [] };
+  const current = { gpu: gpu ? gpu.load : null, enc: gpu ? gpu.encoder_load : null, cpu: sys.cpu };
+  const shown = SERIES.filter(([key]) => current[key] !== null && current[key] !== undefined);
+  const kids = [h("div", { class: "label" }, gpu ? `System · ${gpu.name}` : "System"),
+    h("div", { class: "ranges" }, h("span", { class: "msg" }, "History"),
+      RANGES.map(([name, label]) => h("button", { class: name === range ? "solid small" : "quiet small", "aria-pressed": name === range ? "true" : "false", onclick: () => setRange(name) }, label))),
+    ...shown.map(([key, name, color]) => h("div", { class: "seriesrow" }, h("i", { style: `background:${color}` }), h("span", { class: "label", style: "color:var(--text)" }, name),
+      h("div", { class: "track" }, h("i", { style: `width:${Math.max(0, Math.min(100, current[key]))}%;background:${color}` })), h("span", { class: "mono" }, percent(current[key])))),
+    ...(shown.length ? timeline(history, shown) : [])];
   if (gpu) {
-    kids.push(gauge("GPU", pct(gpu.load), gpu.load), spark(sys.history, "gpu"),
-      gauge("VRAM", `${(gpu.mem_used_mb / 1024).toFixed(1)} / ${(gpu.mem_total_mb / 1024).toFixed(0)} GB`, 100 * gpu.mem_used_mb / gpu.mem_total_mb));
-    if (gpu.encoder_load !== null && gpu.encoder_load !== undefined) kids.push(gauge("GPU encoder", pct(gpu.encoder_load), gpu.encoder_load));
+    if (gpu.mem_total_mb) kids.push(gauge("VRAM", `${(gpu.mem_used_mb / 1024).toFixed(1)} / ${(gpu.mem_total_mb / 1024).toFixed(0)} GB`, 100 * gpu.mem_used_mb / gpu.mem_total_mb));
     if (gpu.temp_c !== null && gpu.temp_c !== undefined) kids.push(gauge("GPU temperature", `${gpu.temp_c} °C`, gpu.temp_c));
   } else {
     kids.push(h("div", { class: "msg" }, "No GPU telemetry. Load and VRAM are reported for NVIDIA cards (nvidia-smi) and AMD cards (sysfs). Intel does not expose them here."));
   }
-  kids.push(gauge("CPU", pct(sys.cpu), sys.cpu), spark(sys.history, "cpu"),
-    gauge("RAM", sys.ram_total ? `${gb(sys.ram_used)} / ${gb(sys.ram_total)} GB` : "n/a", sys.ram_total ? 100 * sys.ram_used / sys.ram_total : 0));
+  kids.push(memoryPanel(sys));
   kids.push(h("div", { class: "recovered" },
     h("span", { class: "label" }, "Space recovered"), h("b", {}, bytes(st.stats.saved_bytes)),
     h("span", {}, `${(counts.done || 0).toLocaleString()} converted · ${(counts.skipped || 0).toLocaleString()} kept · ${(counts.failed || 0).toLocaleString()} failed · ${total.toLocaleString()} total`)));
-  return h("aside", { class: "panel side" }, kids);
+  const panel = h("aside", { class: "panel side" }, kids);
+  requestAnimationFrame(() => {  // the chart is drawn in real pixels, so it follows the panel's width
+    const box = panel.querySelector(".timelinebox");
+    if (box && Math.abs(box.clientWidth - (state.chartW || 320)) > 3) { state.chartW = box.clientWidth; render(); }
+  });
+  return panel;
 }
 
 function jobTable(jobs, settings, history) {
   if (!jobs.length) return h("div", { class: "empty" }, history ? "Nothing has finished yet." : "The queue is empty. Add files or folders to begin.");
   const rows = jobs.map((job, i) => h("tr", { class: "click", onclick: () => showJob(job.id) },
     h("td", { class: "mono", style: "font-size:13px" }, pad(i + 1)),
-    h("td", { class: "name" }, job.kind === "test" ? h("span", { class: "tag" }, "Test") : null, base(job.path)),
+    h("td", { class: "name" }, job.kind === "test" ? h("span", { class: "tag" }, "Test") : job.kind === "check" ? h("span", { class: "tag" }, "Check") : null, base(job.path)),
     h("td", {}, conversion(job, settings)),
     h("td", { class: "mono", style: "font-size:13px" }, qualityText(job)),
-    h("td", { class: "mono", style: "font-size:13px;white-space:nowrap" }, job.status === "done" ? `${bytes(job.source_size)} → ${bytes(job.output_size)}` : bytes(job.source_size)),
-    h("td", {}, statusCell(job), history && job.status !== "done" ? h("div", { class: "msg", style: "max-width:340px" }, job.message) : null),
+    h("td", { class: "mono", style: "font-size:13px;white-space:nowrap" }, job.status === "done" && job.output_size ? `${bytes(job.source_size)} → ${bytes(job.output_size)}` : bytes(job.source_size),
+      job.status === "queued" && job.estimate !== null && job.estimate !== undefined && settings && settings.queue_order === "savings"
+        ? h("div", { class: "msg" }, job.facts && job.facts.skip ? "likely left untouched" : `expected saving ${bytes(job.estimate)}`) : null),
+    h("td", {}, statusCell(job), history && (job.status !== "done" || job.kind === "check") ? h("div", { class: "msg", style: "max-width:340px" }, job.message) : null),
     h("td", {}, h("div", { class: "actions" },
       history
         ? [h("button", { class: "quiet small", onclick: guard((e) => { e.stopPropagation(); return api(`/jobs/${job.id}/retry`, "POST").then(refresh); }) }, "Retry"),
@@ -243,7 +341,7 @@ function savingsPanel() {
       h("span", { class: "mono", style: "color:var(--ok);font-weight:700;font-size:18px" }, `${bytes(sv.saved_bytes)} across ${sv.converted.toLocaleString()} files (${pct(sv.converted_source_bytes, sv.converted_output_bytes)})`)),
     sv.converted ? h("div", { class: "row", style: "padding:0 4px" }, table("Library folder", sv.by_root, "root"), table("Day (last 30)", sv.by_day, "day"))
       : h("div", { class: "empty" }, "No conversions have completed yet."),
-    h("div", { class: "msg", style: "padding:10px 12px" }, "These totals are permanent. Clearing the history below does not change them."));
+    h("div", { class: "msg", style: "padding:10px 12px" }, "Clearing the history below does not change these totals. They count from the last counter reset on the Statistics page."));
 }
 
 function viewHistory() {
@@ -272,7 +370,9 @@ function viewTests() {
   const saving = (j) => (j.detail.result ? j.detail.result.saving_pct : j.detail.prediction ? j.detail.prediction.predicted_saving_pct : null);
   const vmaf = (j) => (j.detail.result ? j.detail.result.vmaf_mean : j.detail.prediction ? j.detail.prediction.sample_vmaf : null);
   const groups = {};
-  for (const j of t.jobs) if (j.status === "done") (groups[j.options.test_group || "other"] = groups[j.options.test_group || "other"] || []).push(j);
+  // Summarized by what decides the conversion most: source codec, resolution and dynamic range.
+  const kind = (j) => (j.options.test_group || "other").split(" · ").slice(0, 3).join(" · ");
+  for (const j of t.jobs) if (j.status === "done") (groups[kind(j)] = groups[kind(j)] || []).push(j);
   const rows = t.jobs.map((j) => {
     const d = j.detail, p = d.prediction || {}, tm = d.timing || {};
     return h("tr", { class: "click", onclick: () => showJob(j.id) },
@@ -289,7 +389,7 @@ function viewTests() {
     h("section", { class: "panel block" },
       h("div", { class: "between" }, h("span", { class: "label" }, "Test bench"),
         h("button", { onclick: start, disabled: sel.running }, sel.running ? "Selecting…" : "Select and queue test set")),
-      h("div", { class: "msg", style: "padding:0 12px 12px" }, "Reads a random pool of files from the chosen folders, then picks a varied set from it (by codec, resolution, dynamic range, bitrate and whether they were transcoded before), then runs the analysis on each. Originals are never modified and test output is discarded. Nothing is added to the analysis record or the space-saved totals."),
+      h("div", { class: "msg", style: "padding:0 12px 12px" }, "Reads a random pool of files from the chosen folders, then picks a set balanced across source codec first, then resolution, dynamic range, bitrate, earlier transcodes and audio type, so a library that is mostly one codec still gets every kind of conversion tested. Files the current settings would skip are left out. Originals are never modified and test output is discarded. Nothing is added to the analysis record or the space-saved totals."),
       h("div", { class: "form" },
         h("div", { class: "field" }, h("span", { class: "label" }, "Folders to draw from"),
           tb.paths.length ? h("div", { class: "chips" }, tb.paths.map((p) => h("span", { class: "chip" }, p,
@@ -306,7 +406,7 @@ function viewTests() {
     Object.keys(groups).length ? h("section", { class: "panel block" },
       h("div", { class: "between" }, h("span", { class: "label" }, "Results by kind of source")),
       h("div", { class: "scroll" }, h("table", {}, h("thead", {}, h("tr", {}, ["Source", "Tests", "Median saving", "Median VMAF", "Median q"].map((x) => h("th", { scope: "col" }, x)))),
-        h("tbody", {}, Object.entries(groups).map(([g, js]) => h("tr", {}, h("td", {}, g), h("td", { class: "mono" }, js.length),
+        h("tbody", {}, Object.entries(groups).sort(([a], [b]) => a.localeCompare(b)).map(([g, js]) => h("tr", {}, h("td", {}, g), h("td", { class: "mono" }, js.length),
           h("td", { class: "mono" }, `${median(js.map(saving).filter((v) => v !== null))}%`), h("td", { class: "mono" }, median(js.map(vmaf).filter((v) => v !== null))),
           h("td", { class: "mono" }, median(js.map((j) => (j.detail.prediction || {}).q).filter((v) => v !== undefined))))))))) : null,
     h("section", { class: "panel block" },
@@ -340,6 +440,15 @@ const showJob = guard(async (id) => {
   }
   if (d.prediction) parts.push(h("h3", {}, "Chosen settings"), kv([["Encoder", d.prediction.encoder], ["Configuration", d.prediction.config], ["Quality parameter", d.prediction.q], ["Sample VMAF", d.prediction.sample_vmaf], ["Predicted size", bytes(d.prediction.predicted_size)], ["Predicted saving", d.prediction.predicted_saving_pct + "%"]]));
   if (d.result) parts.push(h("h3", {}, "Result"), kv([["Output size", bytes(job.output_size)], ["Saving", d.result.saving_pct + "%"], ["VMAF mean", d.result.vmaf_mean], ["VMAF 1% low", d.result.vmaf_p1], ["Output", job.output_path]]));
+  const healthPart = (title, report) => {
+    const list = (name, items) => (items && items.length ? [h("div", { class: "label", style: "margin-top:8px" }, name),
+      h("div", { class: "checks one" }, items.map((e) => h("div", { class: name === "Minor notes" ? "ok" : "no" }, `${e.count > 1 ? `${e.count} × ` : ""}${e.message}${e.near !== null && e.near !== undefined ? ` (first near ${clock(e.near)})` : ""}`)))] : []);
+    parts.push(h("h3", {}, title), h("div", { class: "msg" }, report.summary),
+      ...list("Damaged data", report.damage), ...list("Timestamp faults", report.timestamps), ...list("Minor notes", report.notes));
+  };
+  if (d.decode) parts.push(h("h3", {}, "Decoding"), kv([["Encode", d.decode.encode], ["Quality measurement", d.decode.measure], ["Self-test", d.decode.self_test]]));
+  if (d.health) healthPart(`File health · ${d.health.depth} check`, d.health);
+  if (d.source_health) healthPart("Source health during conversion", d.source_health);
   if (d.audio_offer) parts.push(h("h3", {}, "Audio"), h("div", { class: "msg" }, `Re-encoding the lossless audio would save about ${bytes(d.audio_estimate.transparent.saved_bytes)} (${d.audio_estimate.transparent.saved_pct}% of the file). Set Audio to Automatic in Settings and retry to apply it.`));
   if (d.audio_note) parts.push(h("h3", {}, "Audio"), h("div", { class: "msg" }, d.audio_note));
   if (d.checks) parts.push(h("h3", {}, "Verification"), h("div", { class: "checks" }, d.checks.map((c) => h("div", { class: c.ok ? "ok" : "no" }, `${c.name}: ${c.detail}`))));
@@ -369,6 +478,13 @@ const addPaths = guard(async (paths) => {
   const force = $("#force") ? $("#force").checked : false;
   const r = await api("/jobs", "POST", { paths, force });
   toast(`${r.added} of ${r.found} video files added. ${r.found - r.added} already queued or analyzed before.`);
+  state.selected.clear();
+  render();
+});
+const checkPaths = guard(async (paths) => {
+  if (!paths.length) return toast("Select at least one file or folder.");
+  const r = await api("/checks", "POST", { paths, depth: $("#checkDepth").value, repair: $("#checkRepair").checked });
+  toast(`${r.added} of ${r.found} files queued for a health check. Results appear under History.`);
   state.selected.clear();
   render();
 });
@@ -409,7 +525,7 @@ function viewLibrary() {
   const dirs = () => [...state.selected].filter((p) => b.entries.some((e) => e.dir && e.path === p));
   const rows = b.entries.map((e) => h("tr", { "data-name": e.name, hidden: hit(e.name) ? null : "" },
     h("td", { style: "width:44px" }, h("input", { type: "checkbox", "aria-label": `Select ${e.name}`, checked: state.selected.has(e.path),
-      onchange: (ev) => { if (ev.target.checked) state.selected.add(e.path); else state.selected.delete(e.path); $("#addsel").textContent = `Add selected (${state.selected.size})`; } })),
+      onchange: (ev) => { if (ev.target.checked) state.selected.add(e.path); else state.selected.delete(e.path); $("#addsel").textContent = `Add selected (${state.selected.size})`; $("#checksel").textContent = `Check selected (${state.selected.size})`; } })),
     h("td", { class: "name" }, e.dir ? h("button", { class: "small quiet", style: "text-transform:none;letter-spacing:0;font:13px 'IBM Plex Mono',monospace;border:0;padding:0;color:var(--accent)", onclick: guard(() => loadBrowse(e.path)) }, e.name + "/") : e.name),
     h("td", { class: "mono", style: "font-size:13px;white-space:nowrap" }, e.dir ? "folder" : bytes(e.size)),
     h("td", {}, e.dir ? null : h("button", { class: "quiet small", onclick: () => analyze(e.path) }, "Analyze"))));
@@ -426,6 +542,11 @@ function viewLibrary() {
       h("span", { id: "libCount", class: "msg" }, shown())) : null,
     h("div", { class: "field check", style: "padding:0 12px 10px" }, h("input", { id: "force", type: "checkbox" }),
       h("label", { for: "force" }, "Include files that were already analyzed (by default each file is checked once, then remembered)")),
+    h("div", { class: "healthbar" }, h("span", { class: "label" }, "Health check"),
+      h("select", { id: "checkDepth", "aria-label": "Health check depth" }, h("option", { value: "quick" }, "Quick: read every packet"), h("option", { value: "thorough" }, "Thorough: decode everything")),
+      h("span", { class: "field check" }, h("input", { id: "checkRepair", type: "checkbox" }), h("label", { for: "checkRepair" }, "Repair timestamp faults by rewriting the file (no re-encode)")),
+      h("button", { id: "checksel", class: "quiet small", onclick: () => checkPaths([...state.selected]) }, `Check selected (${state.selected.size})`),
+      b.path ? h("button", { class: "quiet small", onclick: () => checkPaths([b.path]) }, "Check entire folder") : null),
     b.entries.length ? h("div", { class: "scroll" }, h("table", {}, h("thead", {}, h("tr", {}, ["", "Name", "Size", ""].map((t) => h("th", { scope: "col" }, t)))), h("tbody", { id: "libRows" }, rows)))
       : h("div", { class: "empty" }, b.path ? "No folders or video files here." : "No media folders are mounted. Mount your library under /media in the container."))];
 }
@@ -462,10 +583,13 @@ const SETTINGS = [
     ["vmaf_target", "VMAF target (mean)", "number", null, "Average quality the output must reach. 96 is visually transparent for most viewers."],
     ["vmaf_floor", "VMAF floor (worst 1% of frames)", "number", null, "Protects difficult scenes that an average would hide."],
     ["search_depth", "Search depth", "select", [["fast", "Fast"], ["balanced", "Balanced"], ["extended", "Extended"], ["thorough", "Thorough"]], "More configurations (B-frames, AQ) and samples take longer and usually find a smaller file. Counts are for the encoder in use."],
+    ["learned_start", "Start the quality search where similar earlier files ended", "checkbox", null, ""],
     ["min_savings_pct", "Minimum saving (%)", "number", null, "Files predicted to save less than this are left untouched."],
     ["verify_subsample", "Verification coverage", "select", [[1, "Full: every frame"], [3, "Moderate: every 3rd frame"], [5, "Fast: every 5th frame"]], "How many frames of the finished file are scored with VMAF. Fewer frames verify faster. A file whose sample result was within 1 point of the worst-1% floor, and every retry, is scored on every frame regardless. Frame count and structural checks always cover the whole file."],
     ["max_attempts", "Encode attempts per file", "number", null, "Each retry raises quality after a failed verification."],
     ["content_override", "Content type", "select", [["auto", "Detect automatically"], ["animation", "Animation"], ["live_action", "Live action"]], ""],
+    ["dynamic_hdr", "Dolby Vision and HDR10+ sources", "select", [["skip", "Leave untouched"], ["carry", "Convert and carry the metadata across (experimental)"]], "Carry re-encodes the picture, puts the source's Dolby Vision (profile 8.1) and HDR10+ metadata back frame for frame, then reads it out of the result and requires an exact match with the source before the file is accepted. HEVC output only. Dolby Vision profiles 7 and 5 are always left untouched."],
+    ["damaged_sources", "Sources with damaged data", "select", [["keep", "Keep the original and report it"], ["convert", "Convert anyway"]], "While a file is encoded the decoder reports damaged picture or sound data. Converting such a file encodes the damage into the new file for good, so by default the original is kept and listed for replacement. GPU decoding does not report damage; use a thorough health check from the Library for that."],
     ["skip_transcoded", "Skip HEVC and AV1 files that were already transcoded (encoder tag such as hevc_nvenc or x265)", "checkbox", null, "Off: such files are analyzed once and re-encoded only if a verified saving exists."],
     ["skip_same_codec", "Skip every file already in the target codec", "checkbox", null, ""],
     ["same_codec_min_bpp", "Same-codec bitrate floor (bits per pixel)", "number", null, "0 analyzes every file. Set a floor to skip low-bitrate files without analysis; 0.18 is about 36 Mb/s at 2160p24 or 9 Mb/s at 1080p24."],
@@ -473,7 +597,11 @@ const SETTINGS = [
   ["Hardware and audio", [
     ["hardware", "Encoder hardware", "select", [["auto", "Automatic"], ["nvidia", "NVIDIA"], ["intel", "Intel"], ["vaapi", "AMD / VAAPI"], ["cpu", "CPU only"]], ""],
     ["cpu_fallback", "Fall back to the CPU encoder when the GPU cannot reach the target", "checkbox", null, ""],
+    ["hw_decode", "Decode on the GPU (NVIDIA)", "checkbox", null, "The GPU decodes the source for encodes and for quality measurement, which frees the CPU. It is used only if a self-test decodes test clips identically on the GPU and on the CPU. A GPU decoder does not report damaged data, so the damage check during conversion stops; the health check before converting replaces it."],
+    ["source_check", "Health check before converting", "select", [["off", "Off"], ["quick", "Quick: read every packet"], ["thorough", "Thorough: decode everything on the CPU"]], "Runs before the quality search. A damaged file is handled as set under Sources with damaged data."],
     ["concurrency", "Files processed at once", "number", null, ""],
+    ["lookahead", "Analyze the next file while the current one encodes", "checkbox", null, "The next file's analysis and quality search run during the current file's encode and verification, then it waits its turn to encode. Saves time between files, mostly with a GPU encoder. Both files appear on the Queue page."],
+    ["queue_order", "Queue order", "select", [["added", "In the order added"], ["savings", "Biggest expected saving first"]], "Expected saving is the file's size times the share that similar earlier files saved (same codec, resolution, dynamic range and bitrate range). Before any file has finished, the largest files go first. Files the settings would leave untouched go last. It only ranks the queue; every file is still measured."],
     ["audio_mode", "Audio", "select", [["copy", "Copy untouched"], ["auto", "Automatic: decide per file by saving"], ["lossless", "Repack PCM as FLAC (bit-exact)"], ["transparent", "Lossless tracks to high-bitrate Opus"]], "Automatic re-encodes a file's lossless tracks to high-bitrate Opus only when that saves at least the threshold, and copies them otherwise. Every re-encoded track is measured against the source (FLAC bit for bit; Opus by perceptual score, level and sync) and the original track is kept if it fails. Atmos, DTS:X and already-lossy tracks are always copied, and channel count, language, title and flags are kept."],
     ["audio_offer_pct", "Audio saving threshold (% of file)", "number", null, "Automatic applies the audio change at or above this saving. Copy mode only reports it in the job details."],
   ]],
@@ -485,12 +613,20 @@ const SETTINGS = [
   ]],
 ];
 
+const systemNotices = (s, sys) => [
+  sys && !sys.libvmaf ? h("div", { class: "st bad", style: "padding:10px 12px" }, "ffmpeg was built without libvmaf. Quality measurement will fail.") : null,
+  sys && s.dynamic_hdr === "carry" && sys.dynamic_tools_missing && sys.dynamic_tools_missing.length ? h("div", { class: "st bad", style: "padding:10px 12px" }, `Dolby Vision and HDR10+ sources are left untouched: ${sys.dynamic_tools_missing.join(", ")} not installed.`) : null,
+  sys && s.hw_decode && sys.gpu_decode && !(sys.gpu_decode.available && sys.gpu_decode.measure) ? h("div", { class: "st bad", style: "padding:10px 12px" }, `GPU decoding is on but ${sys.gpu_decode.available ? "only encodes use it" : "the CPU decoder is in use"}: ${sys.gpu_decode.detail}.`) : null,
+  sys && sys.audio_metric === false ? h("div", { class: "st bad", style: "padding:10px 12px" }, "The audio quality metric (Zimtohrli) is not installed. Audio is copied instead of re-encoded to Opus.") : null].filter(Boolean);
+
 function viewSettings() {
   const st = state.status;
   if (!st) return [h("div", { class: "panel empty" }, "Connecting…")];
   if (!state.system) api("/system").then((s) => { state.system = s; render(); }).catch((e) => toast(e.message));
   const s = st.settings;
-  const save = guard(async (key, value) => { await api("/settings", "PUT", { [key]: value }); await refresh(); toast("Saved."); });
+  const save = guard(async (key, value) => { await api("/settings", "PUT", { [key]: value }); await refresh(); toast("Saved.");
+    const box = document.getElementById("sysnotices");  // the page is not redrawn under the cursor, so refresh the notices alone
+    if (box) box.replaceChildren(...systemNotices(state.status.settings, state.system)); });
   const depthFallback = { fast: [1, 4], balanced: [2, 6], extended: [3, 8], thorough: [null, 10] };
   const depthLabel = (level, name) => {
     const d = state.system && state.system.search_depths && state.system.search_depths.levels ? state.system.search_depths.levels[level] : null;
@@ -500,7 +636,8 @@ function viewSettings() {
   const field = ([key, label, type, options, help]) => {
     const id = "set-" + key;
     if (key === "search_depth") options = options.map(([v, t]) => [v, depthLabel(v, t)]);
-    if (type === "checkbox") return h("div", { class: "field check" }, h("input", { id, type, checked: s[key], onchange: (e) => save(key, e.target.checked) }), h("label", { for: id }, label));
+    if (type === "checkbox") return h("div", { class: "field check" }, h("input", { id, type, checked: s[key], onchange: (e) => save(key, e.target.checked) }),
+      help ? h("div", { class: "checktext" }, h("label", { for: id }, label), h("span", { class: "help" }, help)) : h("label", { for: id }, label));
     let input;
     if (type === "select") {
       const numeric = typeof options[0][0] === "number";
@@ -527,13 +664,224 @@ function viewSettings() {
       h("div", { class: "actions" },
         h("button", { class: "quiet small", onclick: guard(async () => { const r = await api("/ledger/clear?outcome=failed", "POST"); toast(`${r.deleted} failed records forgotten.`); refresh(); }) }, "Forget failed"),
         h("button", { class: "quiet small", onclick: guard(async () => { if (!confirm("Forget every analysis record? All files become eligible for analysis again.")) return; const r = await api("/ledger/clear", "POST"); toast(`${r.deleted} records forgotten.`); refresh(); }) }, "Forget all"))),
-    sys && !sys.libvmaf ? h("div", { class: "st bad", style: "padding:10px 12px" }, "ffmpeg was built without libvmaf. Quality measurement will fail.") : null,
-    sys && sys.audio_metric === false ? h("div", { class: "st bad", style: "padding:10px 12px" }, "The audio quality metric (Zimtohrli) is not installed. Audio is copied instead of re-encoded to Opus.") : null));
+    h("div", { id: "sysnotices" }, systemNotices(s, sys))));
   return sections;
 }
 
+// ---------- statistics ----------
+const SVG_NS = "http://www.w3.org/2000/svg";
+function svg(tag, attrs, ...children) {
+  const el = document.createElementNS(SVG_NS, tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (v === null || v === undefined || v === false) continue;
+    if (k.startsWith("on")) el.addEventListener(k.slice(2), v); else el.setAttribute(k, v);
+  }
+  for (const c of children.flat()) if (c !== null && c !== undefined && c !== false) el.append(c.nodeType ? c : document.createTextNode(String(c)));
+  return el;
+}
+function span(sec) {
+  if (!sec) return "0 min";
+  const hours = sec / 3600;
+  return hours >= 48 ? `${(hours / 24).toFixed(1)} days` : hours >= 1 ? `${hours.toFixed(1)} h` : `${Math.max(1, Math.round(sec / 60))} min`;
+}
+const RANGE_NAMES = { sdr: "SDR", hdr10: "HDR10", hdr10plus: "HDR10+", hlg: "HLG", dv: "Dolby Vision" };
+const CODEC_NAMES = { h264: "H.264", hevc: "HEVC", av1: "AV1", mpeg4: "MPEG-4", mpeg2video: "MPEG-2", vc1: "VC-1", vp9: "VP9" };
+const CONTENT_NAMES = { animation: "Animation", live_action: "Live action" };
+
+/* Space saved per day: one series, so one colour and no legend. Columns grow from a single
+   baseline, are capped at 24px wide and have a rounded top. Hover shows the day's figures. */
+function dayChart(days) {
+  const W = 900, H = 220, left = 64, right = 12, top = 12, bottom = 28;
+  const max = Math.max(...days.map((d) => d.saved_bytes), 1);
+  const unit = 1024 ** Math.min(4, Math.floor(Math.log(max) / Math.log(1024)));
+  const step = [1, 2, 5, 10, 20, 50, 100, 200, 500, 1000].find((s) => max / unit / s <= 4) * unit;
+  const peak = Math.ceil(max / step) * step;
+  const y = (v) => top + (H - top - bottom) * (1 - v / peak);
+  const band = (W - left - right) / days.length, bar = Math.min(24, Math.max(2, band - 2));
+  const tip = h("div", { class: "tip", hidden: true });
+  const show = (d, e) => {
+    tip.replaceChildren(h("b", {}, d.day), h("div", {}, `Saved ${bytes(d.saved_bytes)}`),
+      h("div", {}, `${d.converted} converted, ${d.kept} kept, ${d.failed} failed`));
+    tip.hidden = false;
+    const box = tip.parentElement.getBoundingClientRect();
+    tip.style.left = `${Math.min(box.width - 190, Math.max(0, e.clientX - box.left + 12))}px`;
+    tip.style.top = `${Math.max(0, e.clientY - box.top - 70)}px`;
+  };
+  const ticks = [];
+  for (let v = 0; v <= peak; v += step) ticks.push(v);
+  const every = Math.ceil(days.length / 10);
+  const chart = svg("svg", { viewBox: `0 0 ${W} ${H}`, class: "chart", role: "img", "aria-label": "Space saved per day. The same figures are in the table below." },
+    ticks.map((v) => svg("g", {}, svg("line", { x1: left, x2: W - right, y1: y(v), y2: y(v), class: "grid" }),
+      svg("text", { x: left - 8, y: y(v) + 4, "text-anchor": "end", class: "tick" }, v ? bytes(v).replace(".00", "") : "0"))),
+    days.map((d, i) => {
+      const x = left + band * i + (band - bar) / 2, yy = y(d.saved_bytes), hgt = Math.max(0, H - bottom - yy), r = Math.min(4, bar / 2, hgt);
+      return svg("g", {},
+        hgt > 0 ? svg("path", { class: "col", d: `M${x},${H - bottom}V${yy + r}Q${x},${yy} ${x + r},${yy}H${x + bar - r}Q${x + bar},${yy} ${x + bar},${yy + r}V${H - bottom}Z` }) : null,
+        i % every === 0 ? svg("text", { x: x + bar / 2, y: H - 8, "text-anchor": "middle", class: "tick" }, d.day.slice(5)) : null,
+        svg("rect", { x: left + band * i, y: top, width: band, height: H - top - bottom, class: "hit", onmousemove: (e) => show(d, e), onmouseleave: () => { tip.hidden = true; } }));
+    }));
+  return h("div", { class: "chartbox" }, chart, tip);
+}
+
+function viewStats() {
+  const st = state.stats;
+  if (!st) return [h("div", { class: "panel empty" }, "Loading…")];
+  const t = st.totals, L = st.learned;
+  const since = (ts) => (ts ? `since ${new Date(ts * 1000).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })}` : "since the first job");
+  const reset = (what, question, done) => guard(async () => {
+    if (!confirm(question)) return;
+    await api(`/statistics/reset?what=${what}`, "POST");
+    state.stats = await api("/statistics?days=" + state.statsDays);
+    render(); toast(done);
+  });
+  const tile = (label, value, note) => h("div", { class: "stat" }, h("span", { class: "label" }, label), h("b", {}, value), note ? h("span", { class: "msg" }, note) : null);
+  const top = (rows) => Math.max(...rows.map((r) => r.saved_bytes), 1);
+  const breakdown = (title, first, rows, name) => h("section", { class: "panel block" },
+    h("div", { class: "between" }, h("span", { class: "label" }, title)),
+    rows.length ? h("div", { class: "scroll" }, h("table", { style: "min-width:640px" },
+      h("thead", {}, h("tr", {}, [first, "Files", "Converted", "Kept", "Failed", "Space saved"].map((x) => h("th", { scope: "col" }, x)))),
+      h("tbody", {}, rows.map((r) => h("tr", {}, h("td", { class: "name" }, name(r.name)), h("td", { class: "mono" }, r.files.toLocaleString()),
+        h("td", { class: "mono" }, r.converted.toLocaleString()), h("td", { class: "mono" }, r.kept.toLocaleString()), h("td", { class: "mono" }, r.failed.toLocaleString()),
+        h("td", { class: "mono" }, h("span", { class: "mag" }, h("i", { style: `width:${Math.max(0, 100 * r.saved_bytes / top(rows)).toFixed(1)}%` })),
+          r.converted ? `${bytes(r.saved_bytes)} (${(100 * r.saved_bytes / (r.source_bytes || 1)).toFixed(0)}%)` : "")))))) : h("div", { class: "empty" }, "Nothing yet."));
+  const plain = (map) => (v) => map[v] || v;
+  const days = [];
+  if (st.by_day.length) {  // every day in the window gets a column, also the days nothing ran
+    const known = Object.fromEntries(st.by_day.map((d) => [d.day, d]));
+    const end = new Date(), first = new Date(st.by_day[0].day + "T12:00:00");
+    for (const d = new Date(first); d <= end; d.setDate(d.getDate() + 1)) {
+      const key = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+      days.push(known[key] || { day: key, converted: 0, kept: 0, failed: 0, saved_bytes: 0 });
+    }
+  }
+  return [
+    h("section", { class: "panel block" },
+      h("div", { class: "between" }, h("span", { class: "label" }, `Statistics · ${since(st.since)}`),
+        h("button", { class: "quiet", onclick: reset("counters", "Reset the statistics counters? Totals, breakdowns and the space-saved figure start again from zero. The analysis record and the learned data are kept, so no file is analyzed again.", "Counters reset.") }, "Reset counters")),
+      h("div", { class: "tiles" },
+        tile("Files processed", t.processed.toLocaleString()),
+        tile("Converted", t.converted.toLocaleString(), t.retried ? `${t.retried} needed a second encode` : null),
+        tile("Kept as they were", t.kept.toLocaleString()),
+        tile("Failed", t.failed.toLocaleString()),
+        tile("Space saved", bytes(t.saved_bytes), t.converted ? `${t.saved_pct}% of ${bytes(t.source_bytes)} converted` : null),
+        tile("Processing time", span(t.processing_seconds), t.video_seconds ? `for ${span(t.video_seconds)} of video converted` : null),
+        tile("Average VMAF", t.vmaf_mean !== null ? t.vmaf_mean.toFixed(1) : "n/a", t.vmaf_p1 !== null ? `worst 1% of frames: ${t.vmaf_p1.toFixed(1)}` : null))),
+    h("section", { class: "panel block" },
+      h("div", { class: "between" }, h("span", { class: "label" }, "Space saved per day"),
+        h("select", { "aria-label": "Period", onchange: guard(async (e) => { state.statsDays = Number(e.target.value); state.stats = await api("/statistics?days=" + state.statsDays); e.target.blur(); render(); }) },
+          [[30, "Last 30 days"], [90, "Last 90 days"], [365, "Last year"]].map(([v, x]) => h("option", { value: v, selected: state.statsDays === v }, x)))),
+      days.length ? dayChart(days) : h("div", { class: "empty" }, "No jobs have finished in this period."),
+      days.length ? h("details", { class: "tableview" }, h("summary", {}, "Show as a table"),
+        h("div", { class: "scroll" }, h("table", { style: "min-width:520px" }, h("thead", {}, h("tr", {}, ["Day", "Converted", "Kept", "Failed", "Space saved"].map((x) => h("th", { scope: "col" }, x)))),
+          h("tbody", {}, [...st.by_day].reverse().map((d) => h("tr", {}, h("td", { class: "mono" }, d.day), h("td", { class: "mono" }, d.converted), h("td", { class: "mono" }, d.kept), h("td", { class: "mono" }, d.failed), h("td", { class: "mono" }, bytes(d.saved_bytes)))))))) : null),
+    breakdown("By source codec", "Codec", st.by_codec, plain(CODEC_NAMES)),
+    breakdown("By resolution", "Resolution", st.by_resolution, (v) => v),
+    breakdown("By dynamic range", "Range", st.by_range, plain(RANGE_NAMES)),
+    breakdown("By content type", "Content", st.by_content.filter((r) => r.name !== "unknown"), plain(CONTENT_NAMES)),
+    breakdown("By library folder", "Folder", st.by_root, (v) => (v === "unknown" ? "(single files)" : v)),
+    h("section", { class: "panel block" },
+      h("div", { class: "between" }, h("span", { class: "label" }, "Why files were kept or failed")),
+      st.reasons.length ? h("div", { class: "scroll" }, h("table", { style: "min-width:520px" },
+        h("thead", {}, h("tr", {}, ["Outcome", "Reason", "Files"].map((x) => h("th", { scope: "col" }, x)))),
+        h("tbody", {}, st.reasons.map((r) => h("tr", {}, h("td", {}, r.status === "failed" ? h("span", { class: "st bad" }, "Failed") : "Kept"), h("td", {}, r.category), h("td", { class: "mono" }, r.files.toLocaleString())))))) : h("div", { class: "empty" }, "Nothing yet.")),
+    h("section", { class: "panel block" },
+      h("div", { class: "between" }, h("span", { class: "label" }, "File health")),
+      st.health.checked || st.health.damaged_in_conversion ? h("div", { class: "scroll" }, h("table", { style: "min-width:420px" },
+        h("thead", {}, h("tr", {}, ["Finding", "Files"].map((x) => h("th", { scope: "col" }, x)))),
+        h("tbody", {}, st.health.verdicts.map((v) => h("tr", {}, h("td", {}, `Health check: ${v.verdict}`), h("td", { class: "mono" }, v.files.toLocaleString()))),
+          st.health.damaged_in_conversion ? h("tr", {}, h("td", {}, "Found damaged while converting, original kept"), h("td", { class: "mono" }, st.health.damaged_in_conversion.toLocaleString())) : null)))
+        : h("div", { class: "empty" }, "No health checks have run. Start one from the Library.")),
+    h("section", { class: "panel block" },
+      h("div", { class: "between" }, h("span", { class: "label" }, "Encoders used")),
+      st.encoders.length ? h("div", { class: "scroll" }, h("table", { style: "min-width:640px" },
+        h("thead", {}, h("tr", {}, ["Encoder and configuration", "Files", "Median q", "Average speed", "Space saved"].map((x) => h("th", { scope: "col" }, x)))),
+        h("tbody", {}, st.encoders.map((e) => h("tr", {}, h("td", { class: "name" }, e.name), h("td", { class: "mono" }, e.files.toLocaleString()), h("td", { class: "mono" }, e.median_q ?? ""),
+          h("td", { class: "mono" }, e.fps ? `${e.fps} fps` : ""), h("td", { class: "mono" }, bytes(e.saved_bytes))))))) : h("div", { class: "empty" }, "Nothing yet.")),
+    h("section", { class: "panel block" },
+      h("div", { class: "between" }, h("span", { class: "label" }, `Learned from earlier files · ${since(L.since)}`),
+        h("button", { class: "quiet", onclick: reset("learning", "Forget what the app has learned? Quality searches start from the fixed default again until new files build the history back up. Counters are not changed.", "Learned data reset.") }, "Reset learned data")),
+      h("div", { class: "msg", style: "padding:0 12px 12px" },
+        `A new file's quality search starts at the level that similar earlier files needed. The search still measures the file and settles on the smallest setting that passes, so this changes how many trials it takes, not the result. ${L.files.toLocaleString()} file${L.files === 1 ? "" : "s"} in the history${L.from_tests ? `, ${L.from_tests.toLocaleString()} from the Test bench` : ""}. A group is used once it has ${L.min_files} files.`,
+        L.trials_fixed_start !== null || L.trials_learned_start !== null ? ` Trials per file: ${L.trials_fixed_start !== null ? `${L.trials_fixed_start} from the fixed start (${L.trials_fixed_files} files)` : ""}${L.trials_fixed_start !== null && L.trials_learned_start !== null ? ", " : ""}${L.trials_learned_start !== null ? `${L.trials_learned_start} from a learned start (${L.trials_learned_files} files)` : ""}.` : ""),
+      L.groups.length ? h("div", { class: "scroll" }, h("table", { style: "min-width:760px" },
+        h("thead", {}, h("tr", {}, ["Encoder", "Source", "Content", "Files", "Typical q", "Range of q", "Sample minus full file, worst 1%", "In use"].map((x) => h("th", { scope: "col" }, x)))),
+        h("tbody", {}, L.groups.map((g) => h("tr", {}, h("td", { class: "name" }, g.encoder), h("td", {}, `${CODEC_NAMES[g.codec] || g.codec} · ${g.resolution} · ${g.range}`), h("td", {}, CONTENT_NAMES[g.content] || g.content),
+          h("td", { class: "mono" }, g.files), h("td", { class: "mono" }, g.median_q), h("td", { class: "mono" }, `${g.lowest_q} to ${g.highest_q}`),
+          h("td", { class: "mono" }, g.p1_gap !== null ? `${g.p1_gap > 0 ? "+" : ""}${g.p1_gap} (${g.p1_gap_files} files)` : ""),
+          h("td", {}, g.usable ? h("span", { class: "st ok" }, "✓ Yes") : h("span", { class: "msg" }, "Not yet"))))))) : h("div", { class: "empty" }, "No history yet. It builds up as files are converted or tested.")),
+  ];
+}
+
+// ---------- about ----------
+/* The changelog is Markdown in the Keep a Changelog layout. Only what that layout uses is drawn:
+   version headings, section headings, bullets and `code`. Everything goes through textContent. */
+function inlineCode(text) {
+  return text.split("`").map((part, i) => (i % 2 ? h("code", {}, part) : part));
+}
+function changelogNodes(text) {
+  const out = [];
+  let list = null, item = null;
+  for (const raw of text.split("\n")) {
+    const line = raw.trimEnd();
+    if (line.startsWith("## ")) { list = item = null; out.push(h("h3", {}, line.slice(3).replace(/[\[\]]/g, ""))); }
+    else if (line.startsWith("### ")) { list = item = null; out.push(h("h4", {}, line.slice(4))); }
+    else if (line.startsWith("- ")) {
+      if (!list) { list = h("ul", {}); out.push(list); }
+      item = h("li", {}, inlineCode(line.slice(2)));
+      list.append(item);
+    }
+    else if (line.startsWith("  ") && item) item.append(" ", ...inlineCode(line.trim()));
+    else if (line.startsWith("# ") || !line.trim()) { if (!line.trim()) item = null; }
+    else { list = item = null; out.push(h("p", { class: "msg" }, inlineCode(line))); }
+  }
+  return out;
+}
+
+function viewAbout() {
+  if (!state.about) {
+    if (!state.aboutLoading) {
+      state.aboutLoading = true;
+      api("/about").then((a) => { state.about = a; }).catch((e) => toast(e.message)).finally(() => { state.aboutLoading = false; render(); });
+    }
+    return [h("div", { class: "panel empty" }, "Loading…")];
+  }
+  const a = state.about;
+  const link = (href, text) => h("a", { href, target: "_blank", rel: "noopener noreferrer" }, text);
+  const row = (label, value) => h("tr", {}, h("th", { scope: "row" }, label), h("td", {}, value));
+  return [
+    h("section", { class: "panel block" },
+      h("div", { class: "between" }, h("span", { class: "label" }, "About")),
+      h("div", { class: "scroll" }, h("table", { class: "facts" }, h("tbody", {},
+        row("Application", a.name),
+        row("Version", h("span", { class: "mono" }, a.version)),
+        row("License", h("span", {}, `${a.license.name} (${a.license.spdx}). `, a.license.text_available ? link("/api/about/license", "Read the full license") : null)),
+        row("Source code", link(a.repository, a.repository.replace("https://", ""))),
+        row("Report a problem", link(a.issues, a.issues.replace("https://", "")))))),
+      h("p", { class: "msg", style: "padding:12px 12px 4px;margin:0" }, a.license.notice)),
+    h("section", { class: "panel block" },
+      h("div", { class: "between" }, h("span", { class: "label" }, "Export")),
+      h("div", { class: "export-row", style: "padding-top:12px" },
+        h("span", { class: "msg" }, "Settings: every setting and watch folder, as one JSON file."),
+        h("a", { class: "btn-link", href: "/api/export/settings", download: "" }, "Export settings")),
+      h("div", { class: "export-row" },
+        h("span", { class: "msg" }, "Logs, full: one zip with the application log, the last 500 jobs in full, system details and the settings. It contains file names and folder paths from your library."),
+        h("a", { class: "btn-link", href: "/api/export/logs", download: "" }, "Export logs")),
+      h("div", { class: "export-row" },
+        h("span", { class: "msg" }, "Logs, redacted: the same zip with file and folder names replaced by codes and track titles removed. The same name always gets the same code, so a file can still be followed through the log. Read it before sharing."),
+        h("a", { class: "btn-link", href: "/api/export/logs?redact=true", download: "" }, "Export redacted logs"))),
+    h("section", { class: "panel block" },
+      h("div", { class: "between" }, h("span", { class: "label" }, "Included software")),
+      h("div", { class: "scroll" }, h("table", { style: "min-width:520px" },
+        h("thead", {}, h("tr", {}, ["Component", "Version", "License"].map((t) => h("th", { scope: "col" }, t)))),
+        h("tbody", {}, a.components.map((c) => h("tr", {}, h("td", { class: "name" }, c.name), h("td", { class: "mono" }, c.version || ""), h("td", {}, c.license || ""))))))),
+    h("section", { class: "panel block" },
+      h("div", { class: "between" }, h("span", { class: "label" }, "Changelog")),
+      h("div", { class: "prose" }, a.changelog ? changelogNodes(a.changelog) : h("p", { class: "msg" }, "The changelog is not part of this installation."))),
+  ];
+}
+
 // ---------- routing and refresh ----------
-const VIEWS = { queue: viewQueue, library: viewLibrary, watch: viewWatch, history: viewHistory, tests: viewTests, settings: viewSettings };
+const VIEWS = { queue: viewQueue, library: viewLibrary, watch: viewWatch, history: viewHistory, stats: viewStats, tests: viewTests, settings: viewSettings, about: viewAbout };
 
 function render() {
   renderHeader();
@@ -547,8 +895,14 @@ async function refresh() {
   try {
     state.status = await api("/status");
     if (state.view === "queue" || state.view === "history") state.jobs = await api("/jobs?view=" + state.view);
+    if (state.view === "queue" && state.sysRange !== "2m") state.sysHistory = await api("/system/history?range=" + state.sysRange);
     if (state.view === "history") state.savings = await api("/savings");
     if (state.view === "tests") state.tests = await api("/tests");
+    if (state.view === "stats" && Date.now() - state.statsAt > 15000) {  // slow-moving figures: every 15 seconds is enough
+      const fresh = await api("/statistics?days=" + state.statsDays), changed = JSON.stringify(fresh) !== JSON.stringify(state.stats);
+      state.stats = fresh; state.statsAt = Date.now();
+      if (changed) render();  // only when something moved, so a tooltip or an open table is not redrawn away
+    }
   } catch (e) { /* server unreachable: keep the last state on screen */ }
   if (["queue", "history", "tests"].includes(state.view) || first) render(); else renderHeader();
 }
@@ -558,6 +912,7 @@ function route() {
   state.view = VIEWS[view] ? view : "queue";
   state.jobs = [];
   if (state.view === "watch") state.watches = null;
+  if (state.view === "stats") state.statsAt = 0;
   main.replaceChildren();
   render();
   refresh();

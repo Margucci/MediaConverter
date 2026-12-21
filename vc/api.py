@@ -1,18 +1,19 @@
 """HTTP API and static web UI."""
 from __future__ import annotations
 
+import json
 import os
 import time
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, HTTPException
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 import threading
 
-from . import __version__, audio, audiocheck, classify, config, hardware, scanner, telemetry, testbench
+from . import __version__, about, audio, audiocheck, classify, config, dynamic, hardware, learn, log, scanner, telemetry, testbench
 from .db import ACTIVE, FINISHED, Database
 from .probe import probe
 from .worker import Manager
@@ -28,13 +29,17 @@ sampler = telemetry.Sampler()
 async def lifespan(app: FastAPI):
     global db, manager
     os.makedirs(config.TEMP_DIR, exist_ok=True)
+    log.setup()
     db = Database()
+    log.log.info("Media Converter %s started. Encoders available: %s", __version__,
+                 ", ".join(name for name, e in hardware.detect().items() if e["available"]) or "none")
     manager = Manager(db)
     manager.start()
     sampler.start()
     yield
     sampler.stop()
     manager.stop()
+    log.log.info("Media Converter stopped")
 
 
 app = FastAPI(title="MediaConverter", version=__version__, lifespan=lifespan)
@@ -56,6 +61,12 @@ class AddJobs(BaseModel):
     force: bool = False  # queue files even when the ledger says they were analyzed before
 
 
+class CheckFiles(BaseModel):
+    paths: list[str]
+    depth: str = "quick"   # quick: read every packet. thorough: decode everything
+    repair: bool = False   # rewrite files whose only faults are in timestamps or the index, without re-encoding
+
+
 class WatchIn(BaseModel):
     path: str
     interval_minutes: int = 60
@@ -69,7 +80,7 @@ class PathIn(BaseModel):
 def summary(job: dict) -> dict:
     """Job without the bulky parts of its detail, for list views."""
     d = job["detail"]
-    slim = {k: d[k] for k in ("source", "content", "prediction", "result", "live", "audio_offer", "timing", "test") if k in d}
+    slim = {k: d[k] for k in ("source", "content", "prediction", "result", "live", "audio_offer", "timing", "test", "health") if k in d}
     return {**{k: v for k, v in job.items() if k != "detail"}, "detail": slim}
 
 
@@ -88,6 +99,7 @@ def _depths(encoders: dict) -> dict:
 def system(refresh: bool = False):
     encoders = hardware.detect(force=refresh)
     return {"version": __version__, "encoders": encoders, "search_depths": _depths(encoders), "libvmaf": hardware.has_libvmaf(), "audio_metric": audiocheck.available(),
+            "dynamic_tools_missing": dynamic.missing_tools(), "gpu_decode": hardware.gpu_decode(force=refresh),
             "gpus": hardware.gpu_stats(), "media_roots": config.MEDIA_ROOTS, "running": manager.running_ids()}
 
 
@@ -99,12 +111,19 @@ def status():
             "active": [db.get_job(i) for i in manager.running_ids()], "time": time.time()}
 
 
+@app.get("/api/system/history")
+def system_history(range: str = "2m"):
+    """Utilisation over one of the dashboard's ranges, with the moments jobs changed stage."""
+    return sampler.history(range)
+
+
 @app.get("/api/jobs")
 def jobs(view: str = "queue", limit: int = 200, offset: int = 0):
     if view == "tests":
         return [summary(j) for j in db.list_jobs(None, min(limit, 1000), offset, kind="test")]
     statuses = {"queue": ["queued", *ACTIVE], "history": list(FINISHED), "all": None}.get(view)
-    return [summary(j) for j in db.list_jobs(statuses, min(limit, 1000), offset, kind="convert" if view == "history" else None)]
+    return [summary(j) for j in db.list_jobs(statuses, min(limit, 1000), offset, kind=("convert", "check") if view == "history" else None,
+                                             order=db.settings()["queue_order"])]
 
 
 @app.get("/api/jobs/{job_id}")
@@ -122,6 +141,19 @@ def add_jobs(body: AddJobs):
     for path in body.paths:
         result = scanner.enqueue(db, checked(path), options, force=body.force)
         totals = {k: totals[k] + result[k] for k in totals}
+    log.log.info("Queue request: %d of %d files added from %d path(s)", totals["added"], totals["found"], len(body.paths))
+    return totals
+
+
+@app.post("/api/checks")
+def add_checks(body: CheckFiles):
+    """Queue health checks. They report on a file and, when asked, repair container faults; they never re-encode."""
+    options = {"check_depth": "thorough" if body.depth == "thorough" else "quick", "check_repair": bool(body.repair)}
+    totals = {"found": 0, "added": 0}
+    for path in body.paths:
+        result = scanner.enqueue(db, checked(path), options, force=True, kind="check")
+        totals = {k: totals[k] + result[k] for k in totals}
+    log.log.info("Health check request: %d of %d files added from %d path(s)", totals["added"], totals["found"], len(body.paths))
     return totals
 
 
@@ -160,7 +192,7 @@ def clear(which: str = "history"):
     statuses = {"history": FINISHED, "queued": ("queued",)}.get(which)
     if not statuses:
         raise HTTPException(400, "which must be history or queued")
-    deleted = db.delete_jobs(statuses)
+    deleted = db.delete_jobs(statuses) + db.delete_jobs(statuses, kind="check")
     if which == "queued":
         deleted += db.delete_jobs(statuses, kind="test")
     return {"deleted": deleted}
@@ -208,6 +240,25 @@ def tests_clear():
 @app.get("/api/savings")
 def savings(days: int = 30):
     return {**db.stats(), **db.savings_report(days)}
+
+
+@app.get("/api/statistics")
+def statistics(days: int = 30):
+    return learn.statistics(db, max(1, min(days, 3650)))
+
+
+@app.post("/api/statistics/reset")
+def statistics_reset(what: str = "counters"):
+    """Start counting again from now. counters: totals and breakdowns. learning: the history the search start is taken from.
+
+    Nothing is deleted from the analysis record, so no file is analyzed again because of a reset.
+    """
+    key = {"counters": "stats_since", "learning": "learning_since"}.get(what)
+    if not key:
+        raise HTTPException(400, "what must be counters or learning")
+    db.set_meta(key, time.time())
+    log.log.info("Statistics reset: %s", what)
+    return {"ok": True}
 
 
 @app.post("/api/ledger/clear")
@@ -258,7 +309,9 @@ def get_settings():
 @app.put("/api/settings")
 def put_settings(changes: dict):
     try:
-        return db.update_settings(changes)
+        saved = db.update_settings(changes)
+        log.log.info("Settings changed: %s", ", ".join(f"{k}={json.dumps(saved[k])}" for k in changes))
+        return saved
     except KeyError as exc:
         raise HTTPException(400, f"unknown setting {exc}")
     except (TypeError, ValueError) as exc:
@@ -305,6 +358,36 @@ def scan_watch(watch_id: int):
 def delete_watch(watch_id: int):
     db.delete_watch(watch_id)
     return {"ok": True}
+
+
+@app.get("/api/about")
+def about_info():
+    return about.info()
+
+
+@app.get("/api/about/license", response_class=PlainTextResponse)
+def about_license():
+    text = about.license_text()
+    if not text:
+        raise HTTPException(404, "the license file is not part of this installation")
+    return text
+
+
+def _download(name: str) -> dict:
+    return {"Content-Disposition": f'attachment; filename="{name}"', "Cache-Control": "no-store"}
+
+
+@app.get("/api/export/settings")
+def export_settings():
+    body = json.dumps(about.settings_export(db), indent=2)
+    return Response(body, media_type="application/json", headers=_download(f"mediaconverter-settings-{about.stamp()}.json"))
+
+
+@app.get("/api/export/logs")
+def export_logs(redact: bool = False):
+    """The troubleshooting bundle. redact=true replaces file and folder names with codes and removes track titles."""
+    name = f"mediaconverter-logs-{'redacted-' if redact else ''}{about.stamp()}.zip"
+    return Response(about.log_export(db, redact), media_type="application/zip", headers=_download(name))
 
 
 if os.path.isdir(WEB_DIR):

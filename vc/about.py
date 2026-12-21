@@ -1,0 +1,169 @@
+"""What the About page shows, and the two exports it offers."""
+from __future__ import annotations
+
+import io
+import json
+import os
+import platform
+import re
+import time
+import zipfile
+from importlib import metadata
+
+from . import __version__, audiocheck, config, hardware, log
+from .tools import DOVI_TOOL, FFMPEG, FFMPEG_VMAF, HDR10PLUS_TOOL, MKVMERGE, installed, run
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+REPOSITORY = "https://github.com/Margucci/MediaConverter"
+LICENSE_NAME = "GNU General Public License v3.0"
+LICENSE_NOTICE = ("This program is free software: you can redistribute it and/or modify it under the terms of the GNU General "
+                  "Public License version 3. It is distributed without any warranty; see the license for details.")
+EXPORT_JOBS = 500  # most recent jobs written to the log export
+
+_cache: dict = {}
+
+
+def _read(name: str) -> str:
+    try:
+        with open(os.path.join(ROOT, name), encoding="utf-8") as f:
+            return f.read()
+    except OSError:
+        return ""
+
+
+def changelog() -> str:
+    return _read("CHANGELOG.md")
+
+
+def license_text() -> str:
+    return _read("LICENSE")
+
+
+def _ffmpeg(binary: str) -> dict:
+    """Version and license of an ffmpeg build, as the binary itself reports them."""
+    if binary not in _cache:
+        version = terms = ""
+        try:
+            version = run([binary, "-hide_banner", "-version"], timeout=20).stdout.splitlines()[0]
+            text = " ".join(run([binary, "-hide_banner", "-L"], timeout=20).stdout.split())
+            kind = "LGPL" if "Lesser General Public" in text else "GPL" if "General Public" in text else ""
+            number = "3" if "version 3 of the License" in text else "2.1" if "version 2.1 of the License" in text else "2" if "version 2 of the License" in text else ""
+            terms = f"{kind}-{number}.0-or-later".replace("2.1.0", "2.1") if kind and number else kind
+        except Exception:
+            pass
+        _cache[binary] = {"version": version.replace("ffmpeg version ", "").split(" Copyright")[0], "license": terms}
+    return _cache[binary]
+
+
+def _tool(binary: str) -> str:
+    """Version a command-line tool reports, or a note that it is absent."""
+    if binary not in _cache:
+        version = "not installed"
+        if installed(binary):
+            try:
+                found = re.search(r"v?(\d+(?:\.\d+)+)", run([binary, "--version"], timeout=20).stdout)
+                version = found.group(1) if found else "installed"
+            except Exception:
+                version = "installed"
+        _cache[binary] = version
+    return _cache[binary]
+
+
+def _package(name: str) -> str:
+    try:
+        return metadata.version(name)
+    except metadata.PackageNotFoundError:
+        return ""
+
+
+def components() -> list[dict]:
+    """Third-party software the app runs on. Versions are read from what is installed."""
+    encode, measure = _ffmpeg(FFMPEG), _ffmpeg(FFMPEG_VMAF)
+    rows = [{"name": "FFmpeg (encoding and probing)", "version": encode["version"], "license": encode["license"]}]
+    if FFMPEG_VMAF != FFMPEG:
+        rows.append({"name": "FFmpeg (quality measurement)", "version": measure["version"], "license": measure["license"]})
+    rows += [
+        {"name": "libvmaf (inside FFmpeg)", "version": "available" if hardware.has_libvmaf() else "not available", "license": "BSD-2-Clause-Patent"},
+        {"name": "Zimtohrli", "version": _package("zimtohrli") if audiocheck.available() else "not installed", "license": "Apache-2.0"},
+        {"name": "dovi_tool (Dolby Vision metadata)", "version": _tool(DOVI_TOOL), "license": "MIT"},
+        {"name": "hdr10plus_tool (HDR10+ metadata)", "version": _tool(HDR10PLUS_TOOL), "license": "MIT"},
+        {"name": "MKVToolNix", "version": _tool(MKVMERGE), "license": "GPL-2.0"},
+        {"name": "Python", "version": platform.python_version(), "license": "PSF-2.0"},
+        {"name": "FastAPI", "version": _package("fastapi"), "license": "MIT"},
+        {"name": "Uvicorn", "version": _package("uvicorn"), "license": "BSD-3-Clause"},
+        {"name": "NumPy", "version": _package("numpy"), "license": "BSD-3-Clause"},
+        {"name": "IBM Plex fonts", "version": "", "license": "OFL-1.1"},
+    ]
+    return rows
+
+
+def info() -> dict:
+    return {"name": "Media Converter", "version": __version__, "repository": REPOSITORY, "issues": REPOSITORY + "/issues",
+            "license": {"name": LICENSE_NAME, "spdx": "GPL-3.0", "notice": LICENSE_NOTICE, "text_available": bool(license_text())},
+            "components": components(), "changelog": changelog(), "log_files": len(log.files())}
+
+
+def stamp() -> str:
+    return time.strftime("%Y%m%d-%H%M%S")
+
+
+def settings_export(db) -> dict:
+    """Everything a user configured: settings and watch folders."""
+    return {"app": "MediaConverter", "version": __version__, "exported": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+            "settings": db.settings(), "watch_folders": db.watches()}
+
+
+REDACTED_NOTE = """This export is redacted.
+
+File and folder names are replaced with codes in square brackets, for example
+/[1a2b3c4d]/[5e6f7a8b]/[9c0d1e2f].mkv. The same name always gets the same code, in this
+export and in later ones from the same installation, so a file can be followed across
+log lines. Recognized file extensions are kept. Track titles are removed.
+
+Not redacted: codecs, resolutions, bitrates, durations, encoder settings, quality
+scores, hardware names, and program paths inside the application.
+
+Read the files before sharing them. Redaction covers the paths this application handles;
+it cannot recognize a name that appears somewhere it has never seen it.
+"""
+
+
+def _user_roots(db) -> list[str]:
+    settings = db.settings()
+    roots = [*config.MEDIA_ROOTS, settings["output_dir"], settings["backup_dir"], *(w["path"] for w in db.watches())]
+    return sorted({r for r in roots if r}, key=len, reverse=True)
+
+
+def log_export(db, redact: bool = False) -> bytes:
+    """One zip for troubleshooting: the application log, recent jobs in full, system facts and the settings."""
+    system = {"version": __version__, "exported": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "platform": platform.platform(),
+              "redacted": redact, "components": components(), "encoders": hardware.detect(), "gpus": hardware.gpu_stats(),
+              "media_roots": config.MEDIA_ROOTS, "stats": db.stats(), "ledger": db.ledger_stats()}
+    settings, jobs = settings_export(db), db.list_jobs(None, EXPORT_JOBS, 0)
+    logs = []
+    for path in log.files():
+        try:
+            with open(path, encoding="utf-8", errors="replace") as f:
+                logs.append((os.path.basename(path), f.read()))
+        except OSError:
+            continue
+    if redact:
+        from .redact import Redactor
+        r = Redactor(_user_roots(db))
+        job_paths = {j["id"]: [j["path"], j["output_path"], j["root"]] for j in jobs}
+        # Oldest file first, as one text, so a job that started in one file is still known in the next.
+        mark = "\n\x00next file\x00\n"
+        joined = r.log(mark.join(text for _, text in reversed(logs)), job_paths).split(mark)
+        logs = [(name, text) for (name, _), text in zip(logs, reversed(joined))]
+        system["media_roots"] = [r.path(p) for p in config.MEDIA_ROOTS]
+        system, settings, jobs = r.data(system), r.data(settings), [r.job(j) for j in jobs]
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as z:
+        if redact:
+            z.writestr("README.txt", REDACTED_NOTE)
+        for name, text in logs:
+            z.writestr("logs/" + name, text)
+        z.writestr("system.json", json.dumps(system, indent=2))
+        z.writestr("settings.json", json.dumps(settings, indent=2))
+        z.writestr("jobs.json", json.dumps(jobs, indent=2))
+    return buffer.getvalue()

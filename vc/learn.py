@@ -1,0 +1,301 @@
+"""What the app remembers about finished work, and what it does with it.
+
+Every finished job leaves one row in the `outcomes` table: what the source was, what
+the search chose, what the finished file scored and how long it took. Two things read it:
+
+  * Statistics. Counts, savings and breakdowns since the last counter reset.
+  * The learned start. A new file's quality search begins at the level that similar
+    earlier files needed, instead of the same fixed level every time. The search still
+    measures the file and still settles on the smallest setting that passes, so history
+    changes how many trials that takes, not the answer. Test bench results count too.
+
+Nothing here adjusts a quality target or margin.
+"""
+from __future__ import annotations
+
+import math
+import time
+from statistics import median
+
+MIN_NEIGHBOURS = 3      # fewer similar files than this and the fixed start is used
+MAX_NEIGHBOURS = 9
+MAX_BPP_RATIO = 2.0     # a file counts as similar when its bitrate per pixel is within this factor
+AGREEMENT = 2           # similar files agree when their levels are within this many steps of their median
+
+CATEGORIES = (  # first match wins
+    ("skipped", "Already converted by", "Already converted by this app"),
+    ("skipped", "dynamic metadata is not lost", "Dolby Vision or HDR10+ left untouched"),
+    ("skipped", "Dolby Vision", "Dolby Vision or HDR10+ not supported"),
+    ("skipped", "HDR10+", "Dolby Vision or HDR10+ not supported"),
+    ("skipped", "Interlaced", "Interlaced video"),
+    ("skipped", "-bit video", "Unsupported bit depth"),
+    ("skipped", "Source is AV1", "Already AV1"),
+    ("skipped", "more than one video stream", "More than one video stream"),
+    ("skipped", "lossy transcode", "Earlier transcode (by setting)"),
+    ("skipped", "bits per pixel", "Below the bitrate floor (by setting)"),
+    ("skipped", "Source is already", "Already the target codec (by setting)"),
+    ("skipped", "Source is damaged", "Damaged source"),
+    ("skipped", "Shorter than", "Too short"),
+    ("skipped", "Predicted saving", "Saving below the minimum"),
+    ("skipped", "No setting that meets", "Saving below the minimum"),
+    ("skipped", "not smaller than the source", "Output not smaller than the source"),
+    ("failed", "Verification failed", "Verification failed"),
+    ("failed", "quality target", "Quality target not reached"),
+    ("failed", "no working", "No working encoder"),
+    ("failed", "source changed", "Source changed during conversion"),
+    ("failed", "source disappeared", "Source changed during conversion"),
+)
+
+
+def categorize(status: str, message: str) -> str:
+    if status == "done":
+        return "Converted"
+    for kind, needle, label in CATEGORIES:
+        if kind == status and needle in message:
+            return label
+    return "Error" if status == "failed" else "Other"
+
+
+def resolution(width: int, height: int) -> str:
+    tall = height if width <= height * 2.5 else round(width * 9 / 16)  # letterboxed scope titles
+    return "2160p" if tall >= 1800 else "1080p" if tall >= 900 else "720p" if tall >= 650 else "SD"
+
+
+def bits_per_pixel(bitrate: float, width: int, height: int, fps: float) -> float:
+    pixels = width * height * (fps or 24)
+    return bitrate / pixels if pixels else 0.0
+
+
+def record(db, job: dict, settings: dict) -> None:
+    """Write the outcome of a finished job. Cancelled jobs and jobs that never read their source leave nothing."""
+    d, status = job.get("detail") or {}, job.get("status")
+    src = d.get("source")
+    if job.get("kind") == "check":  # a health check's outcome is its verdict
+        if status == "done" and d.get("health"):
+            src = src or {}
+            db.add_outcome(finished=job.get("finished") or time.time(), kind="check", status=status, root=job.get("root", ""),
+                           category=d["health"]["verdict"], src_codec=src.get("codec", ""), width=src.get("width", 0),
+                           height=src.get("height", 0), hdr=src.get("hdr", ""), duration=src.get("duration", 0),
+                           source_size=job.get("source_size", 0), verify_seconds=d["health"].get("seconds", 0))
+        return
+    if status not in ("done", "skipped", "failed") or not src:
+        return
+    pred, result, timing, attempts = d.get("prediction") or {}, d.get("result") or {}, d.get("timing") or {}, d.get("attempts") or []
+    first = (attempts[0].get("vmaf") or {}) if attempts else {}
+    db.add_outcome(
+        finished=job.get("finished") or time.time(), kind=job.get("kind", "convert"), status=status,
+        category=categorize(status, job.get("message", "")), root=job.get("root", ""),
+        src_codec=src.get("codec", ""), width=src.get("width", 0), height=src.get("height", 0), hdr=src.get("hdr", "sdr"),
+        content=d.get("content", ""), duration=src.get("duration", 0),
+        bpp=round(bits_per_pixel(src.get("video_bitrate", 0), src.get("width", 0), src.get("height", 0), src.get("fps", 0)), 5),
+        source_size=job.get("source_size", 0), output_size=job.get("output_size", 0) if status == "done" else 0,
+        predicted_size=int(pred.get("predicted_size") or 0),
+        out_codec=settings.get("codec", ""), encoder=result.get("encoder") or pred.get("encoder", ""),
+        config=result.get("config") or pred.get("config", ""),
+        target=float(settings.get("vmaf_target", 0)) + float(settings.get("sample_margin", 0)), floor=float(settings.get("vmaf_floor", 0)),
+        search_q=pred.get("q"), final_q=result.get("q"), sample_mean=pred.get("sample_vmaf"), sample_p1=pred.get("sample_p1"),
+        first_mean=first.get("mean"), first_p1=first.get("p1"), vmaf_mean=result.get("vmaf_mean"), vmaf_p1=result.get("vmaf_p1"),
+        trials=sum(len(s.get("trials", [])) for s in d.get("search", [])), hinted=int(bool(d.get("learned_start"))),
+        attempts=len(attempts), search_seconds=timing.get("search_seconds", 0), encode_seconds=timing.get("encode_seconds", 0),
+        verify_seconds=timing.get("verify_seconds", 0) + timing.get("metadata_seconds", 0), encode_fps=timing.get("encode_fps", 0))
+
+
+# the learned start ------------------------------------------------------------
+
+def _range_class(hdr: str) -> str:
+    return "SDR" if hdr == "sdr" else "HDR"
+
+
+def predict(db, info, content: str, encoder: str, settings: dict) -> dict | None:
+    """Quality level at which to start this file's search, from similar finished files. None when history is thin.
+
+    Similar means: same encoder, same quality demands, same source codec, same resolution
+    class, same SDR or HDR class, and a bitrate per pixel within a factor of two. Files of
+    the same content type are preferred; the nearest by bitrate decide, by their median,
+    and only when most of them needed nearly the same level.
+    """
+    if not settings.get("learned_start", True):
+        return None
+    target = float(settings["vmaf_target"]) + float(settings["sample_margin"])
+    floor, res, rng = float(settings["vmaf_floor"]), resolution(info.width, info.height), _range_class(info.hdr)
+    bpp = bits_per_pixel(info.video_bitrate, info.width, info.height, info.fps)
+    if bpp <= 0:
+        return None
+    near = []
+    for row in db.outcomes(db.meta("learning_since", 0.0)):
+        if (row["search_q"] is None or row["encoder"] != encoder or row["src_codec"] != info.codec or row["bpp"] <= 0
+                or abs(row["target"] - target) > 0.01 or abs(row["floor"] - floor) > 0.01
+                or resolution(row["width"], row["height"]) != res or _range_class(row["hdr"]) != rng):
+            continue
+        distance = abs(math.log(row["bpp"] / bpp))
+        if distance <= math.log(MAX_BPP_RATIO):
+            near.append((row["content"] != content, distance, row["search_q"]))
+    if len(near) < MIN_NEIGHBOURS:
+        return None
+    same = [n for n in near if not n[0]]
+    chosen = sorted(same if len(same) >= MIN_NEIGHBOURS else near)[:MAX_NEIGHBOURS]
+    values = [q for _, _, q in chosen]
+    middle = int(round(median(values)))
+    agreeing = [q for q in values if abs(q - middle) <= AGREEMENT]
+    # A start that is far off costs more trials than it saves, so the similar files have to agree with each other.
+    if len(agreeing) < MIN_NEIGHBOURS or len(agreeing) < 0.6 * len(values):
+        return None
+    return {"q": middle, "based_on": len(agreeing), "lowest": min(agreeing), "highest": max(agreeing)}
+
+
+def learned(db) -> dict:
+    """What the history currently holds, grouped the way predictions are made."""
+    rows = [r for r in db.outcomes(db.meta("learning_since", 0.0)) if r["search_q"] is not None]
+    groups: dict[tuple, list[dict]] = {}
+    for r in rows:
+        key = (r["encoder"], r["src_codec"], resolution(r["width"], r["height"]), _range_class(r["hdr"]), r["content"])
+        groups.setdefault(key, []).append(r)
+    table = []
+    for (encoder, codec, res, rng, content), members in sorted(groups.items(), key=lambda kv: -len(kv[1])):
+        qs = [m["search_q"] for m in members]
+        gaps = [m["sample_p1"] - m["first_p1"] for m in members if m["sample_p1"] is not None and m["first_p1"] is not None]
+        table.append({"encoder": encoder, "codec": codec, "resolution": res, "range": rng, "content": content, "files": len(members),
+                      "median_q": median(qs), "lowest_q": min(qs), "highest_q": max(qs),
+                      "usable": len(members) >= MIN_NEIGHBOURS,
+                      "p1_gap": round(median(gaps), 2) if gaps else None, "p1_gap_files": len(gaps)})
+    plain = [r["trials"] for r in rows if r["trials"] and not r["hinted"]]
+    hinted = [r["trials"] for r in rows if r["trials"] and r["hinted"]]
+    return {"since": db.meta("learning_since", 0.0), "files": len(rows), "from_tests": sum(r["kind"] == "test" for r in rows),
+            "groups": table, "min_files": MIN_NEIGHBOURS,
+            "trials_fixed_start": round(sum(plain) / len(plain), 1) if plain else None, "trials_fixed_files": len(plain),
+            "trials_learned_start": round(sum(hinted) / len(hinted), 1) if hinted else None, "trials_learned_files": len(hinted)}
+
+
+# queue order -------------------------------------------------------------------
+
+DEFAULT_SHARE = 0.3  # share of a file expected to be saved before anything has finished. Only the ranking uses it.
+NOTHING_SAVED = ("Saving below the minimum", "Output not smaller than the source", "Verification failed", "Quality target not reached")
+
+
+def _saved_share(row: dict, min_pct: float) -> float | None:
+    """Share of the source this finished file saved, or would have. None when the row says nothing about it."""
+    if row["source_size"] <= 0:
+        return None
+    if row["kind"] == "convert" and row["status"] == "done":
+        return max(0.0, 1 - row["output_size"] / row["source_size"])
+    if row["category"] in NOTHING_SAVED:
+        return 0.0
+    if row["kind"] == "test" and row["status"] == "done" and row["predicted_size"] > 0:
+        share = max(0.0, 1 - row["predicted_size"] / row["source_size"])
+        return share if share * 100 >= min_pct else 0.0
+    return None
+
+
+def _bitrate_step(bpp: float) -> int:
+    return round(math.log2(bpp)) if bpp > 0 else 0   # files within about a factor of two share a step
+
+
+def saving_table(db, settings: dict) -> dict:
+    """Average share saved by earlier files: by exact kind, by broad kind, and overall."""
+    exact: dict[tuple, list[float]] = {}
+    broad: dict[tuple, list[float]] = {}
+    everything: list[float] = []
+    for row in db.outcomes(db.meta("learning_since", 0.0)):
+        share = _saved_share(row, float(settings["min_savings_pct"]))
+        if share is None:
+            continue
+        kind = (row["src_codec"], resolution(row["width"], row["height"]), _range_class(row["hdr"]))
+        exact.setdefault((*kind, _bitrate_step(row["bpp"])), []).append(share)
+        broad.setdefault(kind, []).append(share)
+        everything.append(share)
+    mean = lambda values: sum(values) / len(values)
+    return {"exact": {k: mean(v) for k, v in exact.items() if len(v) >= MIN_NEIGHBOURS},
+            "broad": {k: mean(v) for k, v in broad.items() if len(v) >= MIN_NEIGHBOURS},
+            "overall": mean(everything) if len(everything) >= MIN_NEIGHBOURS else DEFAULT_SHARE}
+
+
+def expected_saving(table: dict, facts: dict, size: int) -> int:
+    """Bytes a waiting file is expected to save. A ranking aid for the queue; nothing is decided by it.
+
+    Uses the closest history there is: files of the same codec, resolution, range and bitrate
+    step; then the same codec, resolution and range; then every file. With no history every
+    file gets the same share, which ranks the queue by size.
+    """
+    if facts.get("skip") or facts.get("error"):
+        return 0
+    kind = (facts["codec"], resolution(facts["width"], facts["height"]), _range_class(facts["hdr"]))
+    share = table["exact"].get((*kind, _bitrate_step(facts["bpp"])))
+    if share is None:
+        share = table["broad"].get(kind, table["overall"])
+    return int(size * share)
+
+
+# statistics --------------------------------------------------------------------
+
+def _breakdown(rows: list[dict], key) -> list[dict]:
+    groups: dict[str, dict] = {}
+    for r in rows:
+        g = groups.setdefault(key(r) or "unknown", {"files": 0, "converted": 0, "kept": 0, "failed": 0, "source_bytes": 0, "saved_bytes": 0})
+        g["files"] += 1
+        g[{"done": "converted", "skipped": "kept", "failed": "failed"}[r["status"]]] += 1
+        if r["status"] == "done":
+            g["source_bytes"] += r["source_size"]
+            g["saved_bytes"] += r["source_size"] - r["output_size"]
+    return [{"name": name, **g} for name, g in sorted(groups.items(), key=lambda kv: (-kv[1]["saved_bytes"], -kv[1]["files"]))]
+
+
+def health_counts(db, since: float, conversions: list[dict]) -> dict:
+    """Health check verdicts since the last reset, and sources a conversion found damaged."""
+    verdicts: dict[str, int] = {}
+    for row in db.outcomes(since, "check"):
+        verdicts[row["category"]] = verdicts.get(row["category"], 0) + 1
+    order = ("healthy", "repaired", "repairable", "damaged", "unreadable")
+    return {"checked": sum(verdicts.values()), "verdicts": [{"verdict": v, "files": verdicts[v]} for v in order if v in verdicts],
+            "damaged_in_conversion": sum(r["category"] == "Damaged source" for r in conversions)}
+
+
+def statistics(db, days: int = 30) -> dict:
+    """Everything the Statistics page shows. Conversions only; tests are counted under learning."""
+    since = db.meta("stats_since", 0.0)
+    rows = db.outcomes(since, "convert")
+    done = [r for r in rows if r["status"] == "done"]
+    source, output = sum(r["source_size"] for r in done), sum(r["output_size"] for r in done)
+    seconds = sum(r["search_seconds"] + r["encode_seconds"] + r["verify_seconds"] for r in rows)
+    start = time.time() - days * 86400
+    by_day: dict[str, dict] = {}
+    for r in rows:
+        if r["finished"] < start:
+            continue
+        day = by_day.setdefault(time.strftime("%Y-%m-%d", time.localtime(r["finished"])),
+                                {"converted": 0, "kept": 0, "failed": 0, "saved_bytes": 0})
+        day[{"done": "converted", "skipped": "kept", "failed": "failed"}[r["status"]]] += 1
+        if r["status"] == "done":
+            day["saved_bytes"] += r["source_size"] - r["output_size"]
+    encoders: dict[str, list[dict]] = {}
+    for r in done:
+        encoders.setdefault(f"{r['encoder']} · {r['config']}" if r["config"] else r["encoder"] or "unknown", []).append(r)
+    reasons: dict[tuple, int] = {}
+    for r in rows:
+        if r["status"] != "done":
+            reasons[(r["status"], r["category"])] = reasons.get((r["status"], r["category"]), 0) + 1
+    scored = [r for r in done if r["vmaf_mean"] is not None]
+    return {
+        "since": since, "days": days,
+        "totals": {"processed": len(rows), "converted": len(done), "kept": sum(r["status"] == "skipped" for r in rows),
+                   "failed": sum(r["status"] == "failed" for r in rows), "source_bytes": source, "output_bytes": output,
+                   "saved_bytes": source - output, "saved_pct": round(100 * (source - output) / source, 1) if source else 0,
+                   "processing_seconds": round(seconds), "video_seconds": round(sum(r["duration"] for r in done)),
+                   "retried": sum(r["attempts"] > 1 for r in done),
+                   "vmaf_mean": round(sum(r["vmaf_mean"] for r in scored) / len(scored), 2) if scored else None,
+                   "vmaf_p1": round(sum(r["vmaf_p1"] for r in scored) / len(scored), 2) if scored else None},
+        "by_day": [{"day": day, **values} for day, values in sorted(by_day.items())],
+        "by_codec": _breakdown(rows, lambda r: r["src_codec"]),
+        "by_resolution": _breakdown(rows, lambda r: resolution(r["width"], r["height"]) if r["height"] else ""),
+        "by_range": _breakdown(rows, lambda r: r["hdr"]),
+        "by_content": _breakdown(rows, lambda r: r["content"]),
+        "by_root": _breakdown(rows, lambda r: r["root"]),
+        "reasons": [{"status": status, "category": category, "files": n}
+                    for (status, category), n in sorted(reasons.items(), key=lambda kv: -kv[1])],
+        "encoders": [{"name": name, "files": len(members), "median_q": median(m["final_q"] for m in members if m["final_q"] is not None)
+                      if any(m["final_q"] is not None for m in members) else None,
+                      "fps": round(sum(m["encode_fps"] for m in members) / len(members), 1),
+                      "saved_bytes": sum(m["source_size"] - m["output_size"] for m in members)}
+                     for name, members in sorted(encoders.items(), key=lambda kv: -len(kv[1]))],
+        "health": health_counts(db, since, rows),
+        "learned": learned(db),
+    }

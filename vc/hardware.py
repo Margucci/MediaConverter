@@ -5,7 +5,7 @@ import shutil
 import subprocess
 import threading
 
-from .encoders import SPECS, VENDOR_PRIORITY, Candidate, video_args
+from .encoders import GPU_DECODE, SPECS, VENDOR_PRIORITY, Candidate, video_args
 from .probe import MediaInfo
 from .tools import FFMPEG, FFMPEG_VMAF, ToolError, run
 
@@ -44,6 +44,63 @@ def detect(force: bool = False) -> dict[str, dict]:
                             "vendor": spec.vendor, "label": spec.label}
         _cache = result
         return result
+
+
+_decode: dict | None = None
+
+
+def _picture_hash(binary: str, pre: list[str], clip: str) -> str:
+    """MD5 of every decoded frame of a clip, in one fixed pixel format."""
+    return run([binary, "-hide_banner", "-v", "error", *pre, "-i", clip, "-map", "0:v:0", "-pix_fmt", "yuv420p10le",
+                "-f", "md5", "-"], timeout=120).stdout.strip()
+
+
+def gpu_decode(force: bool = False) -> dict:
+    """Whether decoding on the NVIDIA GPU works here, tested once.
+
+    A test clip is decoded on the CPU and on the GPU by each ffmpeg build, and the pictures
+    must be identical bit for bit before GPU decoding is used for encodes ("available") or
+    for quality measurement ("measure"). Any failure leaves the CPU decoder in use.
+    """
+    global _decode
+    import os
+    import tempfile
+    with _lock:
+        if _decode is not None and not force:
+            return _decode
+    result = {"available": False, "measure": False, "detail": ""}
+    nvidia = [n for n, d in detect().items() if d["available"] and SPECS[n].vendor == "nvidia"]
+    if not nvidia:
+        result["detail"] = "no working NVIDIA encoder on this system"
+    else:
+        try:
+            with tempfile.TemporaryDirectory(prefix="vc-decode-") as folder:
+                clips = []
+                for name, codec in (("h264.mkv", ["-c:v", "libx264", "-pix_fmt", "yuv420p"]),
+                                    ("hevc10.mkv", ["-c:v", "libx265", "-pix_fmt", "yuv420p10le", "-x265-params", "log-level=error"])):
+                    clip = os.path.join(folder, name)
+                    run([FFMPEG, "-hide_banner", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=24:duration=2",
+                         *codec, clip], timeout=120)
+                    clips.append(clip)
+                notes = []
+                for key, binary in (("available", FFMPEG), ("measure", FFMPEG_VMAF)):
+                    try:
+                        same = all(_picture_hash(binary, GPU_DECODE, c) == _picture_hash(binary, [], c) for c in clips)
+                        if same and key == "available":  # and the whole path an encode uses
+                            info = MediaInfo(path="", size=0, duration=2, container="", fps=24, gpu_decode=True)
+                            va = video_args(Candidate(nvidia[0], "probe"), SPECS[nvidia[0]].q_start, info)
+                            run([FFMPEG, "-hide_banner", "-v", "error", *va.pre_input, "-i", clips[0], *va.codec, "-f", "null", "-"], timeout=120)
+                        result[key] = same
+                        if not same:
+                            notes.append(f"{'encode' if key == 'available' else 'measurement'} build: GPU and CPU pictures differ")
+                    except Exception as exc:
+                        notes.append(f"{'encode' if key == 'available' else 'measurement'} build: {(getattr(exc, 'stderr', '') or str(exc)).strip().splitlines()[-1][:200]}")
+                result["detail"] = "; ".join(notes) or "GPU and CPU decoding give identical pictures in both ffmpeg builds"
+        except Exception as exc:
+            result["detail"] = f"self-test could not run: {exc}"
+    with _lock:
+        _decode = result
+    return result
 
 
 def pick_encoders(codec: str, preference: str = "auto") -> list[str]:

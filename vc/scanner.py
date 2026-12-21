@@ -5,6 +5,8 @@ import os
 import time
 
 from . import config
+from .log import log
+from .redact import quote
 
 MIN_AGE_SECONDS = 300  # watch folders ignore files still being written
 
@@ -31,13 +33,13 @@ def video_files(path: str, min_age: float = 0.0):
             yield full
 
 
-def enqueue(db, path: str, options: dict | None = None, min_age: float = 0.0, force: bool = False) -> dict:
+def enqueue(db, path: str, options: dict | None = None, min_age: float = 0.0, force: bool = False, kind: str = "convert") -> dict:
     """Queue every eligible file under path. Files already queued or handled are not added again."""
     root = path if os.path.isdir(path) else os.path.dirname(path)
     found = added = 0
     for file in video_files(path, min_age):
         found += 1
-        if db.add_job(file, root=root, options=options, force=force) is not None:
+        if db.add_job(file, root=root, options=options, force=force, kind=kind) is not None:
             added += 1
     return {"found": found, "added": added}
 
@@ -49,5 +51,7 @@ def scan_due_watches(db) -> None:
             continue
         if watch["last_scan"] and now - watch["last_scan"] < watch["interval_minutes"] * 60:
             continue
-        enqueue(db, watch["path"], watch["options"], min_age=MIN_AGE_SECONDS)
+        result = enqueue(db, watch["path"], watch["options"], min_age=MIN_AGE_SECONDS)
+        if result["added"]:
+            log.info("Watch folder %s: %d new file(s) queued", quote(watch["path"]), result["added"])
         db.update_watch(watch["id"], last_scan=now)

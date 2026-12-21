@@ -5,10 +5,13 @@ import os
 import shutil
 import time
 
-from . import __version__, audio, audiocheck, classify, config, hardware, quality
+from . import __version__, audio, audiocheck, classify, config, dynamic, hardware, health, learn, quality, telemetry
+from .db import ACTIVE
 from .encoders import SPECS, Candidate, candidates, video_args
+from .log import log
+from .redact import quote
 from .probe import TAG_MARKER, MediaInfo, previously_transcoded, probe
-from .tools import Cancelled, ToolError, run_ffmpeg
+from .tools import Cancelled, ErrorLines, ToolError, run_ffmpeg
 
 CODEC_NAMES = {"hevc": "hevc", "av1": "av1"}
 STALE_TAGS = ("BPS", "NUMBER_OF_BYTES", "NUMBER_OF_FRAMES", "DURATION", "_STATISTICS_WRITING_APP",
@@ -27,19 +30,116 @@ class Failed(Exception):
     """The conversion could not be completed. The original is untouched."""
 
 
+def check_supported(info: MediaInfo, s: dict, test: bool = False) -> None:
+    """Raise Skip (or Failed) when this file is not converted under these settings. The file itself is not read."""
+    codec = s["codec"]
+    if info.converted_by and not test:
+        raise Skip(f"Already converted by MediaConverter {info.converted_by}")
+    if dynamic.present(info):
+        kind = dynamic.describe(info)
+        if s["dynamic_hdr"] != "carry":
+            raise Skip(f"{kind} source; original kept so the dynamic metadata is not lost. "
+                       f"Converting these files can be turned on in Settings")
+        reason = dynamic.unsupported(info, codec)
+        if reason:
+            raise Skip(f"{reason}; original kept")
+    if info.interlaced:
+        raise Skip("Interlaced video is not supported yet")
+    if info.bit_depth > 10:
+        raise Skip(f"{info.bit_depth}-bit video is not supported")
+    if info.codec == "av1" and codec == "hevc":
+        raise Skip("Source is AV1, which is already more efficient than HEVC")
+    if info.extra_video:
+        raise Skip("File has more than one video stream; original kept so none is dropped")
+    if s["skip_transcoded"] and info.codec in ("hevc", "av1") and previously_transcoded(info.video_encoder):
+        raise Skip(f"Already the product of a lossy transcode ({info.video_encoder}); a second generation would lose quality")
+    if info.codec == CODEC_NAMES[codec]:
+        if s["skip_same_codec"]:
+            raise Skip(f"Source is already {codec.upper()}")
+        pixels = info.width * info.height * (info.fps or 24)
+        bpp = info.video_bitrate / pixels if pixels else 0
+        floor = float(s["same_codec_min_bpp"])
+        if floor and bpp < floor:
+            raise Skip(f"Source is already {codec.upper()} at {bpp:.3f} bits per pixel, below the {floor:g} floor; little to gain")
+    if info.duration < 20:
+        raise Skip("Shorter than 20 seconds")
+    if info.video_bitrate <= 0:
+        raise Failed("could not determine the source video bitrate")
+
+
+def temp_name(dest: str) -> str:
+    """Where an output is written until it has passed verification."""
+    folder, name = os.path.split(dest)
+    return os.path.join(folder, f".{name}.vcpart")
+
+
+def purge_leftovers(db) -> int:
+    """Delete what an interrupted run left behind. Call at startup, before any job runs.
+
+    A job normally removes its own work folder and unfinished output when it ends. A
+    container restart or crash in the middle of a job skips that, so the next start does it:
+    every work folder under the temp folder, and the unfinished output of each job that was
+    running, with the intermediate files beside it. Returns the number of items removed.
+    """
+    removed = 0
+    try:
+        names = os.listdir(config.TEMP_DIR)
+    except OSError:
+        names = []
+    for name in names:
+        if name.startswith("job_"):
+            shutil.rmtree(os.path.join(config.TEMP_DIR, name), ignore_errors=True)
+            removed += 1
+    settings = db.settings()
+    for job in db.list_jobs(list(ACTIVE), 1000, 0):
+        if job.get("kind") == "test":
+            continue  # test output lives in the work folder, already gone
+        try:
+            temp = temp_name(Pipeline(db, job, settings, None)._destination())
+        except Exception:
+            continue
+        for path in (temp, temp + ".audio"):
+            if os.path.isfile(path):
+                os.remove(path)
+                removed += 1
+        if os.path.isdir(temp + ".dyn"):
+            shutil.rmtree(temp + ".dyn", ignore_errors=True)
+            removed += 1
+    if removed:
+        log.info("Startup: removed %d leftover temp item(s) from an interrupted run", removed)
+    return removed
+
+
+def source_facts(info: MediaInfo) -> dict:
+    return {
+        "codec": info.codec, "width": info.width, "height": info.height, "bit_depth": info.bit_depth,
+        "fps": round(info.fps, 3), "duration": round(info.duration, 2), "video_bitrate": info.video_bitrate,
+        "hdr": info.hdr, "encoder_tag": info.video_encoder, "audio_tracks": len(info.audio), "subtitle_tracks": len(info.subtitles),
+        "attachments": info.attachments, "chapters": info.chapters,
+    }
+
+
 class Pipeline:
-    def __init__(self, db, job: dict, settings: dict, cancel):
+    def __init__(self, db, job: dict, settings: dict, cancel, enter_encode=None):
         self.db = db
+        # Called before the first full encode. Blocks until the encode stage has room, so that a file
+        # analyzed ahead of time waits its turn. None when nothing limits the stage.
+        self.enter_encode = enter_encode
+        self._in_encode = False
+        self._marked = ""
         self.job = job
         self.s = {**settings, **{k: v for k, v in job["options"].items() if k in config.DEFAULTS}}
         self.cancel = cancel
         # Test jobs measure and report. They never write to the library, the ledger or the savings totals.
         self.test = job.get("kind") == "test"
         self.test_full = self.test and job["options"].get("test_depth") == "full"
+        # Only conversions are remembered in the record of analyzed files. Tests and health checks leave it alone.
+        self.remember = job.get("kind", "convert") == "convert"
         self.detail: dict = {"test": {"depth": "full" if self.test_full else "samples"}} if self.test else {}
         self.workdir = os.path.join(config.TEMP_DIR, f"job_{job['id']}")
         self.temp_out = ""
         self._last_write = 0.0
+        self._carried: dynamic.Carried | None = None  # Dolby Vision / HDR10+ metadata lifted from the source
 
     # reporting ------------------------------------------------------------
     def report(self, status: str | None = None, progress: float | None = None, message: str | None = None, force: bool = True):
@@ -50,6 +150,10 @@ class Pipeline:
         fields: dict = {"detail": self.detail}
         if status is not None:
             fields["status"] = status
+            if status != self._marked:  # one mark per stage on the dashboard timeline
+                self._marked = status
+                telemetry.mark(status.capitalize(), self.job["id"])
+            log.info("Job %d %s: %s", self.job["id"], status, message or "")
         if progress is not None:
             fields["progress"] = round(progress, 4)
         if message is not None:
@@ -63,11 +167,12 @@ class Pipeline:
     # entry point ------------------------------------------------------------
     def run(self) -> None:
         job_id = self.job["id"]
+        log.info("Job %d started%s: %s", job_id, " (test)" if self.test else "", quote(self.job["path"]))
         try:
             os.makedirs(self.workdir, exist_ok=True)
             self._run()
         except Skip as exc:
-            if not self.test:
+            if self.remember:
                 self.db.ledger_put(self.job["path"], "kept", str(exc), __version__)
             self.db.update_job(job_id, status="skipped", message=str(exc), detail=self.detail, finished=time.time(), progress=1)
         except Cancelled:
@@ -76,7 +181,8 @@ class Pipeline:
             text = str(exc)
             if isinstance(exc, ToolError) and exc.stderr:
                 self.detail["error_output"] = exc.stderr
-            if not self.test:
+                log.error("Job %d tool output:\n%s", job_id, exc.stderr)
+            if self.remember:
                 self.db.ledger_put(self.job["path"], "failed", text, __version__)
             self.db.update_job(job_id, status="failed", message=text, detail=self.detail, finished=time.time())
         finally:
@@ -84,19 +190,34 @@ class Pipeline:
             shutil.rmtree(self.workdir, ignore_errors=True)
             if self.temp_out and os.path.exists(self.temp_out):
                 os.remove(self.temp_out)
+            if self.temp_out:
+                shutil.rmtree(self.temp_out + ".dyn", ignore_errors=True)
+            done = self.db.get_job(job_id) or {}
+            try:
+                learn.record(self.db, done, self.s)
+            except Exception:  # bookkeeping must never change a job's result
+                log.exception("Job %d: the outcome could not be recorded", job_id)
+            telemetry.mark({"done": "Finished", "skipped": "Kept", "failed": "Failed", "cancelled": "Cancelled"}.get(done.get("status"), "Ended"), job_id)
+            level = log.error if done.get("status") == "failed" else log.info
+            level("Job %d finished, %s: %s", job_id, done.get("status", "unknown"), done.get("message", ""))
 
     def _run(self) -> None:
         s, path = self.s, self.job["path"]
         codec = s["codec"]
         self.report("analyzing", 0, "Reading source")
         info = probe(path)
-        self.detail["source"] = {
-            "codec": info.codec, "width": info.width, "height": info.height, "bit_depth": info.bit_depth,
-            "fps": round(info.fps, 3), "duration": round(info.duration, 2), "video_bitrate": info.video_bitrate,
-            "hdr": info.hdr, "encoder_tag": info.video_encoder, "audio_tracks": len(info.audio), "subtitle_tracks": len(info.subtitles),
-            "attachments": info.attachments, "chapters": info.chapters,
-        }
+        self.detail["source"] = source_facts(info)
         self._check_supported(info, codec)
+        if s["hw_decode"]:
+            tested = hardware.gpu_decode()
+            info.gpu_decode, info.gpu_measure = tested["available"], tested["measure"]
+            self.detail["decode"] = {"encode": "GPU" if info.gpu_decode else "CPU", "measure": "GPU" if info.gpu_measure else "CPU", "self_test": tested["detail"]}
+        if s["source_check"] in ("quick", "thorough") and not self.test:
+            self.report("analyzing", 0, "Checking the source for damage" + (" (full decode)" if s["source_check"] == "thorough" else ""))
+            report = health.check(info, s["source_check"], self.cancel, self._stage_progress)
+            self.detail["health"] = report
+            if report["verdict"] == "damaged" and s["damaged_sources"] != "convert":
+                raise Skip("Source is damaged; original kept so the damage is not encoded into a new file. " + report["summary"].split(": ", 1)[1])
 
         content = s["content_override"]
         if content == "auto":
@@ -145,7 +266,10 @@ class Pipeline:
             budget = sample_bytes * (src_video_bytes + audio_saved - info.size * s["min_savings_pct"] / 100) / src_video_bytes
         self._no_saving = False
         for encoder in encoders:
-            best = self._search(encoder, samples, info, animation, budget)
+            start = learn.predict(self.db, info, content, encoder, s)
+            if start:
+                self.detail["learned_start"] = {"encoder": encoder, **start}
+            best = self._search(encoder, samples, info, animation, budget, start["q"] if start else None)
             if best is None:
                 continue
             predicted_video = src_video_bytes * best.sample_bytes / sample_bytes
@@ -153,7 +277,7 @@ class Pipeline:
             saving = 100 * (1 - predicted_total / info.size)
             self.detail["prediction"] = {"encoder": encoder, "config": best.candidate.label, "q": best.q,
                                          "predicted_size": int(predicted_total), "predicted_saving_pct": round(saving, 1),
-                                         "sample_vmaf": round(best.score.mean, 2)}
+                                         "sample_vmaf": round(best.score.mean, 2), "sample_p1": round(best.score.p1, 2)}
             self.detail.setdefault("timing", {})["search_seconds"] = round(time.time() - started, 1)
             if self.test and not self.test_full:
                 self.db.update_job(self.job["id"], status="done", progress=1, detail=self.detail, finished=time.time(),
@@ -161,6 +285,7 @@ class Pipeline:
                 return
             if saving < s["min_savings_pct"] and not self.test:
                 raise Skip(f"Predicted saving {saving:.1f}% is below the {s['min_savings_pct']:g}% threshold; original kept")
+            self._take_encode_place()
             outcome = self._encode_and_verify(info, best, plan)
             if outcome is True:
                 return
@@ -169,43 +294,25 @@ class Pipeline:
             raise Skip(f"No setting that meets the quality target would save {s['min_savings_pct']:g}% or more; original kept")
         raise Failed(f"Original kept: {last_reason}")
 
+    def _take_encode_place(self) -> None:
+        if self.enter_encode is None or self._in_encode:
+            return
+        waited = self.enter_encode(lambda: self.report("sampling", 1, "Analysis finished. Waiting for the file ahead to finish"))
+        self._in_encode = True
+        if waited >= 1:
+            self.detail.setdefault("timing", {})["wait_seconds"] = round(waited, 1)
+
     # stages -----------------------------------------------------------------
     def _check_supported(self, info: MediaInfo, codec: str) -> None:
-        if info.converted_by and not self.test:
-            raise Skip(f"Already converted by MediaConverter {info.converted_by}")
-        if info.hdr == "dv":
-            raise Skip("Dolby Vision is not supported yet; original kept so the dynamic metadata is not lost")
-        if info.hdr == "hdr10plus":
-            raise Skip("HDR10+ is not supported yet; original kept so the dynamic metadata is not lost")
-        if info.interlaced:
-            raise Skip("Interlaced video is not supported yet")
-        if info.bit_depth > 10:
-            raise Skip(f"{info.bit_depth}-bit video is not supported")
-        if info.codec == "av1" and codec == "hevc":
-            raise Skip("Source is AV1, which is already more efficient than HEVC")
-        if info.extra_video:
-            raise Skip("File has more than one video stream; original kept so none is dropped")
-        if self.s["skip_transcoded"] and info.codec in ("hevc", "av1") and previously_transcoded(info.video_encoder):
-            raise Skip(f"Already the product of a lossy transcode ({info.video_encoder}); a second generation would lose quality")
-        if info.codec == CODEC_NAMES[codec]:
-            if self.s["skip_same_codec"]:
-                raise Skip(f"Source is already {codec.upper()}")
-            pixels = info.width * info.height * (info.fps or 24)
-            bpp = info.video_bitrate / pixels if pixels else 0
-            floor = float(self.s["same_codec_min_bpp"])
-            if floor and bpp < floor:
-                raise Skip(f"Source is already {codec.upper()} at {bpp:.3f} bits per pixel, below the {floor:g} floor; little to gain")
-        if info.duration < 20:
-            raise Skip("Shorter than 20 seconds")
-        if info.video_bitrate <= 0:
-            raise Failed("could not determine the source video bitrate")
+        check_supported(info, {**self.s, "codec": codec}, self.test)
 
-    def _search(self, encoder: str, samples: list[str], info: MediaInfo, animation: bool, budget: float | None = None):
+    def _search(self, encoder: str, samples: list[str], info: MediaInfo, animation: bool, budget: float | None = None,
+                hint: int | None = None):
         s = self.s
         target, floor = s["vmaf_target"] + s["sample_margin"], s["vmaf_floor"]
         cands = candidates(encoder, s["search_depth"], animation)
         trials_done = [0]
-        expected = 5 + 3 * (len(cands) - 1)
+        expected = (3 if hint is not None else 5) + 3 * (len(cands) - 1)
 
         def on_trial(cand: Candidate, trial):
             trials_done[0] += 1
@@ -226,11 +333,11 @@ class Pipeline:
             try:
                 if first is None:
                     result = quality.search(samples, cand, info, self.workdir, target, floor, on_trial=on_trial,
-                                            on_step=on_step, cancel=self.cancel, max_bytes=budget)
+                                            on_step=on_step, cancel=self.cancel, max_bytes=budget, hint=hint)
                 else:  # later candidates only need the neighbourhood of the first answer
                     result = quality.search(samples, cand, info, self.workdir, target, floor, q_lo=first.q - 3,
-                                            q_hi=first.q + 4, q_start=first.q, on_trial=on_trial,
-                                            on_step=on_step, cancel=self.cancel, max_bytes=budget)
+                                            q_hi=first.q + 4, on_trial=on_trial, on_step=on_step, cancel=self.cancel,
+                                            max_bytes=budget, hint=first.q)
             except ToolError as exc:
                 self.detail["search"].append({"encoder": encoder, "config": cand.label, "error": (exc.stderr or str(exc)).splitlines()[-1:]})
                 continue
@@ -245,9 +352,8 @@ class Pipeline:
         return best
 
     def _temp_path(self, dest: str) -> str:
-        folder, name = os.path.split(dest)
-        os.makedirs(folder, exist_ok=True)
-        return os.path.join(folder, f".{name}.vcpart")
+        os.makedirs(os.path.dirname(dest), exist_ok=True)
+        return temp_name(dest)
 
     def _destination(self) -> str:
         src = self.job["path"]
@@ -265,18 +371,32 @@ class Pipeline:
         s, cand, spec = self.s, best.candidate, best.candidate.spec
         dest = self._destination()
         self.temp_out = self._temp_path(dest)
+        log.info("Job %d writing to %s", self.job["id"], quote(dest))
         q = best.q
         for attempt in range(1, int(s["max_attempts"]) + 1):
+            if dynamic.present(info) and self._carried is None:
+                # Read once, before the first full encode: if it cannot be read there is no point encoding.
+                self.report("analyzing", 0, f"Reading {dynamic.describe(info)} metadata from the source")
+                self._carried = dynamic.extract(info, os.path.join(self.workdir, "dynamic"), self.cancel)
+                self.detail["dynamic_hdr"] = {"kind": dynamic.describe(info), "dolby_vision_frames": self._carried.rpu_frames,
+                                              "hdr10plus_frames": self._carried.hdr10plus_frames}
             self.report("encoding", 0, f"Encoding with {spec.label}, q {q} (attempt {attempt})")
             t0 = time.time()
             self._encode_full(info, cand, q, plan)
             t1 = time.time()
             self._check_audio(info, plan)
+            carrying = 0.0
+            if self._carried is not None:
+                t2 = time.time()
+                self.report("encoding", 1, f"Putting the {dynamic.describe(info)} metadata into the encoded video")
+                dynamic.inject(self.temp_out, self._carried, self.cancel)
+                carrying = time.time() - t2
+                self.detail.setdefault("timing", {})["metadata_seconds"] = round(carrying, 1)
             sub, coverage = self._coverage(best, attempt)
             self.report("verifying", 0, f"Verifying output, {coverage.split(':')[0]}")
             checks, score = self._verify(info, plan, sub, coverage)
             timing = self.detail.setdefault("timing", {})
-            timing["encode_seconds"], timing["verify_seconds"] = round(t1 - t0, 1), round(time.time() - t1, 1)
+            timing["encode_seconds"], timing["verify_seconds"] = round(t1 - t0, 1), round(time.time() - t1 - carrying, 1)
             if info.frames and t1 > t0:
                 timing["encode_fps"] = round(info.frames / (t1 - t0), 1)
             out_size = os.path.getsize(self.temp_out)
@@ -395,7 +515,26 @@ class Pipeline:
                     cmd += [f"-metadata:s:{spec_}", f"{tag}="]
         # passthrough: a track is marked default only when the source marked it, instead of the muxer guessing
         cmd += ["-max_muxing_queue_size", "4096", "-default_mode", "passthrough", "-f", "matroska", self.temp_out]
-        run_ffmpeg(cmd, duration=info.duration, on_progress=self._stage_progress, cancel=self.cancel)
+        errors = ErrorLines()
+        run_ffmpeg(cmd, duration=info.duration, on_progress=self._stage_progress, cancel=self.cancel, errors=errors)
+        self._source_read(errors, hardware_decode="-hwaccel" in va.pre_input)
+
+    def _source_read(self, errors: ErrorLines, hardware_decode: bool) -> None:
+        """Act on what the decoder reported while the whole source was read for the encode."""
+        if hardware_decode:
+            # A hardware decoder conceals damage without reporting it, and what it does print is
+            # about the hardware. Its silence proves nothing and its messages are not about the file.
+            self.detail["source_health"] = {"depth": "conversion", "decoder": "hardware", "verdict": "unknown", "damage": [], "timestamps": [],
+                                            "notes": [], "summary": "Not checked during the encode: the GPU decoder does not report damaged data"}
+            return
+        report = health.during_conversion(errors, "software")
+        self.detail["source_health"] = report or {"depth": "conversion", "decoder": "software", "verdict": "healthy", "damage": [], "timestamps": [],
+                                                  "notes": [], "summary": "Healthy: the decoder reported nothing while reading the whole file"}
+        if report and report["verdict"] == "damaged":
+            log.warning("Job %d source is damaged: %s", self.job["id"], report["summary"])
+            if self.s["damaged_sources"] != "convert" and not self.test:
+                raise Skip("Source is damaged; original kept so the damage is not encoded into a new file. "
+                           + report["summary"].split(": ", 1)[1])
 
     def _verify(self, info: MediaInfo, plan: list[dict], sub: int = 1, coverage: str = "every frame"):
         s = self.s
@@ -423,6 +562,11 @@ class Pipeline:
         check("subtitle tracks", len(out.subtitles) == len(info.subtitles), f"{len(out.subtitles)} of {len(info.subtitles)}")
         check("attachments", out.attachments == info.attachments, f"{out.attachments} of {info.attachments}")
         check("chapters", out.chapters == info.chapters, f"{out.chapters} of {info.chapters}")
+        if self._carried is not None:
+            if info.hdr == "dv":
+                check("Dolby Vision signalling", (out.hdr, out.dv_profile, out.dv_compat) == ("dv", info.dv_profile, info.dv_compat),
+                      f"profile {out.dv_profile}.{out.dv_compat}" if out.hdr == "dv" else "missing")
+            checks.extend(dynamic.verify(self.temp_out, self._carried, os.path.join(self.workdir, "dynamic"), self.cancel))
         if info.hdr != "sdr":
             check("HDR signalling", (out.color_transfer, out.color_primaries) == (info.color_transfer, info.color_primaries),
                   f"{out.color_transfer}/{out.color_primaries}")
@@ -446,8 +590,23 @@ class Pipeline:
         return checks, score
 
     def _finalize(self, info: MediaInfo, dest: str, out_size: int, cand: Candidate, q: int, score) -> None:
-        src = info.path
         self.report("finalizing", 0, "Moving output into place")
+        self._place(info.path, dest)
+        src = info.path
+        # Record both names so neither the output nor (in folder mode) the untouched source is analyzed again.
+        self.db.ledger_put(dest, "converted", "", __version__)
+        if os.path.exists(src) and os.path.abspath(src) != os.path.abspath(dest):
+            self.db.ledger_put(src, "converted", f"output at {dest}", __version__)
+        self.db.record_saving(dest, self.job["root"], info.size, out_size)
+        self.detail["result"] = {"encoder": cand.encoder, "config": cand.label, "q": q,
+                                 "vmaf_mean": round(score.mean, 2), "vmaf_p1": round(score.p1, 2),
+                                 "saving_pct": round(100 * (1 - out_size / info.size), 1)}
+        self.db.update_job(self.job["id"], status="done", progress=1, output_size=out_size, output_path=dest,
+                           message=f"Verified, {100 * (1 - out_size / info.size):.0f}% smaller", detail=self.detail,
+                           finished=time.time())
+
+    def _place(self, src: str, dest: str) -> None:
+        """Move the finished temp file to its destination: the output folder, or over the original."""
         try:
             st = os.stat(src)
         except OSError as exc:
@@ -475,14 +634,44 @@ class Pipeline:
         else:
             os.replace(self.temp_out, dest)
         self.temp_out = ""
-        # Record both names so neither the output nor (in folder mode) the untouched source is analyzed again.
-        self.db.ledger_put(dest, "converted", "", __version__)
-        if os.path.exists(src) and os.path.abspath(src) != os.path.abspath(dest):
-            self.db.ledger_put(src, "converted", f"output at {dest}", __version__)
-        self.db.record_saving(dest, self.job["root"], info.size, out_size)
-        self.detail["result"] = {"encoder": cand.encoder, "config": cand.label, "q": q,
-                                 "vmaf_mean": round(score.mean, 2), "vmaf_p1": round(score.p1, 2),
-                                 "saving_pct": round(100 * (1 - out_size / info.size), 1)}
-        self.db.update_job(self.job["id"], status="done", progress=1, output_size=out_size, output_path=dest,
-                           message=f"Verified, {100 * (1 - out_size / info.size):.0f}% smaller", detail=self.detail,
-                           finished=time.time())
+
+
+class HealthCheck(Pipeline):
+    """A health check job: read or decode the whole file, report, and repair container faults when asked to."""
+
+    def _run(self) -> None:
+        options, path = self.job["options"], self.job["path"]
+        depth = "thorough" if options.get("check_depth") == "thorough" else "quick"
+        self.report("analyzing", 0, "Reading source")
+        try:
+            info = probe(path)
+        except Exception as exc:
+            report = {"depth": depth, "verdict": "unreadable", "damage": [{"message": str(exc)[:300], "count": 1, "near": None}],
+                      "timestamps": [], "notes": []}
+            report["summary"] = health.describe(report)
+            self.detail["health"] = report
+            self.db.update_job(self.job["id"], status="done", progress=1, message=report["summary"], detail=self.detail, finished=time.time())
+            return
+        self.detail["source"] = source_facts(info)
+        self._take_encode_place()  # a full decode is as heavy as an encode; one at a time
+        self.report("verifying", 0, "Decoding the whole file" if depth == "thorough" else "Reading every packet")
+        report = health.check(info, depth, self.cancel, self._stage_progress)
+        self.detail["health"] = report
+        dest, size = "", 0
+        if report["verdict"] == "repairable" and options.get("check_repair"):
+            dest = self._destination()
+            self.temp_out = self._temp_path(dest)
+            self.report("finalizing", 0, "Rewriting the file without re-encoding")
+            rows = health.repair(info, self.temp_out, depth, self.cancel, self._stage_progress)
+            self.detail["checks"] = rows
+            if all(r["ok"] for r in rows):
+                size = os.path.getsize(self.temp_out)
+                self._place(path, dest)
+                report["verdict"] = "repaired"
+                report["summary"] = health.describe(report)
+            else:
+                failed = ", ".join(r["name"] for r in rows if not r["ok"])
+                report["summary"] += f". A repair was written but did not pass its checks ({failed}); original kept"
+                dest = ""
+        self.db.update_job(self.job["id"], status="done", progress=1, message=report["summary"], detail=self.detail,
+                           output_path=dest, output_size=size, finished=time.time())

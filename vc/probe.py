@@ -75,6 +75,9 @@ class MediaInfo:
     frames: int = 0
     hdr: str = "sdr"  # sdr | hdr10 | hdr10plus | hlg | dv
     dv_profile: int = 0
+    dv_compat: int = 0  # base layer compatibility: 1 HDR10, 2 SDR, 4 HLG, 0 none
+    dv_el: bool = False  # an enhancement layer is present (profile 7)
+    hdr10plus: bool = False  # HDR10+ dynamic metadata present; can accompany Dolby Vision
     has_static_hdr_metadata: bool = False
     audio: list[AudioStream] = field(default_factory=list)
     subtitles: list[dict] = field(default_factory=list)
@@ -85,6 +88,9 @@ class MediaInfo:
     video_encoder: str = ""  # ENCODER tag of the video stream, e.g. "Lavc60.31.102 hevc_nvenc"
     data_streams: int = 0
     converted_by: str = ""  # value of the VC_VERSION tag when present
+    # Set per job, not read from the file: decode on the GPU while encoding, and while measuring.
+    gpu_decode: bool = False
+    gpu_measure: bool = False
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -110,6 +116,12 @@ def _tag(tags: dict, *names: str) -> str:
         if name.lower() in lowered:
             return str(lowered[name.lower()])
     return ""
+
+
+def _language(tags: dict) -> str:
+    """Track language, with "undetermined" read as none: MP4 writes "und" where Matroska writes nothing."""
+    value = _tag(tags, "language")
+    return "" if value.lower() == "und" else value
 
 
 def probe(path: str) -> MediaInfo:
@@ -157,20 +169,22 @@ def probe(path: str) -> MediaInfo:
             for sd in s.get("side_data_list", []):
                 if "DOVI" in sd.get("side_data_type", ""):
                     info.hdr, info.dv_profile = "dv", _int(sd.get("dv_profile"))
+                    info.dv_compat = _int(sd.get("dv_bl_signal_compatibility_id"))
+                    info.dv_el = bool(_int(sd.get("el_present_flag")))
         elif kind == "audio":
             a = AudioStream(
                 index=s["index"], codec=s.get("codec_name", ""), profile=s.get("profile", ""),
                 channels=_int(s.get("channels")), layout=s.get("channel_layout", ""),
                 sample_rate=_int(s.get("sample_rate")),
                 bitrate=_int(s.get("bit_rate")) or _int(_tag(tags, "BPS")),
-                language=_tag(tags, "language"), title=_tag(tags, "title"),
+                language=_language(tags), title=_tag(tags, "title"),
                 flags=",".join(k for k in AUDIO_FLAGS if disp.get(k)),
             )
             known_audio_bits += a.bitrate
             info.audio.append(a)
         elif kind == "subtitle":
             info.subtitles.append({"index": s["index"], "codec": s.get("codec_name", ""),
-                                   "language": _tag(tags, "language"), "title": _tag(tags, "title")})
+                                   "language": _language(tags), "title": _tag(tags, "title")})
         elif kind == "attachment":
             info.attachments += 1
         else:
@@ -211,7 +225,9 @@ def _inspect_first_frame(info: MediaInfo) -> None:
             kind = sd.get("side_data_type", "")
             if "Mastering display" in kind or "Content light level" in kind:
                 info.has_static_hdr_metadata = True
-            if "2094-40" in kind and info.hdr == "hdr10":
-                info.hdr = "hdr10plus"
+            if "2094-40" in kind:
+                info.hdr10plus = True
+                if info.hdr == "hdr10":
+                    info.hdr = "hdr10plus"
             if "Dolby Vision" in kind and info.hdr != "dv":
                 info.hdr = "dv"

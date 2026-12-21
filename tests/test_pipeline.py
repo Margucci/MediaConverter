@@ -145,3 +145,59 @@ def test_rejected_audio_is_replaced_with_the_original_track(env, monkeypatch):
     assert [(a.language, a.flags) for a in result.audio] == [(a.language, a.flags) for a in source.audio]
     assert (len(result.subtitles), result.attachments) == (len(source.subtitles), source.attachments)
     assert job["detail"]["audio_plan"][0]["action"] == "copy"
+
+
+def test_the_second_file_is_analyzed_during_the_first_encode_and_encodes_after_it(env, monkeypatch):
+    import shutil
+    import time
+    from vc.db import Database
+    from vc.pipeline import Pipeline
+    from vc.worker import Manager
+    src, out, _ = env
+    second = src.with_name("Episode 02.mkv")
+    shutil.copy(src, second)
+    db = Database()
+    db.update_settings({"search_depth": "fast", "sample_seconds": 3, "hardware": "cpu", "output_dir": str(out)})
+    first_id, second_id = db.add_job(str(src)), db.add_job(str(second))
+
+    inside, most, lock, real = [0], [0], threading.Lock(), Pipeline._encode_and_verify
+
+    def watched(self, *args):
+        with lock:
+            inside[0] += 1
+            most[0] = max(most[0], inside[0])
+        try:
+            time.sleep(2)  # long enough for the manager to start the next file
+            return real(self, *args)
+        finally:
+            with lock:
+                inside[0] -= 1
+    monkeypatch.setattr(Pipeline, "_encode_and_verify", watched)
+
+    manager = Manager(db)
+    manager.start()
+    try:
+        deadline = time.time() + 240
+        while time.time() < deadline and not all(db.get_job(i)["status"] in ("done", "skipped", "failed") for i in (first_id, second_id)):
+            time.sleep(0.2)
+    finally:
+        manager.stop()
+    first, later = db.get_job(first_id), db.get_job(second_id)
+    assert first["status"] == "done" and later["status"] == "done", (first["message"], later["message"])
+    assert later["started"] < first["finished"], "the second file started while the first was still encoding"
+    assert most[0] == 1, "two files were never in the encode stage together"
+
+
+def test_an_mp4_source_without_track_languages_converts_and_verifies(tmp_path, monkeypatch):
+    # MP4 reports an unset language as "und", Matroska as nothing: the same track must not read as changed.
+    media, cfg = tmp_path / "media" / "Clips", tmp_path / "cfg"
+    media.mkdir(parents=True)
+    monkeypatch.setattr(config, "DATA_DIR", str(cfg))
+    monkeypatch.setattr(config, "TEMP_DIR", str(cfg / "tmp"))
+    monkeypatch.setattr(config, "MEDIA_ROOTS", [str(tmp_path / "media")])
+    src = media / "clip.mp4"
+    subprocess.run([FFMPEG, "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=320x180:r=24:d=24", "-f", "lavfi", "-i", "sine=f=440:d=24",
+                    "-c:v", "libx264", "-preset", "veryfast", "-b:v", "3M", "-c:a", "aac", str(src)], check=True)
+    _, job = run_job(src, {"output_dir": str(tmp_path / "out")})
+    assert job["status"] == "done", job["message"]
+    assert all(c["ok"] for c in job["detail"]["checks"]), [c for c in job["detail"]["checks"] if not c["ok"]]

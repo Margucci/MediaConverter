@@ -77,17 +77,31 @@ def test_earlier_transcodes_are_recognised():
     assert not previously_transcoded("") and not previously_transcoded("mkvmerge v58.0.0")
 
 
-def test_test_set_covers_every_kind_before_repeating():
+def test_test_set_is_balanced_even_when_one_codec_dominates():
     import random
+    from collections import Counter
     from vc import testbench
-    kinds = [dict(codec="h264", height=1080, width=1920, video_bitrate=8_000_000),
-             dict(codec="hevc", height=2160, width=3840, video_bitrate=50_000_000, hdr="hdr10"),
-             dict(codec="hevc", height=1080, width=1920, video_bitrate=7_000_000, video_encoder="Lavc60 hevc_nvenc")]
-    infos = [info(path=f"/media/{k}_{n}.mkv", **kind) for k, kind in enumerate(kinds) for n in range(20)]
-    picked = testbench.choose(infos, 6, random.Random(1))
-    groups = [group for _, group in picked]
-    assert len(picked) == 6 and len(set(groups[:3])) == 3 and len(set(groups)) == 3
-    assert any("transcode" in g for g in groups) and any("2160p · HDR10 · high bitrate" in g for g in groups)
+    rng = random.Random(7)
+    # A library that is nine tenths HEVC in more than fifty varieties, like a real one. The old
+    # selection served the varieties holding the most data first and never reached the rest.
+    infos = []
+    for n in range(900):
+        infos.append(info(path=f"/media/hevc_{n}.mkv", codec="hevc", size=rng.randint(5, 60) * 10**9,
+                          height=rng.choice([2160, 1080, 720]), width=rng.choice([3840, 1920, 1280]),
+                          video_bitrate=rng.choice([2, 8, 20, 60]) * 10**6, hdr=rng.choice(["sdr", "hdr10", "hdr10plus", "dv"]),
+                          video_encoder=rng.choice(["", "Lavc60 hevc_nvenc"]),
+                          audio=[track(rng.choice(["truehd", "eac3", "flac"]), 6)]))
+    infos += [info(path=f"/media/h264_{n}.mkv", codec="h264", size=10**9, height=1080, width=1920, video_bitrate=8_000_000, audio=[track("aac")]) for n in range(80)]
+    infos += [info(path=f"/media/xvid_{n}.avi", codec="mpeg4", size=7 * 10**8, height=480, width=720, video_bitrate=1_200_000, audio=[track("mp3")]) for n in range(20)]
+    picked = testbench.choose(infos, 50, random.Random(1))
+    codecs = Counter(group.split(" · ")[0] for _, group in picked)
+    assert len(picked) == 50 and len({i.path for i, _ in picked}) == 50
+    assert set(codecs) == {"HEVC", "H.264", "MPEG-4"} and min(codecs.values()) >= 8, codecs
+    labels = " | ".join(group for _, group in picked)
+    for wanted in ("2160p", "1080p", "720p", "SD", "SDR", "HDR10", "HDR10+", "Dolby Vision", "transcode", "original",
+                   "high bitrate", "low bitrate", "lossless audio", "lossy audio"):
+        assert wanted in labels, wanted
+    assert testbench.choose(infos[:3], 10, random.Random(1)).__len__() == 3, "never more than there is"
 
 
 def test_automatic_audio_applies_only_above_the_threshold():
@@ -143,3 +157,338 @@ def test_search_stops_when_no_passing_setting_could_save_space(monkeypatch, tmp_
 def test_extended_depth_sits_between_balanced_and_thorough():
     counts = [len(candidates("hevc_nvenc", d, False)) for d in ("fast", "balanced", "extended", "thorough")]
     assert counts == [1, 2, 3, 5]
+
+
+def test_dynamic_hdr_support_is_limited_to_what_can_be_proven(monkeypatch):
+    from vc import dynamic
+    monkeypatch.setattr(dynamic, "installed", lambda tool: True)
+    hdr = dict(codec="hevc", color_transfer="smpte2084")
+    p81 = info(hdr="dv", dv_profile=8, dv_compat=1, **hdr)
+    assert dynamic.present(p81) and dynamic.unsupported(p81, "hevc") is None
+    assert dynamic.unsupported(info(hdr="hdr10plus", hdr10plus=True, **hdr), "hevc") is None
+    assert dynamic.describe(info(hdr="dv", dv_profile=8, dv_compat=1, hdr10plus=True, **hdr)) == "Dolby Vision and HDR10+"
+    assert "AV1" in dynamic.unsupported(p81, "av1")
+    assert "profile 7" in dynamic.unsupported(info(hdr="dv", dv_profile=7, dv_compat=6, dv_el=True, **hdr), "hevc")
+    assert "profile 5" in dynamic.unsupported(info(hdr="dv", dv_profile=5, **hdr), "hevc")
+    assert "8.4" in dynamic.unsupported(info(hdr="dv", dv_profile=8, dv_compat=4, **hdr), "hevc")
+    assert not dynamic.present(info(hdr="hdr10", **hdr))
+    monkeypatch.setattr(dynamic, "installed", lambda tool: "dovi" not in tool)
+    assert "dovi_tool" in dynamic.unsupported(p81, "hevc") and dynamic.unsupported(info(hdr="hdr10plus", hdr10plus=True, **hdr), "hevc") is None
+
+
+def test_startup_removes_what_an_interrupted_job_left_behind(tmp_path, monkeypatch):
+    from vc import config
+    from vc.db import Database
+    from vc.pipeline import purge_leftovers
+    monkeypatch.setattr(config, "DATA_DIR", str(tmp_path / "cfg"))
+    monkeypatch.setattr(config, "TEMP_DIR", str(tmp_path / "cfg" / "tmp"))
+    media, out = tmp_path / "media" / "Show", tmp_path / "out" / "Show"
+    media.mkdir(parents=True), out.mkdir(parents=True)
+    (media / "Episode 01.mp4").write_bytes(b"source")
+    (media / "Episode 02.mp4").write_bytes(b"source")
+    db = Database()
+    db.update_settings({"output_dir": str(tmp_path / "out")})
+    running = db.add_job(str(media / "Episode 01.mp4"), root=str(tmp_path / "media"))
+    db.add_job(str(media / "Episode 02.mp4"), root=str(tmp_path / "media"))  # still queued: nothing of its own to remove
+    db.update_job(running, status="encoding")
+    work = tmp_path / "cfg" / "tmp" / f"job_{running}"
+    (work / "samples").mkdir(parents=True)
+    (work / "samples" / "s0.mkv").write_bytes(b"x")
+    partial = out / ".Episode 01.mkv.vcpart"
+    partial.write_bytes(b"half an encode")
+    (out / ".Episode 01.mkv.vcpart.dyn").mkdir()
+    (out / ".Episode 01.mkv.vcpart.dyn" / "video.hevc").write_bytes(b"x")
+    finished = out / "Episode 00.mkv"
+    finished.write_bytes(b"a finished output")
+    assert purge_leftovers(db) == 3
+    assert not work.exists() and not partial.exists() and not (out / ".Episode 01.mkv.vcpart.dyn").exists()
+    assert finished.exists() and (media / "Episode 01.mp4").exists() and (media / "Episode 02.mp4").exists()
+    assert purge_leftovers(db) == 0
+
+
+def test_a_hinted_search_reaches_the_same_answer_in_fewer_trials(monkeypatch, tmp_path):
+    last_q = [0]
+
+    def encode(src, dst, cand, q, info, cancel=None):
+        last_q[0] = q
+        open(dst, "w").close()
+        return 4000 - 100 * q
+    monkeypatch.setattr(quality, "encode_video_only", encode)
+    monkeypatch.setattr(quality, "vmaf_frames", lambda *a, **k: [100.0 - last_q[0]] * 200)
+    cand = candidates("libx265", "fast", False)[0]          # q range 12 to 30
+    plain = quality.search(["s"], cand, info(), str(tmp_path), 85.0, 0.0)
+    assert plain.q == 15
+    # Whatever the hint, right, near, far or outside the range, the answer is the one the plain search finds.
+    for hint in range(5, 40):
+        hinted = quality.search(["s"], cand, info(), str(tmp_path), 85.0, 0.0, hint=hint)
+        assert hinted.q == 15, hint
+        if abs(hint - 15) <= 1:
+            assert len(hinted.trials) <= 3 < len(plain.trials), (hint, len(hinted.trials))
+        if abs(hint - 15) <= 2:
+            assert len(hinted.trials) <= len(plain.trials) + 1, (hint, len(hinted.trials))
+    # The extremes still resolve: nothing passes, or everything does.
+    assert not quality.search(["s"], cand, info(), str(tmp_path), 99.0, 0.0, hint=20).reached
+    assert quality.search(["s"], cand, info(), str(tmp_path), 10.0, 0.0, hint=20).q == cand.spec.q_max
+
+
+def _finished(n, q, **over):
+    job = {"id": n, "kind": "convert", "status": "done", "message": "Verified, 50% smaller", "root": "/media/TV", "finished": 1_800_000_000 + n,
+           "source_size": 4_000_000_000, "output_size": 2_000_000_000,
+           "detail": {"source": {"codec": "h264", "width": 1920, "height": 1080, "hdr": "sdr", "fps": 23.976, "duration": 1440.0, "video_bitrate": 8_000_000},
+                      "content": "live_action", "search": [{"trials": [1, 2, 3, 4, 5]}],
+                      "prediction": {"encoder": "hevc_nvenc", "config": "5 B-frames", "q": q, "sample_vmaf": 97.0, "sample_p1": 93.5},
+                      "attempts": [{"vmaf": {"mean": 96.8, "p1": 92.4}}],
+                      "result": {"encoder": "hevc_nvenc", "config": "5 B-frames", "q": q, "vmaf_mean": 96.8, "vmaf_p1": 92.4},
+                      "timing": {"search_seconds": 60, "encode_seconds": 300, "verify_seconds": 240, "encode_fps": 115.0}}}
+    job.update(over)
+    if job["status"] != "done":  # in these examples the file was turned away before any search
+        for key in ("prediction", "result", "attempts", "search"):
+            del job["detail"][key]
+    return job
+
+
+def test_the_search_start_is_learned_from_similar_files_and_statistics_can_be_reset(tmp_path, monkeypatch):
+    from vc import config, learn
+    from vc.db import Database
+    monkeypatch.setattr(config, "DATA_DIR", str(tmp_path))
+    db = Database()
+    settings = db.settings()
+    new_file = info(codec="h264", video_bitrate=8_500_000)
+    assert learn.predict(db, new_file, "live_action", "hevc_nvenc", settings) is None, "no history: the fixed start is used"
+    for n, q in enumerate([22, 23, 23]):
+        learn.record(db, _finished(n, q), settings)
+    learn.record(db, _finished(9, 27, kind="test", status="done"), settings)  # a Test bench result counts too
+    start = learn.predict(db, new_file, "live_action", "hevc_nvenc", settings)
+    assert start == {"q": 23, "based_on": 3, "lowest": 22, "highest": 23}, "the three that agree decide; the outlier at 27 does not"
+    # Not similar: another encoder, another codec, another resolution, HDR, a far lower bitrate, or other quality demands.
+    assert learn.predict(db, new_file, "live_action", "libx265", settings) is None
+    assert learn.predict(db, info(codec="hevc", video_bitrate=8_500_000), "live_action", "hevc_nvenc", settings) is None
+    assert learn.predict(db, info(codec="h264", width=3840, height=2160, video_bitrate=34_000_000), "live_action", "hevc_nvenc", settings) is None
+    assert learn.predict(db, info(codec="h264", video_bitrate=8_500_000, hdr="hdr10"), "live_action", "hevc_nvenc", settings) is None
+    assert learn.predict(db, info(codec="h264", video_bitrate=2_000_000), "live_action", "hevc_nvenc", settings) is None
+    assert learn.predict(db, new_file, "live_action", "hevc_nvenc", {**settings, "vmaf_target": 94.0}) is None
+    assert learn.predict(db, new_file, "live_action", "hevc_nvenc", {**settings, "learned_start": False}) is None
+    # Files of the same content type decide when there are enough of them.
+    for n, q in enumerate([18, 18, 19]):
+        job = _finished(20 + n, q)
+        job["detail"]["content"] = "animation"
+        learn.record(db, job, settings)
+    assert learn.predict(db, new_file, "animation", "hevc_nvenc", settings)["q"] == 18
+    assert learn.predict(db, new_file, "live_action", "hevc_nvenc", settings)["q"] == 23
+
+    learn.record(db, _finished(30, 0, status="skipped", message="Predicted saving 4.0% is below the 10% threshold; original kept", output_size=0), settings)
+    learn.record(db, _finished(31, 0, status="failed", message="Verification failed: duration (1s vs 2s)", output_size=0), settings)
+    learn.record(db, _finished(32, 0, status="cancelled"), settings)
+    stats = learn.statistics(db)
+    totals = stats["totals"]
+    assert (totals["processed"], totals["converted"], totals["kept"], totals["failed"]) == (8, 6, 1, 1), "tests and cancelled jobs are not counted"
+    assert totals["saved_bytes"] == 6 * 2_000_000_000 and totals["saved_pct"] == 50.0 and totals["vmaf_mean"] == 96.8
+    assert stats["by_codec"][0]["name"] == "h264" and stats["by_resolution"][0]["name"] == "1080p" and stats["by_root"][0]["name"] == "/media/TV"
+    assert {(r["status"], r["category"]) for r in stats["reasons"]} == {("skipped", "Saving below the minimum"), ("failed", "Verification failed")}
+    assert stats["encoders"][0] == {"name": "hevc_nvenc · 5 B-frames", "files": 6, "median_q": 20.5, "fps": 115.0, "saved_bytes": 12_000_000_000}
+    group = stats["learned"]["groups"][0]
+    assert stats["learned"]["files"] == 7 and stats["learned"]["from_tests"] == 1 and group["usable"] and group["p1_gap"] == 1.1
+
+    # Resetting the counters empties the statistics and the dashboard total, and leaves the learned data alone.
+    db.record_saving("/media/TV/a.mkv", "/media/TV", 4_000_000_000, 2_000_000_000)
+    assert db.stats()["saved_bytes"] == 2_000_000_000
+    db.set_meta("stats_since", 1_900_000_000)
+    assert learn.statistics(db)["totals"]["processed"] == 0 and learn.statistics(db)["learned"]["files"] == 7
+    assert learn.predict(db, new_file, "live_action", "hevc_nvenc", settings)["q"] == 23
+    # Resetting the learned data is separate.
+    db.set_meta("learning_since", 1_900_000_000)
+    assert learn.predict(db, new_file, "live_action", "hevc_nvenc", settings) is None and learn.statistics(db)["learned"]["files"] == 0
+    # Similar files that needed very different levels give no start: a wrong start costs more trials than it saves.
+    for n, q in enumerate([14, 20, 26, 31]):
+        learn.record(db, _finished(40 + n, q, finished=1_900_000_100 + n), settings)
+    assert learn.predict(db, new_file, "live_action", "hevc_nvenc", settings) is None
+
+
+def test_every_skip_and_failure_message_has_a_category():
+    from vc import learn
+    for status, needle, label in learn.CATEGORIES:
+        assert learn.categorize(status, f"x {needle} y") in {label, *[l for s, n, l in learn.CATEGORIES if s == status]}
+    assert learn.categorize("skipped", "Dolby Vision and HDR10+ source; original kept so the dynamic metadata is not lost.") == "Dolby Vision or HDR10+ left untouched"
+    assert learn.categorize("skipped", "Source is already HEVC at 0.050 bits per pixel, below the 0.18 floor; little to gain") == "Below the bitrate floor (by setting)"
+    assert learn.categorize("failed", "Original kept: hevc_nvenc did not reach the quality target on the full file") == "Quality target not reached"
+    assert learn.categorize("failed", "ffmpeg exited with code 1") == "Error" and learn.categorize("done", "") == "Converted"
+
+
+def test_the_queue_can_run_the_biggest_expected_saving_first(tmp_path, monkeypatch):
+    from vc import config, learn
+    from vc.db import Database
+    monkeypatch.setattr(config, "DATA_DIR", str(tmp_path / "cfg"))
+    db = Database()
+    settings = db.settings()
+    h264 = {"codec": "h264", "width": 1920, "height": 1080, "hdr": "sdr", "bpp": 0.16, "skip": ""}
+    hevc = {"codec": "hevc", "width": 3840, "height": 2160, "hdr": "hdr10", "bpp": 0.04, "skip": ""}
+    files = {"small h264": (1_000_000, h264), "large hevc": (3_000_000, hevc), "mid h264": (2_000_000, h264),
+             "untouched": (9_000_000, {**hevc, "skip": "Dolby Vision source; original kept"}), "not looked at": (8_000_000, None)}
+    ids = {}
+    for name, (size, facts) in files.items():
+        path = tmp_path / f"{name}.mkv"
+        with open(path, "wb") as f:
+            f.truncate(size)
+        ids[name] = db.add_job(str(path))
+        if facts:
+            db.update_job(ids[name], facts=facts)
+
+    def rank():
+        table = learn.saving_table(db, settings)
+        db.set_estimates({j["id"]: learn.expected_saving(table, j["facts"], j["source_size"]) for j in db.waiting(looked_at=True)})
+        return [next(n for n, i in ids.items() if i == j["id"]) for j in db.list_jobs(["queued"], order="savings")]
+
+    assert [j["id"] for j in db.list_jobs(["queued"])] == sorted(ids.values()), "the default is the order added"
+    assert rank() == ["large hevc", "mid h264", "small h264", "untouched", "not looked at"], "no history: by size, untouched files last"
+    # History: H.264 at this bitrate halves; low-bitrate 2160p HEVC is kept as it is.
+    for n in range(3):
+        learn.record(db, _finished(n, 23), settings)
+        learn.record(db, _finished(10 + n, 0, status="skipped", message="Predicted saving 2.0% is below the 10% threshold; original kept",
+                                   detail={"source": {"codec": "hevc", "width": 3840, "height": 2160, "hdr": "hdr10", "fps": 23.976,
+                                                      "duration": 7200.0, "video_bitrate": 8_000_000},
+                                           "content": "live_action", "prediction": {"predicted_size": 3_900_000_000},
+                                           "result": {}, "attempts": [], "search": []}), settings)
+    assert rank() == ["mid h264", "small h264", "large hevc", "untouched", "not looked at"], "history outranks size"
+    assert db.get_job(ids["mid h264"])["estimate"] == 1_000_000 and db.get_job(ids["large hevc"])["estimate"] == 0
+    assert db.claim_next("savings")["id"] == ids["mid h264"] and db.claim_next("added")["id"] == ids["small h264"]
+    db.forget_estimates()
+    assert all(j["estimate"] is None and j["facts"] is None for j in db.list_jobs(["queued"]))
+
+
+def test_the_next_file_is_analyzed_while_the_current_one_encodes(tmp_path, monkeypatch):
+    import threading
+    import pytest
+    from vc import config
+    from vc.db import Database
+    from vc.tools import Cancelled
+    from vc.worker import Manager
+    monkeypatch.setattr(config, "DATA_DIR", str(tmp_path))
+    manager = Manager(Database())
+    on, off = {"concurrency": 1, "lookahead": True}, {"concurrency": 1, "lookahead": False}
+    assert manager._room(on)
+    manager._running[1] = threading.Event()
+    assert not manager._room(on), "the first file is still being analyzed"
+    assert manager._enter_encode(1, manager._running[1], lambda: None) < 1
+    assert manager._room(on) and not manager._room(off), "it reached its encode stage: one more may start, if look-ahead is on"
+    manager._running[2] = threading.Event()
+    assert not manager._room(on), "one file ahead at most"
+
+    notes, entered = [], []
+    waiter = threading.Thread(target=lambda: entered.append(manager._enter_encode(2, manager._running[2], lambda: notes.append("waiting"))))
+    waiter.start()
+    waiter.join(1.2)
+    assert waiter.is_alive() and notes == ["waiting"] and not entered, "the second file waits for the encode stage"
+    with manager._lock:  # what the end of the first job does
+        manager._running.pop(1)
+        manager._encoding.discard(1)
+    waiter.join(3)
+    assert entered and entered[0] >= 1 and manager._encoding == {2}
+
+    manager._running[3] = threading.Event()
+    manager._running[3].set()
+    with pytest.raises(Cancelled):
+        manager._enter_encode(3, manager._running[3], lambda: None)
+
+
+def test_results_from_earlier_versions_are_carried_into_statistics_once(tmp_path, monkeypatch):
+    from vc import config, learn
+    from vc.db import Database
+    monkeypatch.setattr(config, "DATA_DIR", str(tmp_path))
+    db = Database()
+    settings = db.settings()
+    # An earlier version converted one file whose history row was since cleared, and kept another that is still in history.
+    db.record_saving("/media/TV/Show/Episode 01.mkv", "/media/TV", 6_000_000_000, 1_300_000_000)
+    kept = tmp_path / "Episode 02.mkv"
+    kept.write_bytes(b"x")
+    job_id = db.add_job(str(kept), root=str(tmp_path))
+    db.update_job(job_id, status="skipped", message="Predicted saving 2.0% is below the 10% threshold; original kept", finished=1_700_000_000.0,
+                  detail={"source": {"codec": "hevc", "width": 1920, "height": 1080, "hdr": "sdr", "fps": 24, "duration": 60, "video_bitrate": 2_000_000}})
+    assert db.stats()["counts"] == {} and db.stats()["saved_bytes"] == 4_700_000_000, "the state the bug showed: a saving with no counts"
+    carry = lambda: db.backfill_outcomes(lambda job: learn.record(db, job, {**settings, "vmaf_target": 0, "sample_margin": 0, "vmaf_floor": 0}))
+    assert carry() == 2 and carry() == 0
+    stats = db.stats()
+    assert stats["counts"] == {"done": 1, "skipped": 1} and stats["saved_bytes"] == 4_700_000_000
+    totals = learn.statistics(db)["totals"]
+    assert (totals["converted"], totals["kept"], totals["saved_bytes"]) == (1, 1, 4_700_000_000)
+    db.delete_jobs(("skipped",))
+    assert db.stats()["counts"] == {"done": 1, "skipped": 1}, "clearing the history changes neither the counts nor the saving"
+    assert learn.predict(db, info(codec="hevc", video_bitrate=2_000_000), "live_action", "hevc_nvenc", settings) is None
+
+
+def test_memory_is_split_into_this_app_the_zfs_cache_and_everything_else(tmp_path, monkeypatch):
+    from vc import telemetry
+    gb = 1024 ** 3
+    (tmp_path / "meminfo").write_text(f"MemTotal:       {500 * gb // 1024} kB\nMemFree:        {10 * gb // 1024} kB\nMemAvailable:   {45 * gb // 1024} kB\n")
+    (tmp_path / "arcstats").write_text(f"13 1 0x01 147 39984 4264767 1068394522\nname                            type data\nhits                            4    123\nsize                            4    {398 * gb}\n")
+    (tmp_path / "memory.current").write_text(f"{3 * gb}\n")
+    (tmp_path / "memory.stat").write_text(f"anon {gb}\nfile {2 * gb}\ninactive_file {gb}\n")
+    monkeypatch.setattr(telemetry, "MEMINFO", str(tmp_path / "meminfo"))
+    monkeypatch.setattr(telemetry, "ARCSTATS", str(tmp_path / "arcstats"))
+    monkeypatch.setattr(telemetry, "CGROUP", str(tmp_path))
+    m = telemetry._memory()
+    assert m == {"total": 500 * gb, "used": 455 * gb, "free": 45 * gb, "app": 2 * gb, "zfs_cache": 398 * gb, "other": 55 * gb}
+    # No ZFS and no container accounting: the parts are unknown and everything used is "other".
+    monkeypatch.setattr(telemetry, "ARCSTATS", str(tmp_path / "absent"))
+    monkeypatch.setattr(telemetry, "CGROUP", str(tmp_path / "absent"))
+    m = telemetry._memory()
+    assert (m["app"], m["zfs_cache"], m["other"], m["free"]) == (None, None, 455 * gb, 45 * gb)
+
+
+def test_utilisation_history_keeps_longer_ranges_as_averages(monkeypatch):
+    from vc import telemetry
+    clock = [1_000_080.0]  # the start of a twelve-minute span
+    monkeypatch.setattr(telemetry.time, "time", lambda: clock[0])
+    monkeypatch.setattr(telemetry, "_events", telemetry.deque(maxlen=600))
+    sampler = telemetry.Sampler()
+    for i in range(300):  # ten minutes of samples, GPU busy in the second half
+        clock[0] += 2
+        point = {"t": round(clock[0]), "cpu": 20.0, "gpu": 80.0 if i >= 150 else 0.0, "enc": None, "vram": 10.0, "ram": 50.0}
+        for series in sampler._series.values():
+            series.add(point)
+        if i == 150:
+            telemetry.mark("Encoding", 7)
+    short, quarter, day = sampler.history("2m"), sampler.history("15m"), sampler.history("24h")
+    assert len(short["points"]) == 60 and short["seconds"] == 120 and short["events"] == []
+    assert 39 <= len(quarter["points"]) <= 41 and quarter["seconds"] == 900
+    assert quarter["points"][0]["gpu"] == 0.0 and quarter["points"][-1]["gpu"] == 80.0 and quarter["points"][-1]["enc"] is None
+    assert quarter["events"] == [{"t": 1_000_382.0, "label": "Encoding", "job": 7}]
+    assert len(day["points"]) == 1 and day["points"][0]["gpu"] == 40.0, "the span still filling is included"
+    assert sampler.history("nonsense")["range"] == "2m"
+
+
+def test_gpu_decoding_is_only_used_where_it_was_asked_for_and_proven(monkeypatch):
+    from vc import hardware
+    from vc.encoders import Candidate
+    plain, on_gpu = info(codec="h264"), info(codec="h264", gpu_decode=True)
+    assert video_args(Candidate("hevc_nvenc", "x"), 24, plain).pre_input == []
+    assert video_args(Candidate("hevc_nvenc", "x"), 24, on_gpu).pre_input == ["-hwaccel", "cuda"]
+    assert video_args(Candidate("libx265", "x"), 24, on_gpu).pre_input == [], "the CPU encoder keeps the CPU decoder"
+    # No NVIDIA encoder here: the self-test says so and nothing is switched on.
+    monkeypatch.setattr(hardware, "_decode", None)
+    monkeypatch.setattr(hardware, "detect", lambda force=False: {"libx265": {"available": True}, "hevc_nvenc": {"available": False}})
+    tested = hardware.gpu_decode()
+    assert tested == {"available": False, "measure": False, "detail": "no working NVIDIA encoder on this system"}
+
+
+def test_the_decode_self_test_compares_pictures_and_refuses_a_mismatch(monkeypatch):
+    from vc import hardware
+    monkeypatch.setattr(hardware, "_decode", None)
+    monkeypatch.setattr(hardware, "detect", lambda force=False: {"hevc_nvenc": {"available": True}})
+    calls = []
+
+    class Done:
+        stdout = "MD5=same"
+
+    def fake_run(cmd, timeout=0):
+        calls.append(cmd)
+        out = Done()
+        # The measurement build "decodes differently" on the GPU in this scenario.
+        if cmd[0] == hardware.FFMPEG_VMAF and "-hwaccel" in cmd and "md5" in cmd:
+            out.stdout = "MD5=different"
+        return out
+    monkeypatch.setattr(hardware, "run", fake_run)
+    monkeypatch.setattr(hardware, "FFMPEG", "/enc/ffmpeg")
+    monkeypatch.setattr(hardware, "FFMPEG_VMAF", "/vmaf/ffmpeg")
+    tested = hardware.gpu_decode()
+    assert tested["available"] is True and tested["measure"] is False and "pictures differ" in tested["detail"]
+    assert any(c[0] == "/enc/ffmpeg" and "-hwaccel" in c and "hevc_nvenc" in c for c in calls), "the encode path itself is tried too"

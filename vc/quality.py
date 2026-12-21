@@ -6,7 +6,7 @@ import os
 import statistics
 from dataclasses import asdict, dataclass
 
-from .encoders import Candidate, video_args
+from .encoders import GPU_DECODE, Candidate, video_args
 from .probe import MediaInfo
 from .tools import FFMPEG_VMAF, run_ffmpeg
 
@@ -68,7 +68,8 @@ def vmaf_frames(distorted: str, reference: str, info: MediaInfo, workdir: str,
         f"[d][r]libvmaf={opts}"
     )
     try:
-        run_ffmpeg(["-i", distorted, "-i", reference, "-lavfi", graph, "-f", "null", "-"],
+        decode = GPU_DECODE if info.gpu_measure else []  # decoders are exact, so the scores do not depend on where they run
+        run_ffmpeg([*decode, "-i", distorted, *decode, "-i", reference, "-lavfi", graph, "-f", "null", "-"],
                    duration=duration, on_progress=on_progress, cancel=cancel, binary=FFMPEG_VMAF)
         with open(log) as fh:
             data = json.load(fh)
@@ -150,8 +151,8 @@ class SearchResult:
 def search(samples: list[str], cand: Candidate, info: MediaInfo, workdir: str,
            target: float, floor: float, q_lo: int | None = None, q_hi: int | None = None,
            q_start: int | None = None, on_trial=None, on_step=None, cancel=None,
-           max_bytes: float | None = None) -> SearchResult:
-    """Binary search for the highest q (smallest output) whose samples meet the target.
+           max_bytes: float | None = None, hint: int | None = None) -> SearchResult:
+    """Search for the highest q (smallest output) whose samples meet the target.
 
     The result has q None when even the best quality in range misses the target.
     `on_step(cand, q, phase, index, count)` is called before each sample is encoded
@@ -161,11 +162,17 @@ def search(samples: list[str], cand: Candidate, info: MediaInfo, workdir: str,
     `max_bytes` is the largest sample output that would still be worth keeping. A trial
     that misses the target while already above it ends the search: every setting with
     more quality is larger still, so none can pass and save space.
+
+    `hint` is a likely answer. Without one the range is halved from a fixed start. With
+    one the search begins there and steps away in growing strides (1, 1, 2, 4) until a pass
+    and a miss bracket the answer, then halves the bracket. Both end on the same value;
+    a hint within one step of the answer gets there in two or three trials instead of five.
     """
     spec = cand.spec
     low = spec.q_min if q_lo is None else max(spec.q_min, q_lo)
     high = spec.q_max if q_hi is None else min(spec.q_max, q_hi)
-    q = min(high, max(low, spec.q_start if q_start is None else q_start))
+    q = min(high, max(low, hint if hint is not None else spec.q_start if q_start is None else q_start))
+    striding, strides, first_passed = hint is not None, 0, None
     trials: list[Trial] = []
     best: Trial | None = None
     while low <= high:
@@ -191,7 +198,14 @@ def search(samples: list[str], cand: Candidate, info: MediaInfo, workdir: str,
             best, low = trial, q + 1
         else:
             high = q - 1
-        q = (low + high) // 2
+        if striding and first_passed in (None, trial.passed):
+            first_passed = trial.passed  # every trial so far went the same way: keep stepping that way
+            stride = 1 if strides < 2 else 2 ** (strides - 1)
+            q = min(high, max(low, q + stride if trial.passed else q - stride))
+            strides += 1
+        else:
+            striding = False
+            q = (low + high) // 2
     if best is None:
         return SearchResult(cand, None, None, 0, trials)
     return SearchResult(cand, best.q, best.score, best.bytes, trials)
