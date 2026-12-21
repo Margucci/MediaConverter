@@ -442,7 +442,7 @@ const SETTINGS = [
     ["vmaf_floor", "VMAF floor (worst 1% of frames)", "number", null, "Protects difficult scenes that an average would hide."],
     ["search_depth", "Search depth", "select", [["fast", "Fast: 1 configuration, 4 samples"], ["balanced", "Balanced: 2 configurations, 6 samples"], ["thorough", "Thorough: all configurations, 10 samples"]], "More configurations (B-frames, AQ) and samples take longer and usually find a smaller file."],
     ["min_savings_pct", "Minimum saving (%)", "number", null, "Files predicted to save less than this are left untouched."],
-    ["verify_subsample", "Verify every Nth frame", "number", null, "1 checks every frame. Higher values verify faster with less coverage."],
+    ["verify_subsample", "Verification coverage", "select", [[1, "Full: every frame"], [3, "Moderate: every 3rd frame"], [5, "Fast: every 5th frame"]], "How many frames of the finished file are scored with VMAF. Fewer frames verify faster with less coverage. Frame count and every structural check always cover the whole file."],
     ["max_attempts", "Encode attempts per file", "number", null, "Each retry raises quality after a failed verification."],
     ["content_override", "Content type", "select", [["auto", "Detect automatically"], ["animation", "Animation"], ["live_action", "Live action"]], ""],
     ["skip_transcoded", "Skip HEVC and AV1 files that were already transcoded (encoder tag such as hevc_nvenc or x265)", "checkbox", null, "Off: such files are analyzed once and re-encoded only if a verified saving exists."],
@@ -473,7 +473,14 @@ function viewSettings() {
     const id = "set-" + key;
     if (type === "checkbox") return h("div", { class: "field check" }, h("input", { id, type, checked: s[key], onchange: (e) => save(key, e.target.checked) }), h("label", { for: id }, label));
     let input;
-    if (type === "select") input = h("select", { id, onchange: (e) => save(key, e.target.value) }, options.map(([v, t]) => h("option", { value: v, selected: s[key] === v }, t)));
+    if (type === "select") {
+      const numeric = typeof options[0][0] === "number";
+      let opts = options;
+      // A value saved by an earlier version that is not on the list stays visible instead of being silently changed.
+      if (!opts.some(([v]) => String(v) === String(s[key]))) opts = [...opts, [s[key], `Custom: ${s[key]}`]];
+      input = h("select", { id, onchange: (e) => save(key, numeric ? Number(e.target.value) : e.target.value) },
+        opts.map(([v, t]) => h("option", { value: v, selected: String(s[key]) === String(v) }, t)));
+    }
     else input = h("input", { id, type, value: s[key], step: type === "number" ? "any" : null, onchange: (e) => save(key, type === "number" ? Number(e.target.value) : e.target.value) });
     return h("div", { class: "field" }, h("label", { for: id, class: "label" }, label), input, help ? h("span", { class: "help" }, help) : null);
   };

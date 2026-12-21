@@ -21,6 +21,8 @@ The version number lives in the `VERSION` file and is shown in the web UI under 
 - Dependabot configuration for GitHub Actions, Python packages and the base image.
 
 ### Changed
+- Settings: "Verify every Nth frame" is now a "Verification coverage" list: Full (every frame),
+  Moderate (every 3rd) or Fast (every 5th). The default stays Full.
 - README: added a notice that the project is under active development and should not be installed yet,
   a status table, and removed the registry sign-in step now that the image is public.
 - CI: `packages: write` is granted to the image job only, and every action is pinned to a commit.
