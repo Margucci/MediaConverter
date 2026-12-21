@@ -3,6 +3,18 @@
 All notable changes are recorded here. Versions follow [Semantic Versioning](https://semver.org/).
 The version number lives in the `VERSION` file and is shown in the web UI under Settings.
 
+## [Unreleased]
+
+### Added
+- GPL-3.0 licence.
+- Dependabot configuration for GitHub Actions, Python packages and the base image.
+
+### Changed
+- README: added a notice that the project is under active development and should not be installed yet,
+  a status table, and removed the registry sign-in step now that the image is public.
+- CI: `packages: write` is granted to the image job only, and every action is pinned to a commit.
+- Example paths in `tools/Scan-MediaLibrary.ps1` and the time zone in `docker-compose.yml` are now generic.
+
 ## [0.1.0] - 2026-12-20
 
 First build.

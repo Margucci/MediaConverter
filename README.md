@@ -1,5 +1,11 @@
 # MediaConverter
 
+> [!WARNING]
+> **Under active development. Do not install.**
+> This is a pre-release (0.1.x). The GPU encode paths have not yet been tested on real hardware, behaviour and
+> settings will change without notice, and replace mode modifies or removes source files. Do not point it at a
+> library you care about. This notice will be removed when a release is ready for use.
+
 Quality-targeted video transcoding for a NAS library, with a web UI. Each file is analyzed, the encoder
 settings are chosen by measurement rather than by preset, and the result is verified against the source
 before it is kept.
@@ -7,7 +13,20 @@ before it is kept.
 - Default codec HEVC, AV1 optional. Output is 10-bit MKV.
 - GPU encoding on NVIDIA (NVENC), Intel (Quick Sync) and AMD (VAAPI), CPU fallback.
 - Audio, subtitles, fonts, chapters and metadata are carried over untouched by default.
+- Manual queue, watch folders and a schedule window, with selectable concurrency.
+- Every analyzed file is recorded, so scans never analyze or re-encode the same file twice.
+- Space saved is tracked per file, per library folder and per day.
 - Current version: see `VERSION` and [CHANGELOG.md](CHANGELOG.md).
+
+## Status
+
+| Area | State |
+|---|---|
+| Pipeline (analyze, sample, encode, verify, finalize) | Implemented, covered by automated tests on CPU encoders |
+| NVIDIA, Intel and AMD GPU encoding | Implemented, not yet tested on real hardware |
+| Dolby Vision, HDR10+, interlaced and 12-bit sources | Not supported. These files are skipped and left untouched |
+| HDR10 static metadata passthrough | Checked per file during verification, not yet tested on real content |
+| Web UI login | None. Trusted LAN only |
 
 ## How a file is processed
 
@@ -30,15 +49,17 @@ it is less reliable for animation and HDR, which is why the worst-1% floor is en
 
 ## Install on TrueNAS (25.10 or later)
 
+These steps are documented for testing only. See the warning at the top of this page.
+
 1. **NVIDIA only:** Apps > Configuration > Settings > tick **Install NVIDIA Drivers**.
-2. The image is private while the repository is private. Either make the package public on GitHub
-   (Packages > mediaconverter > Package settings), or on TrueNAS go to Apps > Configuration >
-   **Sign-in to a Docker registry** > Add Registry > Other Registry, URI `https://ghcr.io`, your GitHub
-   username, and a personal access token with the `read:packages` scope as the password.
-3. Apps > Discover Apps > Custom App > three-dot menu > **Install via YAML**. Name it `mediaconverter`
-   and paste [docker-compose.yml](docker-compose.yml) after replacing the three `/mnt/POOL/...` paths.
-4. Open `http://<truenas-ip>:7645`.
-5. Settings > System lists every encoder and whether it works on this machine.
+2. Apps > Discover Apps > Custom App > three-dot menu > **Install via YAML**. Name it `mediaconverter`
+   and paste [docker-compose.yml](docker-compose.yml) after replacing the three `/mnt/POOL/...` paths
+   and setting `TZ` to your time zone.
+3. Open `http://<truenas-ip>:7645`.
+4. Settings > System lists every encoder and whether it works on this machine.
+
+The image is published at `ghcr.io/margucci/mediaconverter` and needs no registry sign-in. While testing,
+leave output handling on "Write to output folder" so that source files are never touched.
 
 For an Intel or AMD GPU, remove the `deploy:` block from the compose file and uncomment the `devices:` lines.
 
@@ -77,3 +98,12 @@ The image carries two ffmpeg builds: jellyfin-ffmpeg for encoding (it bundles th
 static BtbN build for VMAF measurement, because jellyfin-ffmpeg is built without libvmaf.
 
 `tools/Scan-MediaLibrary.ps1` is a read-only Windows script that inventories a library with ffprobe.
+
+## License
+
+MediaConverter is free software, licensed under the GNU General Public License v3.0 only
+(SPDX: `GPL-3.0-only`). See [LICENSE](LICENSE). It comes with no warranty.
+
+The bundled IBM Plex fonts are licensed under the SIL Open Font License 1.1, see
+[web/fonts/LICENSE-IBM-Plex.txt](web/fonts/LICENSE-IBM-Plex.txt). The container image also includes
+ffmpeg builds (jellyfin-ffmpeg and a BtbN static build) that are distributed under their own GPL licences.
