@@ -5,7 +5,7 @@ import os
 import shutil
 import time
 
-from . import __version__, audio, audiocheck, classify, config, dynamic, hardware, learn, quality
+from . import __version__, audio, audiocheck, classify, config, dynamic, hardware, learn, quality, telemetry
 from .db import ACTIVE
 from .encoders import SPECS, Candidate, candidates, video_args
 from .log import log
@@ -111,8 +111,13 @@ def purge_leftovers(db) -> int:
 
 
 class Pipeline:
-    def __init__(self, db, job: dict, settings: dict, cancel):
+    def __init__(self, db, job: dict, settings: dict, cancel, enter_encode=None):
         self.db = db
+        # Called before the first full encode. Blocks until the encode stage has room, so that a file
+        # analyzed ahead of time waits its turn. None when nothing limits the stage.
+        self.enter_encode = enter_encode
+        self._in_encode = False
+        self._marked = ""
         self.job = job
         self.s = {**settings, **{k: v for k, v in job["options"].items() if k in config.DEFAULTS}}
         self.cancel = cancel
@@ -134,6 +139,9 @@ class Pipeline:
         fields: dict = {"detail": self.detail}
         if status is not None:
             fields["status"] = status
+            if status != self._marked:  # one mark per stage on the dashboard timeline
+                self._marked = status
+                telemetry.mark(status.capitalize(), self.job["id"])
             log.info("Job %d %s: %s", self.job["id"], status, message or "")
         if progress is not None:
             fields["progress"] = round(progress, 4)
@@ -178,6 +186,7 @@ class Pipeline:
                 learn.record(self.db, done, self.s)
             except Exception:  # bookkeeping must never change a job's result
                 log.exception("Job %d: the outcome could not be recorded", job_id)
+            telemetry.mark({"done": "Finished", "skipped": "Kept", "failed": "Failed", "cancelled": "Cancelled"}.get(done.get("status"), "Ended"), job_id)
             level = log.error if done.get("status") == "failed" else log.info
             level("Job %d finished, %s: %s", job_id, done.get("status", "unknown"), done.get("message", ""))
 
@@ -260,6 +269,7 @@ class Pipeline:
                 return
             if saving < s["min_savings_pct"] and not self.test:
                 raise Skip(f"Predicted saving {saving:.1f}% is below the {s['min_savings_pct']:g}% threshold; original kept")
+            self._take_encode_place()
             outcome = self._encode_and_verify(info, best, plan)
             if outcome is True:
                 return
@@ -267,6 +277,14 @@ class Pipeline:
         if self._no_saving and last_reason.startswith("no encoder configuration"):
             raise Skip(f"No setting that meets the quality target would save {s['min_savings_pct']:g}% or more; original kept")
         raise Failed(f"Original kept: {last_reason}")
+
+    def _take_encode_place(self) -> None:
+        if self.enter_encode is None or self._in_encode:
+            return
+        waited = self.enter_encode(lambda: self.report("sampling", 1, "Analysis finished. Waiting for the file ahead to finish"))
+        self._in_encode = True
+        if waited >= 1:
+            self.detail.setdefault("timing", {})["wait_seconds"] = round(waited, 1)
 
     # stages -----------------------------------------------------------------
     def _check_supported(self, info: MediaInfo, codec: str) -> None:

@@ -9,7 +9,50 @@ from collections import deque
 from . import hardware
 
 INTERVAL = 2.0
-HISTORY = 60  # samples kept, two minutes at the default interval
+# History the dashboard can show: seconds per point and points kept. Longer ranges hold averages.
+# Kept in memory only, so it starts empty after a restart.
+RANGES = {"2m": (INTERVAL, 60), "15m": (15.0, 60), "1h": (60.0, 60), "24h": (720.0, 120)}
+METRICS = ("cpu", "gpu", "enc", "vram", "ram")
+
+# Moments worth marking on the timeline: a job entering a stage, or ending.
+_events: deque = deque(maxlen=600)
+
+
+def mark(label: str, job: int | None = None) -> None:
+    _events.append({"t": round(time.time(), 1), "label": label, "job": job})
+
+
+class _Series:
+    """One range of history: raw samples, or averages over fixed spans of time."""
+
+    def __init__(self, seconds: float, count: int):
+        self.seconds, self.points = seconds, deque(maxlen=count)
+        self._span, self._sums, self._counts = None, {}, {}
+
+    def _average(self) -> dict:
+        return {"t": round((self._span + 0.5) * self.seconds),
+                **{k: round(self._sums[k] / self._counts[k], 1) if self._counts.get(k) else None for k in METRICS}}
+
+    def add(self, point: dict) -> None:
+        if self.seconds <= INTERVAL:
+            self.points.append(point)
+            return
+        span = int(point["t"] // self.seconds)
+        if span != self._span:
+            if self._span is not None:
+                self.points.append(self._average())
+            self._span, self._sums, self._counts = span, {}, {}
+        for key in METRICS:
+            if point.get(key) is not None:
+                self._sums[key] = self._sums.get(key, 0.0) + point[key]
+                self._counts[key] = self._counts.get(key, 0) + 1
+
+    def view(self) -> list[dict]:
+        """Finished points plus the span still filling, so the line reaches the present."""
+        points = list(self.points)
+        if self.seconds > INTERVAL and self._span is not None:
+            points.append(self._average())
+        return points
 
 
 def _cpu_times() -> tuple[int, int]:
@@ -19,15 +62,53 @@ def _cpu_times() -> tuple[int, int]:
     return sum(parts), idle
 
 
-def _memory() -> tuple[int, int]:
-    values = {}
-    with open("/proc/meminfo") as fh:
-        for line in fh:
-            key, _, rest = line.partition(":")
-            if key in ("MemTotal", "MemAvailable"):
-                values[key] = int(rest.split()[0]) * 1024
-    total = values.get("MemTotal", 0)
-    return total - values.get("MemAvailable", 0), total
+MEMINFO = "/proc/meminfo"
+ARCSTATS = "/proc/spl/kstat/zfs/arcstats"      # present on hosts running ZFS, and readable from inside a container
+CGROUP = "/sys/fs/cgroup"                       # this container's own memory accounting
+
+
+def _number(path: str, key: str | None = None, field: int = 1) -> int | None:
+    """An integer from a kernel file: the whole file, or the given field of the line that starts with `key`."""
+    try:
+        with open(path) as fh:
+            if key is None:
+                return int(fh.read().split()[0])
+            for line in fh:
+                parts = line.split()
+                if parts and parts[0].rstrip(":") == key:
+                    return int(parts[field])
+    except (OSError, ValueError, IndexError):
+        pass
+    return None
+
+
+def _own_memory() -> int | None:
+    """Memory charged to this container, without file cache the kernel can drop (the figure `docker stats` shows)."""
+    for usage, stat, key in ((f"{CGROUP}/memory.current", f"{CGROUP}/memory.stat", "inactive_file"),
+                             (f"{CGROUP}/memory/memory.usage_in_bytes", f"{CGROUP}/memory/memory.stat", "total_inactive_file")):
+        used = _number(usage)
+        if used is not None:
+            return max(0, used - (_number(stat, key) or 0))
+    return None
+
+
+def _memory() -> dict:
+    """Host memory split into what this app uses, the ZFS cache, everything else, and free.
+
+    On a ZFS host the cache (ARC) counts as used memory although it is given back on demand,
+    which makes a plain used figure look alarming. Parts that cannot be read are None and the
+    rest still add up: without ARC statistics the cache is simply part of "other".
+    """
+    total = (_number(MEMINFO, "MemTotal") or 0) * 1024
+    available = (_number(MEMINFO, "MemAvailable") or 0) * 1024
+    used = max(0, total - available)
+    app, cache = _own_memory(), _number(ARCSTATS, "size", 2)
+    if cache is not None:
+        cache = min(cache, used)
+    if app is not None:
+        app = min(app, used - (cache or 0))
+    return {"total": total, "used": used, "free": total - used, "app": app, "zfs_cache": cache,
+            "other": used - (app or 0) - (cache or 0)}
 
 
 def _amd_gpus() -> list[dict]:
@@ -48,8 +129,8 @@ def _amd_gpus() -> list[dict]:
 class Sampler:
     def __init__(self):
         self._lock = threading.Lock()
-        self._latest: dict = {"cpu": None, "ram_used": 0, "ram_total": 0, "gpus": []}
-        self._history: deque = deque(maxlen=HISTORY)
+        self._latest: dict = {"cpu": None, "ram_used": 0, "ram_total": 0, "memory": None, "gpus": []}
+        self._series = {name: _Series(seconds, count) for name, (seconds, count) in RANGES.items()}
         self._stop = threading.Event()
 
     def start(self) -> None:
@@ -64,25 +145,39 @@ class Sampler:
         except OSError:
             last_total = last_idle = 0
         while not self._stop.wait(INTERVAL):
-            sample: dict = {"cpu": None, "ram_used": 0, "ram_total": 0, "gpus": []}
+            sample: dict = {"cpu": None, "ram_used": 0, "ram_total": 0, "memory": None, "gpus": []}
             try:
                 total, idle = _cpu_times()
                 if total > last_total:
                     sample["cpu"] = round(100 * (1 - (idle - last_idle) / (total - last_total)), 1)
                 last_total, last_idle = total, idle
-                sample["ram_used"], sample["ram_total"] = _memory()
+                memory = _memory()
+                sample["memory"] = memory
+                sample["ram_used"], sample["ram_total"] = memory["used"], memory["total"]
             except OSError:
                 pass
             sample["gpus"] = hardware.gpu_stats() or _amd_gpus()
             gpu = sample["gpus"][0] if sample["gpus"] else {}
             point = {"t": round(time.time()), "cpu": sample["cpu"],
                      "ram": round(100 * sample["ram_used"] / sample["ram_total"], 1) if sample["ram_total"] else None,
-                     "gpu": gpu.get("load"),
+                     "gpu": gpu.get("load"), "enc": gpu.get("encoder_load"),
                      "vram": round(100 * gpu["mem_used_mb"] / gpu["mem_total_mb"], 1) if gpu.get("mem_total_mb") else None}
             with self._lock:
                 self._latest = sample
-                self._history.append(point)
+                for series in self._series.values():
+                    series.add(point)
+
+    def history(self, name: str = "2m") -> dict:
+        """Points and marked moments for one range. `seconds` is the width of the window."""
+        name = name if name in RANGES else "2m"
+        seconds = RANGES[name][0] * RANGES[name][1]
+        with self._lock:
+            points = self._series[name].view()
+        start = time.time() - seconds
+        return {"range": name, "seconds": seconds, "points": [p for p in points if p["t"] >= start],
+                "events": [e for e in list(_events) if e["t"] >= start]}
 
     def snapshot(self) -> dict:
+        recent = self.history("2m")
         with self._lock:
-            return {**self._latest, "history": list(self._history)}
+            return {**self._latest, "history": recent["points"], "events": recent["events"]}

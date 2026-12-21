@@ -312,3 +312,145 @@ def test_every_skip_and_failure_message_has_a_category():
     assert learn.categorize("skipped", "Source is already HEVC at 0.050 bits per pixel, below the 0.18 floor; little to gain") == "Below the bitrate floor (by setting)"
     assert learn.categorize("failed", "Original kept: hevc_nvenc did not reach the quality target on the full file") == "Quality target not reached"
     assert learn.categorize("failed", "ffmpeg exited with code 1") == "Error" and learn.categorize("done", "") == "Converted"
+
+
+def test_the_queue_can_run_the_biggest_expected_saving_first(tmp_path, monkeypatch):
+    from vc import config, learn
+    from vc.db import Database
+    monkeypatch.setattr(config, "DATA_DIR", str(tmp_path / "cfg"))
+    db = Database()
+    settings = db.settings()
+    h264 = {"codec": "h264", "width": 1920, "height": 1080, "hdr": "sdr", "bpp": 0.16, "skip": ""}
+    hevc = {"codec": "hevc", "width": 3840, "height": 2160, "hdr": "hdr10", "bpp": 0.04, "skip": ""}
+    files = {"small h264": (1_000_000, h264), "large hevc": (3_000_000, hevc), "mid h264": (2_000_000, h264),
+             "untouched": (9_000_000, {**hevc, "skip": "Dolby Vision source; original kept"}), "not looked at": (8_000_000, None)}
+    ids = {}
+    for name, (size, facts) in files.items():
+        path = tmp_path / f"{name}.mkv"
+        with open(path, "wb") as f:
+            f.truncate(size)
+        ids[name] = db.add_job(str(path))
+        if facts:
+            db.update_job(ids[name], facts=facts)
+
+    def rank():
+        table = learn.saving_table(db, settings)
+        db.set_estimates({j["id"]: learn.expected_saving(table, j["facts"], j["source_size"]) for j in db.waiting(looked_at=True)})
+        return [next(n for n, i in ids.items() if i == j["id"]) for j in db.list_jobs(["queued"], order="savings")]
+
+    assert [j["id"] for j in db.list_jobs(["queued"])] == sorted(ids.values()), "the default is the order added"
+    assert rank() == ["large hevc", "mid h264", "small h264", "untouched", "not looked at"], "no history: by size, untouched files last"
+    # History: H.264 at this bitrate halves; low-bitrate 2160p HEVC is kept as it is.
+    for n in range(3):
+        learn.record(db, _finished(n, 23), settings)
+        learn.record(db, _finished(10 + n, 0, status="skipped", message="Predicted saving 2.0% is below the 10% threshold; original kept",
+                                   detail={"source": {"codec": "hevc", "width": 3840, "height": 2160, "hdr": "hdr10", "fps": 23.976,
+                                                      "duration": 7200.0, "video_bitrate": 8_000_000},
+                                           "content": "live_action", "prediction": {"predicted_size": 3_900_000_000},
+                                           "result": {}, "attempts": [], "search": []}), settings)
+    assert rank() == ["mid h264", "small h264", "large hevc", "untouched", "not looked at"], "history outranks size"
+    assert db.get_job(ids["mid h264"])["estimate"] == 1_000_000 and db.get_job(ids["large hevc"])["estimate"] == 0
+    assert db.claim_next("savings")["id"] == ids["mid h264"] and db.claim_next("added")["id"] == ids["small h264"]
+    db.forget_estimates()
+    assert all(j["estimate"] is None and j["facts"] is None for j in db.list_jobs(["queued"]))
+
+
+def test_the_next_file_is_analyzed_while_the_current_one_encodes(tmp_path, monkeypatch):
+    import threading
+    import pytest
+    from vc import config
+    from vc.db import Database
+    from vc.tools import Cancelled
+    from vc.worker import Manager
+    monkeypatch.setattr(config, "DATA_DIR", str(tmp_path))
+    manager = Manager(Database())
+    on, off = {"concurrency": 1, "lookahead": True}, {"concurrency": 1, "lookahead": False}
+    assert manager._room(on)
+    manager._running[1] = threading.Event()
+    assert not manager._room(on), "the first file is still being analyzed"
+    assert manager._enter_encode(1, manager._running[1], lambda: None) < 1
+    assert manager._room(on) and not manager._room(off), "it reached its encode stage: one more may start, if look-ahead is on"
+    manager._running[2] = threading.Event()
+    assert not manager._room(on), "one file ahead at most"
+
+    notes, entered = [], []
+    waiter = threading.Thread(target=lambda: entered.append(manager._enter_encode(2, manager._running[2], lambda: notes.append("waiting"))))
+    waiter.start()
+    waiter.join(1.2)
+    assert waiter.is_alive() and notes == ["waiting"] and not entered, "the second file waits for the encode stage"
+    with manager._lock:  # what the end of the first job does
+        manager._running.pop(1)
+        manager._encoding.discard(1)
+    waiter.join(3)
+    assert entered and entered[0] >= 1 and manager._encoding == {2}
+
+    manager._running[3] = threading.Event()
+    manager._running[3].set()
+    with pytest.raises(Cancelled):
+        manager._enter_encode(3, manager._running[3], lambda: None)
+
+
+def test_results_from_earlier_versions_are_carried_into_statistics_once(tmp_path, monkeypatch):
+    from vc import config, learn
+    from vc.db import Database
+    monkeypatch.setattr(config, "DATA_DIR", str(tmp_path))
+    db = Database()
+    settings = db.settings()
+    # An earlier version converted one file whose history row was since cleared, and kept another that is still in history.
+    db.record_saving("/media/TV/Show/Episode 01.mkv", "/media/TV", 6_000_000_000, 1_300_000_000)
+    kept = tmp_path / "Episode 02.mkv"
+    kept.write_bytes(b"x")
+    job_id = db.add_job(str(kept), root=str(tmp_path))
+    db.update_job(job_id, status="skipped", message="Predicted saving 2.0% is below the 10% threshold; original kept", finished=1_700_000_000.0,
+                  detail={"source": {"codec": "hevc", "width": 1920, "height": 1080, "hdr": "sdr", "fps": 24, "duration": 60, "video_bitrate": 2_000_000}})
+    assert db.stats()["counts"] == {} and db.stats()["saved_bytes"] == 4_700_000_000, "the state the bug showed: a saving with no counts"
+    carry = lambda: db.backfill_outcomes(lambda job: learn.record(db, job, {**settings, "vmaf_target": 0, "sample_margin": 0, "vmaf_floor": 0}))
+    assert carry() == 2 and carry() == 0
+    stats = db.stats()
+    assert stats["counts"] == {"done": 1, "skipped": 1} and stats["saved_bytes"] == 4_700_000_000
+    totals = learn.statistics(db)["totals"]
+    assert (totals["converted"], totals["kept"], totals["saved_bytes"]) == (1, 1, 4_700_000_000)
+    db.delete_jobs(("skipped",))
+    assert db.stats()["counts"] == {"done": 1, "skipped": 1}, "clearing the history changes neither the counts nor the saving"
+    assert learn.predict(db, info(codec="hevc", video_bitrate=2_000_000), "live_action", "hevc_nvenc", settings) is None
+
+
+def test_memory_is_split_into_this_app_the_zfs_cache_and_everything_else(tmp_path, monkeypatch):
+    from vc import telemetry
+    gb = 1024 ** 3
+    (tmp_path / "meminfo").write_text(f"MemTotal:       {500 * gb // 1024} kB\nMemFree:        {10 * gb // 1024} kB\nMemAvailable:   {45 * gb // 1024} kB\n")
+    (tmp_path / "arcstats").write_text(f"13 1 0x01 147 39984 4264767 1068394522\nname                            type data\nhits                            4    123\nsize                            4    {398 * gb}\n")
+    (tmp_path / "memory.current").write_text(f"{3 * gb}\n")
+    (tmp_path / "memory.stat").write_text(f"anon {gb}\nfile {2 * gb}\ninactive_file {gb}\n")
+    monkeypatch.setattr(telemetry, "MEMINFO", str(tmp_path / "meminfo"))
+    monkeypatch.setattr(telemetry, "ARCSTATS", str(tmp_path / "arcstats"))
+    monkeypatch.setattr(telemetry, "CGROUP", str(tmp_path))
+    m = telemetry._memory()
+    assert m == {"total": 500 * gb, "used": 455 * gb, "free": 45 * gb, "app": 2 * gb, "zfs_cache": 398 * gb, "other": 55 * gb}
+    # No ZFS and no container accounting: the parts are unknown and everything used is "other".
+    monkeypatch.setattr(telemetry, "ARCSTATS", str(tmp_path / "absent"))
+    monkeypatch.setattr(telemetry, "CGROUP", str(tmp_path / "absent"))
+    m = telemetry._memory()
+    assert (m["app"], m["zfs_cache"], m["other"], m["free"]) == (None, None, 455 * gb, 45 * gb)
+
+
+def test_utilisation_history_keeps_longer_ranges_as_averages(monkeypatch):
+    from vc import telemetry
+    clock = [1_000_080.0]  # the start of a twelve-minute span
+    monkeypatch.setattr(telemetry.time, "time", lambda: clock[0])
+    monkeypatch.setattr(telemetry, "_events", telemetry.deque(maxlen=600))
+    sampler = telemetry.Sampler()
+    for i in range(300):  # ten minutes of samples, GPU busy in the second half
+        clock[0] += 2
+        point = {"t": round(clock[0]), "cpu": 20.0, "gpu": 80.0 if i >= 150 else 0.0, "enc": None, "vram": 10.0, "ram": 50.0}
+        for series in sampler._series.values():
+            series.add(point)
+        if i == 150:
+            telemetry.mark("Encoding", 7)
+    short, quarter, day = sampler.history("2m"), sampler.history("15m"), sampler.history("24h")
+    assert len(short["points"]) == 60 and short["seconds"] == 120 and short["events"] == []
+    assert 39 <= len(quarter["points"]) <= 41 and quarter["seconds"] == 900
+    assert quarter["points"][0]["gpu"] == 0.0 and quarter["points"][-1]["gpu"] == 80.0 and quarter["points"][-1]["enc"] is None
+    assert quarter["events"] == [{"t": 1_000_382.0, "label": "Encoding", "job": 7}]
+    assert len(day["points"]) == 1 and day["points"][0]["gpu"] == 40.0, "the span still filling is included"
+    assert sampler.history("nonsense")["range"] == "2m"

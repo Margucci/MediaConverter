@@ -105,12 +105,19 @@ def status():
             "active": [db.get_job(i) for i in manager.running_ids()], "time": time.time()}
 
 
+@app.get("/api/system/history")
+def system_history(range: str = "2m"):
+    """Utilisation over one of the dashboard's ranges, with the moments jobs changed stage."""
+    return sampler.history(range)
+
+
 @app.get("/api/jobs")
 def jobs(view: str = "queue", limit: int = 200, offset: int = 0):
     if view == "tests":
         return [summary(j) for j in db.list_jobs(None, min(limit, 1000), offset, kind="test")]
     statuses = {"queue": ["queued", *ACTIVE], "history": list(FINISHED), "all": None}.get(view)
-    return [summary(j) for j in db.list_jobs(statuses, min(limit, 1000), offset, kind="convert" if view == "history" else None)]
+    return [summary(j) for j in db.list_jobs(statuses, min(limit, 1000), offset, kind="convert" if view == "history" else None,
+                                             order=db.settings()["queue_order"])]
 
 
 @app.get("/api/jobs/{job_id}")

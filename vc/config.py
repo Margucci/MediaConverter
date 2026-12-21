@@ -27,6 +27,8 @@ DEFAULTS: dict = {
     "output_dir": "/output",
     "backup_dir": "",                # replace mode: move originals here instead of deleting
     "concurrency": 1,
+    "lookahead": True,               # analyze the next file while the current one encodes and verifies
+    "queue_order": "added",          # added | savings (biggest expected saving first)
     "audio_mode": "copy",            # copy | auto | lossless | transparent
     "audio_offer_pct": 5.0,          # share of the file audio re-encoding must save: applied in auto mode, offered in copy mode
     "dynamic_hdr": "skip",           # skip | carry: Dolby Vision and HDR10+ sources are left alone, or converted with the metadata carried across

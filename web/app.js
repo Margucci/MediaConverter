@@ -5,7 +5,7 @@
 const $ = (sel) => document.querySelector(sel);
 const main = $("#main");
 const state = { view: "queue", status: null, jobs: [], browsePath: "", selected: new Set(), timer: null,
-  filter: "", stats: null, statsDays: 30, statsAt: 0, tb: { paths: [], count: 50, pool: 1000, depth: "samples", codec: "hevc" } };
+  filter: "", sysRange: localStorage.getItem("vc-range") || "2m", sysHistory: null, sysHover: null, sysTable: false, chartW: 0, stats: null, statsDays: 30, statsAt: 0, tb: { paths: [], count: 50, pool: 1000, depth: "samples", codec: "hevc" } };
 
 // ---------- helpers ----------
 function h(tag, attrs, ...children) {
@@ -147,45 +147,134 @@ function gauge(label, value, pct) {
     h("div", { class: "track" }, h("i", { style: `width:${Math.max(0, Math.min(100, pct || 0))}%` })));
 }
 
-function spark(history, key) {
-  // Last two minutes of one metric as a small line, 0 to 100%.
-  const pts = history.map((p) => p[key]).filter((v) => v !== null && v !== undefined);
-  if (pts.length < 2) return null;
-  const step = 100 / (pts.length - 1);
-  const line = pts.map((v, i) => `${(i * step).toFixed(1)},${(24 - 0.24 * Math.max(0, Math.min(100, v))).toFixed(1)}`).join(" ");
-  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-  svg.setAttribute("viewBox", "0 0 100 24");
-  svg.setAttribute("preserveAspectRatio", "none");
-  svg.setAttribute("aria-hidden", "true");
-  svg.setAttribute("class", "spark");
-  const poly = document.createElementNS("http://www.w3.org/2000/svg", "polyline");
-  poly.setAttribute("points", line);
-  svg.append(poly);
-  return svg;
+// ---------- system panel ----------
+const SERIES = [["gpu", "GPU", "var(--s1)"], ["enc", "GPU encoder", "var(--s2)"], ["cpu", "CPU", "var(--s3)"]];
+const RANGES = [["2m", "2 min"], ["15m", "15 min"], ["1h", "1 h"], ["24h", "24 h"]];
+const AXIS = {  // where the time ruler's ticks sit, in seconds before now
+  "2m": [[120, "-2:00"], [90, "-1:30"], [60, "-1:00"], [30, "-0:30"], [0, "now"]],
+  "15m": [[900, "-15 min"], [600, "-10 min"], [300, "-5 min"], [0, "now"]],
+  "1h": [[3600, "-60 min"], [2700, "-45"], [1800, "-30"], [900, "-15"], [0, "now"]],
+  "24h": [[86400, "-24 h"], [64800, "-18 h"], [43200, "-12 h"], [21600, "-6 h"], [0, "now"]],
+};
+const percent = (v) => (v === null || v === undefined ? "n/a" : `${Math.round(v)}%`);
+const timeOfDay = (t, seconds) => new Date(t * 1000).toLocaleTimeString([], seconds ? {} : { hour: "numeric", minute: "2-digit" });
+
+function setRange(name) {
+  state.sysRange = name;
+  localStorage.setItem("vc-range", name);
+  state.sysHistory = null;
+  refresh();
+}
+
+function timeline(history, shown) {
+  // GPU, encoder and CPU on one 0 to 100% chart, with a mark wherever a job changed stage.
+  const W = state.chartW || 320, H = 196, left = 34, right = 6, top = 22, bottom = 22;
+  const pw = W - left - right, ph = H - top - bottom, span = history.seconds, now = Date.now() / 1000;
+  const x = (t) => left + pw * Math.max(0, Math.min(1, 1 - (now - t) / span)), y = (v) => top + ph - ph * Math.max(0, Math.min(100, v)) / 100;
+  const chart = svg("svg", { class: "chart timeline", width: W, height: H, viewBox: `0 0 ${W} ${H}`, role: "img",
+    "aria-label": `${shown.map((s) => s[1]).join(", ")} load over the last ${RANGES.find((r) => r[0] === history.range)[1]}` });
+  for (const p of [0, 25, 50, 75, 100]) {
+    chart.append(svg("line", { x1: left, x2: left + pw, y1: y(p), y2: y(p), class: p ? "grid" : "grid base" }),
+      svg("text", { x: left - 6, y: y(p) + 3.5, "text-anchor": "end", class: "tick" }, `${p}%`));
+  }
+  for (const [ago, label] of AXIS[history.range]) {
+    const tx = left + pw * (1 - ago / span);
+    chart.append(svg("line", { x1: tx, x2: tx, y1: top + ph, y2: top + ph + 4, class: "grid base" }),
+      svg("text", { x: tx, y: H - 5, "text-anchor": ago ? "middle" : "end", class: "tick" }, label));
+  }
+  let lastLabel = -Infinity;
+  for (const e of history.events) {
+    const ex = x(e.t);
+    chart.append(svg("line", { x1: ex, x2: ex, y1: top - 6, y2: top + ph, class: "event" }));
+    if (ex - lastLabel > 66) {  // only where a label has room; near the right edge it sits left of its line
+      const flip = ex > left + pw - 60;
+      chart.append(svg("text", { x: flip ? ex - 3 : ex + 3, y: top - 9, "text-anchor": flip ? "end" : "start", class: "tick event-label" }, e.label));
+      lastLabel = ex;
+    }
+  }
+  for (const [key, , color] of [...shown].reverse()) {  // drawn so the first series ends up on top
+    let run = [];
+    const flush = () => { if (run.length > 1) chart.append(svg("polyline", { points: run.join(" "), fill: "none", stroke: color, "stroke-width": 2, "stroke-linejoin": "round" })); run = []; };
+    for (const p of history.points) {
+      if (p[key] === null || p[key] === undefined) flush(); else run.push(`${x(p.t).toFixed(1)},${y(p[key]).toFixed(1)}`);
+    }
+    flush();
+  }
+  const cross = svg("line", { y1: top, y2: top + ph, class: "cross", visibility: "hidden" });
+  const tip = h("div", { class: "tip", hidden: true });
+  const point = (fraction) => {
+    const t = now - span * (1 - fraction);
+    let best = null;
+    for (const p of history.points) if (!best || Math.abs(p.t - t) < Math.abs(best.t - t)) best = p;
+    if (!best) return;
+    const near = history.events.filter((e) => Math.abs(e.t - best.t) <= span / 30);
+    cross.setAttribute("x1", x(best.t)); cross.setAttribute("x2", x(best.t)); cross.setAttribute("visibility", "visible");
+    tip.replaceChildren(h("b", {}, timeOfDay(best.t, span <= 3600)),
+      ...shown.map(([key, name, color]) => h("div", { class: "tiprow" }, h("i", { style: `background:${color}` }), h("span", {}, name), h("span", { class: "mono" }, percent(best[key])))),
+      ...near.map((e) => h("div", { class: "msg" }, `${e.job ? `Job ${e.job}: ` : ""}${e.label}`)));
+    tip.hidden = false;
+    tip.style.left = `${Math.min(W - 176, Math.max(0, x(best.t) + 10))}px`;
+    tip.style.top = `${top + 4}px`;
+  };
+  chart.append(cross, svg("rect", { x: left, y: top, width: pw, height: ph, fill: "transparent",
+    onmousemove: (e) => { const box = chart.getBoundingClientRect(); state.sysHover = (e.clientX - box.left - left) / pw; point(state.sysHover); },
+    onmouseleave: () => { state.sysHover = null; tip.hidden = true; cross.setAttribute("visibility", "hidden"); } }));
+  if (state.sysHover !== null && state.sysHover !== undefined) point(state.sysHover);  // a redraw keeps the reading under the pointer
+  const rows = [...history.points].reverse().slice(0, 60);
+  const table = h("details", { class: "tableview", open: state.sysTable, ontoggle: (e) => { state.sysTable = e.target.open; } },
+    h("summary", {}, "Show as a table"),
+    h("div", { class: "scroll", style: "max-height:220px;overflow-y:auto" }, h("table", {},
+      h("thead", {}, h("tr", {}, ["Time", ...shown.map((s) => s[1])].map((t) => h("th", { scope: "col" }, t)))),
+      h("tbody", {}, rows.map((p) => h("tr", {}, h("td", { class: "mono" }, timeOfDay(p.t, span <= 3600)), shown.map(([key]) => h("td", { class: "mono" }, percent(p[key])))))))));
+  return [h("div", { class: "chartbox timelinebox" }, chart, tip), table];
+}
+
+function memoryPanel(sys) {
+  const m = sys.memory, gb = (b) => `${(b / 1073741824).toFixed(1)} GB`;
+  if (!m || !m.total) return null;
+  const parts = [["This app", m.app, "var(--s1)"], ["ZFS cache", m.zfs_cache, "var(--s3)"], [m.app === null && m.zfs_cache === null ? "In use" : "Everything else", m.other, "var(--s-other)"]]
+    .filter((p) => p[1] !== null && p[1] !== undefined);
+  return h("div", { class: "gauge" },
+    h("div", { class: "between" }, h("span", { class: "label", style: "color:var(--text)" }, "Memory"), h("span", { class: "mono", style: "font-size:13px" }, `${gb(m.total)} installed`)),
+    h("div", { class: "stack", role: "img", "aria-label": `Memory: ${parts.map((p) => `${p[0]} ${gb(p[1])}`).join(", ")}, free ${gb(m.free)}` },
+      parts.map(([, v, color]) => h("i", { style: `width:${Math.max(0.6, 100 * v / m.total).toFixed(2)}%;background:${color}` }))),
+    h("div", { class: "legend" },
+      parts.map(([name, v, color]) => h("div", {}, h("i", { style: `background:${color}` }), h("span", {}, name), h("span", { class: "mono" }, gb(v)))),
+      h("div", {}, h("i", { class: "free" }), h("span", {}, "Free"), h("span", { class: "mono" }, gb(m.free)))));
 }
 
 function sidePanel(st) {
-  const sys = st.system || { gpus: st.gpus, history: [] };
+  const sys = st.system || { gpus: st.gpus, history: [], events: [] };
   const gpu = sys.gpus[0];
   const counts = st.stats.counts;
   const total = Object.values(counts).reduce((a, b) => a + b, 0);
-  const gb = (b) => (b / 1073741824).toFixed(1);
-  const pct = (v) => (v === null || v === undefined ? "n/a" : `${Math.round(v)}%`);
-  const kids = [h("div", { class: "label" }, gpu ? `System · ${gpu.name}` : "System")];
+  const range = state.sysRange || "2m";
+  const history = range !== "2m" && state.sysHistory && state.sysHistory.range === range ? state.sysHistory
+    : { range: "2m", seconds: 120, points: sys.history || [], events: sys.events || [] };
+  const current = { gpu: gpu ? gpu.load : null, enc: gpu ? gpu.encoder_load : null, cpu: sys.cpu };
+  const shown = SERIES.filter(([key]) => current[key] !== null && current[key] !== undefined);
+  const kids = [h("div", { class: "label" }, gpu ? `System · ${gpu.name}` : "System"),
+    h("div", { class: "ranges" }, h("span", { class: "msg" }, "History"),
+      RANGES.map(([name, label]) => h("button", { class: name === range ? "solid small" : "quiet small", "aria-pressed": name === range ? "true" : "false", onclick: () => setRange(name) }, label))),
+    ...shown.map(([key, name, color]) => h("div", { class: "seriesrow" }, h("i", { style: `background:${color}` }), h("span", { class: "label", style: "color:var(--text)" }, name),
+      h("div", { class: "track" }, h("i", { style: `width:${Math.max(0, Math.min(100, current[key]))}%;background:${color}` })), h("span", { class: "mono" }, percent(current[key])))),
+    ...(shown.length ? timeline(history, shown) : [])];
   if (gpu) {
-    kids.push(gauge("GPU", pct(gpu.load), gpu.load), spark(sys.history, "gpu"),
-      gauge("VRAM", `${(gpu.mem_used_mb / 1024).toFixed(1)} / ${(gpu.mem_total_mb / 1024).toFixed(0)} GB`, 100 * gpu.mem_used_mb / gpu.mem_total_mb));
-    if (gpu.encoder_load !== null && gpu.encoder_load !== undefined) kids.push(gauge("GPU encoder", pct(gpu.encoder_load), gpu.encoder_load));
+    if (gpu.mem_total_mb) kids.push(gauge("VRAM", `${(gpu.mem_used_mb / 1024).toFixed(1)} / ${(gpu.mem_total_mb / 1024).toFixed(0)} GB`, 100 * gpu.mem_used_mb / gpu.mem_total_mb));
     if (gpu.temp_c !== null && gpu.temp_c !== undefined) kids.push(gauge("GPU temperature", `${gpu.temp_c} °C`, gpu.temp_c));
   } else {
     kids.push(h("div", { class: "msg" }, "No GPU telemetry. Load and VRAM are reported for NVIDIA cards (nvidia-smi) and AMD cards (sysfs). Intel does not expose them here."));
   }
-  kids.push(gauge("CPU", pct(sys.cpu), sys.cpu), spark(sys.history, "cpu"),
-    gauge("RAM", sys.ram_total ? `${gb(sys.ram_used)} / ${gb(sys.ram_total)} GB` : "n/a", sys.ram_total ? 100 * sys.ram_used / sys.ram_total : 0));
+  kids.push(memoryPanel(sys));
   kids.push(h("div", { class: "recovered" },
     h("span", { class: "label" }, "Space recovered"), h("b", {}, bytes(st.stats.saved_bytes)),
     h("span", {}, `${(counts.done || 0).toLocaleString()} converted · ${(counts.skipped || 0).toLocaleString()} kept · ${(counts.failed || 0).toLocaleString()} failed · ${total.toLocaleString()} total`)));
-  return h("aside", { class: "panel side" }, kids);
+  const panel = h("aside", { class: "panel side" }, kids);
+  requestAnimationFrame(() => {  // the chart is drawn in real pixels, so it follows the panel's width
+    const box = panel.querySelector(".timelinebox");
+    if (box && Math.abs(box.clientWidth - (state.chartW || 320)) > 3) { state.chartW = box.clientWidth; render(); }
+  });
+  return panel;
 }
 
 function jobTable(jobs, settings, history) {
@@ -195,7 +284,9 @@ function jobTable(jobs, settings, history) {
     h("td", { class: "name" }, job.kind === "test" ? h("span", { class: "tag" }, "Test") : null, base(job.path)),
     h("td", {}, conversion(job, settings)),
     h("td", { class: "mono", style: "font-size:13px" }, qualityText(job)),
-    h("td", { class: "mono", style: "font-size:13px;white-space:nowrap" }, job.status === "done" ? `${bytes(job.source_size)} → ${bytes(job.output_size)}` : bytes(job.source_size)),
+    h("td", { class: "mono", style: "font-size:13px;white-space:nowrap" }, job.status === "done" ? `${bytes(job.source_size)} → ${bytes(job.output_size)}` : bytes(job.source_size),
+      job.status === "queued" && job.estimate !== null && job.estimate !== undefined && settings && settings.queue_order === "savings"
+        ? h("div", { class: "msg" }, job.facts && job.facts.skip ? "likely left untouched" : `expected saving ${bytes(job.estimate)}`) : null),
     h("td", {}, statusCell(job), history && job.status !== "done" ? h("div", { class: "msg", style: "max-width:340px" }, job.message) : null),
     h("td", {}, h("div", { class: "actions" },
       history
@@ -478,6 +569,8 @@ const SETTINGS = [
     ["hardware", "Encoder hardware", "select", [["auto", "Automatic"], ["nvidia", "NVIDIA"], ["intel", "Intel"], ["vaapi", "AMD / VAAPI"], ["cpu", "CPU only"]], ""],
     ["cpu_fallback", "Fall back to the CPU encoder when the GPU cannot reach the target", "checkbox", null, ""],
     ["concurrency", "Files processed at once", "number", null, ""],
+    ["lookahead", "Analyze the next file while the current one encodes", "checkbox", null, "The next file's analysis and quality search run during the current file's encode and verification, then it waits its turn to encode. Saves time between files, mostly with a GPU encoder. Both files appear on the Queue page."],
+    ["queue_order", "Queue order", "select", [["added", "In the order added"], ["savings", "Biggest expected saving first"]], "Expected saving is the file's size times the share that similar earlier files saved (same codec, resolution, dynamic range and bitrate range). Before any file has finished, the largest files go first. Files the settings would leave untouched go last. It only ranks the queue; every file is still measured."],
     ["audio_mode", "Audio", "select", [["copy", "Copy untouched"], ["auto", "Automatic: decide per file by saving"], ["lossless", "Repack PCM as FLAC (bit-exact)"], ["transparent", "Lossless tracks to high-bitrate Opus"]], "Automatic re-encodes a file's lossless tracks to high-bitrate Opus only when that saves at least the threshold, and copies them otherwise. Every re-encoded track is measured against the source (FLAC bit for bit; Opus by perceptual score, level and sync) and the original track is kept if it fails. Atmos, DTS:X and already-lossy tracks are always copied, and channel count, language, title and flags are kept."],
     ["audio_offer_pct", "Audio saving threshold (% of file)", "number", null, "Automatic applies the audio change at or above this saving. Copy mode only reports it in the job details."],
   ]],
@@ -757,6 +850,7 @@ async function refresh() {
   try {
     state.status = await api("/status");
     if (state.view === "queue" || state.view === "history") state.jobs = await api("/jobs?view=" + state.view);
+    if (state.view === "queue" && state.sysRange !== "2m") state.sysHistory = await api("/system/history?range=" + state.sysRange);
     if (state.view === "history") state.savings = await api("/savings");
     if (state.view === "tests") state.tests = await api("/tests");
     if (state.view === "stats" && Date.now() - state.statsAt > 15000) {  // slow-moving figures: every 15 seconds is enough

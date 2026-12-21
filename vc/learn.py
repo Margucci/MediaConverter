@@ -80,6 +80,7 @@ def record(db, job: dict, settings: dict) -> None:
         content=d.get("content", ""), duration=src.get("duration", 0),
         bpp=round(bits_per_pixel(src.get("video_bitrate", 0), src.get("width", 0), src.get("height", 0), src.get("fps", 0)), 5),
         source_size=job.get("source_size", 0), output_size=job.get("output_size", 0) if status == "done" else 0,
+        predicted_size=int(pred.get("predicted_size") or 0),
         out_codec=settings.get("codec", ""), encoder=result.get("encoder") or pred.get("encoder", ""),
         config=result.get("config") or pred.get("config", ""),
         target=float(settings.get("vmaf_target", 0)) + float(settings.get("sample_margin", 0)), floor=float(settings.get("vmaf_floor", 0)),
@@ -156,6 +157,65 @@ def learned(db) -> dict:
             "trials_learned_start": round(sum(hinted) / len(hinted), 1) if hinted else None, "trials_learned_files": len(hinted)}
 
 
+# queue order -------------------------------------------------------------------
+
+DEFAULT_SHARE = 0.3  # share of a file expected to be saved before anything has finished. Only the ranking uses it.
+NOTHING_SAVED = ("Saving below the minimum", "Output not smaller than the source", "Verification failed", "Quality target not reached")
+
+
+def _saved_share(row: dict, min_pct: float) -> float | None:
+    """Share of the source this finished file saved, or would have. None when the row says nothing about it."""
+    if row["source_size"] <= 0:
+        return None
+    if row["kind"] == "convert" and row["status"] == "done":
+        return max(0.0, 1 - row["output_size"] / row["source_size"])
+    if row["category"] in NOTHING_SAVED:
+        return 0.0
+    if row["kind"] == "test" and row["status"] == "done" and row["predicted_size"] > 0:
+        share = max(0.0, 1 - row["predicted_size"] / row["source_size"])
+        return share if share * 100 >= min_pct else 0.0
+    return None
+
+
+def _bitrate_step(bpp: float) -> int:
+    return round(math.log2(bpp)) if bpp > 0 else 0   # files within about a factor of two share a step
+
+
+def saving_table(db, settings: dict) -> dict:
+    """Average share saved by earlier files: by exact kind, by broad kind, and overall."""
+    exact: dict[tuple, list[float]] = {}
+    broad: dict[tuple, list[float]] = {}
+    everything: list[float] = []
+    for row in db.outcomes(db.meta("learning_since", 0.0)):
+        share = _saved_share(row, float(settings["min_savings_pct"]))
+        if share is None:
+            continue
+        kind = (row["src_codec"], resolution(row["width"], row["height"]), _range_class(row["hdr"]))
+        exact.setdefault((*kind, _bitrate_step(row["bpp"])), []).append(share)
+        broad.setdefault(kind, []).append(share)
+        everything.append(share)
+    mean = lambda values: sum(values) / len(values)
+    return {"exact": {k: mean(v) for k, v in exact.items() if len(v) >= MIN_NEIGHBOURS},
+            "broad": {k: mean(v) for k, v in broad.items() if len(v) >= MIN_NEIGHBOURS},
+            "overall": mean(everything) if len(everything) >= MIN_NEIGHBOURS else DEFAULT_SHARE}
+
+
+def expected_saving(table: dict, facts: dict, size: int) -> int:
+    """Bytes a waiting file is expected to save. A ranking aid for the queue; nothing is decided by it.
+
+    Uses the closest history there is: files of the same codec, resolution, range and bitrate
+    step; then the same codec, resolution and range; then every file. With no history every
+    file gets the same share, which ranks the queue by size.
+    """
+    if facts.get("skip") or facts.get("error"):
+        return 0
+    kind = (facts["codec"], resolution(facts["width"], facts["height"]), _range_class(facts["hdr"]))
+    share = table["exact"].get((*kind, _bitrate_step(facts["bpp"])))
+    if share is None:
+        share = table["broad"].get(kind, table["overall"])
+    return int(size * share)
+
+
 # statistics --------------------------------------------------------------------
 
 def _breakdown(rows: list[dict], key) -> list[dict]:
@@ -189,7 +249,7 @@ def statistics(db, days: int = 30) -> dict:
             day["saved_bytes"] += r["source_size"] - r["output_size"]
     encoders: dict[str, list[dict]] = {}
     for r in done:
-        encoders.setdefault(f"{r['encoder']} · {r['config']}" if r["config"] else r["encoder"], []).append(r)
+        encoders.setdefault(f"{r['encoder']} · {r['config']}" if r["config"] else r["encoder"] or "unknown", []).append(r)
     reasons: dict[tuple, int] = {}
     for r in rows:
         if r["status"] != "done":

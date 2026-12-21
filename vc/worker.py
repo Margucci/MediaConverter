@@ -5,9 +5,30 @@ import datetime as dt
 import threading
 import time
 
-from . import scanner
+from . import config, learn, scanner
 from .log import log
-from .pipeline import Pipeline, purge_leftovers
+from .pipeline import Failed, Pipeline, Skip, check_supported, purge_leftovers
+from .probe import probe
+from .tools import Cancelled
+
+# Settings that decide whether a waiting file would be skipped outright. A change makes the queue look again.
+ESTIMATE_BASIS = ("codec", "dynamic_hdr", "skip_transcoded", "skip_same_codec", "same_codec_min_bpp")
+
+
+def look(job: dict, settings: dict) -> dict:
+    """What the queue needs to know about a waiting file to rank it. Reads the header only."""
+    s = {**settings, **{k: v for k, v in job["options"].items() if k in config.DEFAULTS}}
+    try:
+        info = probe(job["path"])
+    except Exception as exc:  # the job itself reports the problem when its turn comes
+        return {"error": str(exc)[:200]}
+    skip = ""
+    try:
+        check_supported(info, s, job.get("kind") == "test")
+    except (Skip, Failed) as exc:
+        skip = str(exc)
+    return {"codec": info.codec, "width": info.width, "height": info.height, "hdr": info.hdr, "skip": skip,
+            "bpp": round(learn.bits_per_pixel(info.video_bitrate, info.width, info.height, info.fps), 5)}
 
 
 def in_schedule(settings: dict, now: dt.datetime | None = None) -> bool:
@@ -29,6 +50,7 @@ class Manager:
         self._stop = threading.Event()
         self._lock = threading.Lock()
         self._running: dict[int, threading.Event] = {}  # job id -> cancel event
+        self._encoding: set[int] = set()                # running jobs that have reached the encode stage
         self._thread: threading.Thread | None = None
 
     def start(self) -> None:
@@ -36,9 +58,19 @@ class Manager:
             purge_leftovers(self.db)
         except Exception:  # cleanup must never stop the app from starting
             log.exception("Startup cleanup failed")
+        try:
+            # Files finished by earlier versions count in Statistics. They never steer the learned start:
+            # the quality settings they ran under are not known, so they are recorded with none.
+            unknown = {**self.db.settings(), "vmaf_target": 0, "sample_margin": 0, "vmaf_floor": 0}
+            carried = self.db.backfill_outcomes(lambda job: learn.record(self.db, job, unknown))
+            if carried:
+                log.info("Startup: carried %d earlier result(s) into Statistics", carried)
+        except Exception:
+            log.exception("Earlier results could not be carried into Statistics")
         self.db.requeue_interrupted()
         self._thread = threading.Thread(target=self._loop, name="vc-manager", daemon=True)
         self._thread.start()
+        threading.Thread(target=self._estimate_loop, name="vc-estimates", daemon=True).start()
 
     def stop(self) -> None:
         self._stop.set()
@@ -70,10 +102,8 @@ class Manager:
                     last_watch = time.time()
                     scanner.scan_due_watches(self.db)
                 settings = self.db.settings()
-                with self._lock:
-                    free = int(settings["concurrency"]) - len(self._running)
-                if free > 0 and not settings["paused"] and in_schedule(settings):
-                    job = self.db.claim_next()
+                if self._room(settings) and not settings["paused"] and in_schedule(settings):
+                    job = self.db.claim_next(settings["queue_order"])
                     if job:
                         cancel = threading.Event()
                         with self._lock:
@@ -84,12 +114,86 @@ class Manager:
                 log.exception("Queue manager error: %r", exc)
             self._stop.wait(1.0)
 
+    def _room(self, settings: dict) -> bool:
+        """Whether another file may start.
+
+        Normally as many files run as the concurrency setting allows. With look-ahead on, one more
+        may start once every running file has reached its encode stage: it is analyzed and its
+        settings are searched in the meantime, then it waits for the encode stage to have room.
+        """
+        limit = max(1, int(settings["concurrency"]))
+        with self._lock:
+            if len(self._running) < limit:
+                return True
+            return bool(settings["lookahead"]) and len(self._running) == limit and len(self._encoding) == limit
+
+    def _enter_encode(self, job_id: int, cancel: threading.Event, waiting) -> float:
+        """Block until the encode stage has room for this job. Returns the seconds waited."""
+        started, told = time.time(), False
+        while True:
+            limit = max(1, int(self.db.settings()["concurrency"]))
+            with self._lock:
+                if len(self._encoding) < limit:
+                    self._encoding.add(job_id)
+                    return time.time() - started
+            if cancel.is_set() or self._stop.is_set():
+                raise Cancelled()
+            if not told:
+                told = True
+                waiting()
+            time.sleep(0.5)
+
+    def _estimate_loop(self) -> None:
+        """Keeps an expected saving on every waiting file while the queue is ordered by it."""
+        outcomes_seen, basis = None, None
+        while not self._stop.is_set():
+            try:
+                settings = self.db.settings()
+                if settings["queue_order"] != "savings":
+                    outcomes_seen = None
+                    self._stop.wait(3.0)
+                    continue
+                now = tuple(settings[k] for k in ESTIMATE_BASIS)
+                if basis not in (None, now):
+                    self.db.forget_estimates()
+                basis = now
+                fresh = self.db.waiting(looked_at=False, limit=20)
+                for job in fresh:
+                    if self._stop.is_set():
+                        return
+                    job["facts"] = look(job, settings)
+                    self.db.update_job(job["id"], facts=job["facts"])
+                count = self.db.outcome_count()
+                table = learn.saving_table(self.db, settings)
+                # New history changes what every waiting file is expected to save, not only the new ones.
+                jobs = self.db.waiting(looked_at=True) if count != outcomes_seen else fresh
+                outcomes_seen = count
+                changes = {}
+                for job in jobs:
+                    estimate = learn.expected_saving(table, job["facts"], job["source_size"])
+                    if estimate != job.get("estimate"):
+                        changes[job["id"]] = estimate
+                if changes:
+                    self.db.set_estimates(changes)
+                if not fresh:
+                    self._stop.wait(2.0)
+            except Exception:
+                log.exception("Queue estimates could not be updated")
+                self._stop.wait(10.0)
+
     def _run_job(self, job: dict, settings: dict, cancel: threading.Event) -> None:
         try:
-            Pipeline(self.db, job, settings, cancel).run()
+            Pipeline(self.db, job, settings, cancel,
+                     enter_encode=lambda waiting: self._enter_encode(job["id"], cancel, waiting)).run()
         except Exception as exc:
             log.exception("Job %d stopped by an internal error", job["id"])
             self.db.update_job(job["id"], status="failed", message=f"internal error: {exc!r}", finished=time.time())
         finally:
+            if self._stop.is_set():
+                # Stopped by a shutdown, not by the user: the file goes back in line for the next start.
+                left = self.db.get_job(job["id"])
+                if left and left["status"] == "cancelled":
+                    self.db.update_job(job["id"], status="queued", progress=0, message="", finished=None)
             with self._lock:
                 self._running.pop(job["id"], None)
+                self._encoding.discard(job["id"])
