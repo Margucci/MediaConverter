@@ -15,6 +15,8 @@ The version number lives in the `VERSION` file and is shown in the web UI under 
   NVIDIA is read through `nvidia-smi` and also reports encoder load and temperature. AMD is read through sysfs.
   Intel GPU load is not reported.
 - Per-job timing: search, encode and verification seconds, and encode speed in frames per second.
+- The sample stage now reports progress inside each trial and says whether a sample is being encoded or
+  scored. Scoring runs on the CPU, so an idle GPU during this stage is expected and is no longer shown as 0%.
 - GPL-3.0 licence.
 - Dependabot configuration for GitHub Actions, Python packages and the base image.
 

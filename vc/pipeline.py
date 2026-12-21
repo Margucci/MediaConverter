@@ -191,15 +191,25 @@ class Pipeline:
             self.report(progress=min(0.98, trials_done[0] / expected),
                         message=f"{SPECS[encoder].label}: {cand.label}, q {trial.q} scored VMAF {trial.score.mean:.1f}")
 
+        def on_step(cand: Candidate, q: int, phase: str, index: int, count: int):
+            # Scoring runs on the CPU, so the GPU is idle for most of a trial. Say which
+            # half is running so an idle GPU is not mistaken for a stall.
+            within = (index + (0.5 if phase == "score" else 0.0)) / count
+            doing = "encoding" if phase == "encode" else "scoring (VMAF, CPU)"
+            self.report(progress=min(0.98, (trials_done[0] + within) / expected),
+                        message=f"{SPECS[encoder].label}: {cand.label}, q {q}, {doing} sample {index + 1} of {count}")
+
         best = first = None
         for cand in cands:
             self.report(message=f"{SPECS[encoder].label}: testing {cand.label}")
             try:
                 if first is None:
-                    result = quality.search(samples, cand, info, self.workdir, target, floor, on_trial=on_trial, cancel=self.cancel)
+                    result = quality.search(samples, cand, info, self.workdir, target, floor, on_trial=on_trial,
+                                            on_step=on_step, cancel=self.cancel)
                 else:  # later candidates only need the neighbourhood of the first answer
                     result = quality.search(samples, cand, info, self.workdir, target, floor, q_lo=first.q - 3,
-                                            q_hi=first.q + 4, q_start=first.q, on_trial=on_trial, cancel=self.cancel)
+                                            q_hi=first.q + 4, q_start=first.q, on_trial=on_trial,
+                                            on_step=on_step, cancel=self.cancel)
             except ToolError as exc:
                 self.detail["search"].append({"encoder": encoder, "config": cand.label, "error": (exc.stderr or str(exc)).splitlines()[-1:]})
                 continue

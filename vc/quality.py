@@ -131,10 +131,13 @@ class SearchResult:
 
 def search(samples: list[str], cand: Candidate, info: MediaInfo, workdir: str,
            target: float, floor: float, q_lo: int | None = None, q_hi: int | None = None,
-           q_start: int | None = None, on_trial=None, cancel=None) -> SearchResult:
+           q_start: int | None = None, on_trial=None, on_step=None, cancel=None) -> SearchResult:
     """Binary search for the highest q (smallest output) whose samples meet the target.
 
     The result has q None when even the best quality in range misses the target.
+    `on_step(cand, q, phase, index, count)` is called before each sample is encoded
+    ("encode") and before it is scored ("score"), so callers can show progress
+    inside a trial.
     """
     spec = cand.spec
     low = spec.q_min if q_lo is None else max(spec.q_min, q_lo)
@@ -147,7 +150,11 @@ def search(samples: list[str], cand: Candidate, info: MediaInfo, workdir: str,
         total = 0
         for i, sample in enumerate(samples):
             out = os.path.join(workdir, f"trial_{i:02d}.mkv")
+            if on_step:
+                on_step(cand, q, "encode", i, len(samples))
             total += encode_video_only(sample, out, cand, q, info, cancel=cancel)
+            if on_step:
+                on_step(cand, q, "score", i, len(samples))
             frames += vmaf_frames(out, sample, info, workdir, cancel=cancel)
             os.remove(out)
         score = pool(frames)
