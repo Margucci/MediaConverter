@@ -133,6 +133,7 @@ class SearchResult:
     score: Score | None
     sample_bytes: int
     trials: list[Trial]
+    no_saving: bool = False  # stopped early: already too large at a quality that is still too low
 
     @property
     def reached(self) -> bool:
@@ -140,7 +141,7 @@ class SearchResult:
 
     def to_dict(self) -> dict:
         return {"encoder": self.candidate.encoder, "config": self.candidate.label, "q": self.q,
-                "reached_target": self.reached,
+                "reached_target": self.reached, "no_saving": self.no_saving,
                 "score": self.score.to_dict() if self.score else None, "sample_bytes": self.sample_bytes,
                 "trials": [{"q": t.q, "vmaf": round(t.score.mean, 2), "p1": round(t.score.p1, 2),
                             "bytes": t.bytes, "passed": t.passed} for t in self.trials]}
@@ -148,13 +149,18 @@ class SearchResult:
 
 def search(samples: list[str], cand: Candidate, info: MediaInfo, workdir: str,
            target: float, floor: float, q_lo: int | None = None, q_hi: int | None = None,
-           q_start: int | None = None, on_trial=None, on_step=None, cancel=None) -> SearchResult:
+           q_start: int | None = None, on_trial=None, on_step=None, cancel=None,
+           max_bytes: float | None = None) -> SearchResult:
     """Binary search for the highest q (smallest output) whose samples meet the target.
 
     The result has q None when even the best quality in range misses the target.
     `on_step(cand, q, phase, index, count)` is called before each sample is encoded
     ("encode") and before it is scored ("score"), so callers can show progress
     inside a trial.
+
+    `max_bytes` is the largest sample output that would still be worth keeping. A trial
+    that misses the target while already above it ends the search: every setting with
+    more quality is larger still, so none can pass and save space.
     """
     spec = cand.spec
     low = spec.q_min if q_lo is None else max(spec.q_min, q_lo)
@@ -179,6 +185,8 @@ def search(samples: list[str], cand: Candidate, info: MediaInfo, workdir: str,
         trials.append(trial)
         if on_trial:
             on_trial(cand, trial)
+        if not trial.passed and max_bytes is not None and total > max_bytes:
+            return SearchResult(cand, None, None, 0, trials, no_saving=True)
         if trial.passed:
             best, low = trial, q + 1
         else:

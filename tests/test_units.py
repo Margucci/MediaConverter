@@ -117,3 +117,29 @@ def test_close_calls_and_retries_are_verified_on_every_frame():
     assert p._coverage(best(95.0), 2)[0] == 1, "a retry follows a failed check"
     p.s["verify_subsample"] = 1
     assert p._coverage(best(95.0), 1) == (1, "every frame")
+
+
+def test_search_stops_when_no_passing_setting_could_save_space(monkeypatch, tmp_path):
+    # A stand-in encoder: size and score both fall as q rises, like a real one.
+    last_q = [0]
+
+    def encode(src, dst, cand, q, info, cancel=None):
+        last_q[0] = q
+        open(dst, "w").close()
+        return 4000 - 100 * q
+    monkeypatch.setattr(quality, "encode_video_only", encode)
+    monkeypatch.setattr(quality, "vmaf_frames", lambda *a, **k: [100.0 - last_q[0]] * 200)
+    cand = candidates("libx265", "fast", False)[0]          # q range 12 to 30, first trial at 20
+    # Target 85 needs q <= 15 (2500 bytes). A budget of 1500 can never be met at passing quality.
+    stopped = quality.search(["s"], cand, info(), str(tmp_path), 85.0, 0.0, max_bytes=1500)
+    assert stopped.no_saving and not stopped.reached and len(stopped.trials) == 1
+    # Without a budget the same search runs to the end and finds q 15.
+    full = quality.search(["s"], cand, info(), str(tmp_path), 85.0, 0.0)
+    assert full.q == 15 and not full.no_saving and len(full.trials) > 1
+    # A budget that passing settings can meet changes nothing.
+    assert quality.search(["s"], cand, info(), str(tmp_path), 85.0, 0.0, max_bytes=3000).q == 15
+
+
+def test_extended_depth_sits_between_balanced_and_thorough():
+    counts = [len(candidates("hevc_nvenc", d, False)) for d in ("fast", "balanced", "extended", "thorough")]
+    assert counts == [1, 2, 3, 5]

@@ -12,7 +12,7 @@ from pydantic import BaseModel
 
 import threading
 
-from . import __version__, audio, classify, config, hardware, scanner, telemetry, testbench
+from . import __version__, audio, audiocheck, classify, config, hardware, scanner, telemetry, testbench
 from .db import ACTIVE, FINISHED, Database
 from .probe import probe
 from .worker import Manager
@@ -73,9 +73,21 @@ def summary(job: dict) -> dict:
     return {**{k: v for k, v in job.items() if k != "detail"}, "detail": slim}
 
 
+def _depths(encoders: dict) -> dict:
+    """Configurations each search depth tests on the encoder that would be used now."""
+    from .encoders import SPECS, candidates
+    settings = db.settings()
+    usable = hardware.pick_encoders(settings["codec"], settings["hardware"])
+    if not usable:
+        return {}
+    return {"encoder": SPECS[usable[0]].label,
+            "levels": {d: {"configurations": len(candidates(usable[0], d, False)), "samples": n} for d, n in config.SEARCH_SAMPLES.items()}}
+
+
 @app.get("/api/system")
 def system(refresh: bool = False):
-    return {"version": __version__, "encoders": hardware.detect(force=refresh), "libvmaf": hardware.has_libvmaf(),
+    encoders = hardware.detect(force=refresh)
+    return {"version": __version__, "encoders": encoders, "search_depths": _depths(encoders), "libvmaf": hardware.has_libvmaf(), "audio_metric": audiocheck.available(),
             "gpus": hardware.gpu_stats(), "media_roots": config.MEDIA_ROOTS, "running": manager.running_ids()}
 
 

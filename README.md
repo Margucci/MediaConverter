@@ -14,6 +14,7 @@ before it is kept.
 - GPU encoding on NVIDIA (NVENC), Intel (Quick Sync) and AMD (VAAPI). CPU encoding when no GPU encoder works, and as an optional fallback.
 - Audio, subtitles, fonts, chapters and metadata are carried over untouched by default. An optional automatic mode
   re-encodes a file's lossless audio only when the saving passes a threshold, and never touches Atmos, DTS:X or lossy tracks.
+  Re-encoded audio is measured against the source and the original track is kept if it fails.
 - Manual queue, watch folders and a schedule window, with selectable concurrency.
 - Every analyzed file is recorded, so scans never analyze or re-encode the same file twice.
 - Space saved is tracked per file, per library folder and per day.
@@ -30,6 +31,7 @@ before it is kept.
 | Dolby Vision, HDR10+, interlaced and 12-bit sources | Not supported. These files are skipped and left untouched |
 | HDR10 static metadata passthrough | Checked per file during verification, not yet tested on real content |
 | Test bench | Implemented, covered by automated tests on CPU encoders |
+| Audio re-encoding and verification | Implemented and tested on synthetic audio. Thresholds are not yet calibrated on real content |
 | System utilization | CPU and RAM tested. NVIDIA and AMD GPU readings not yet tested on real hardware. Intel GPU load is not reported |
 | Web UI login | None. Trusted LAN only |
 

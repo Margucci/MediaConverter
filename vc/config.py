@@ -17,7 +17,7 @@ DEFAULTS: dict = {
     "vmaf_target": 96.0,             # mean VMAF the output must reach
     "vmaf_floor": 92.0,              # 1st percentile VMAF the output must reach
     "sample_margin": 0.5,            # extra VMAF demanded of samples, absorbs sampling error
-    "search_depth": "balanced",      # fast | balanced | thorough
+    "search_depth": "balanced",      # fast | balanced | extended | thorough
     "sample_seconds": 6,
     "min_savings_pct": 10.0,         # skip files whose predicted saving is below this
     "verify_subsample": 1,           # score every Nth frame in the full-file check
@@ -39,7 +39,7 @@ DEFAULTS: dict = {
     "theme": "system",               # system | dark | light
 }
 
-SEARCH_SAMPLES = {"fast": 4, "balanced": 6, "thorough": 10}
+SEARCH_SAMPLES = {"fast": 4, "balanced": 6, "extended": 8, "thorough": 10}
 
 
 def in_media_roots(path: str) -> bool:

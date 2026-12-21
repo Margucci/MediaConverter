@@ -115,3 +115,9 @@ pre{background:var(--bg);border:1px solid var(--line);padding:10px;overflow:auto
 #toast.show{opacity:1}
 @media (max-width:640px){body{padding:10px}.stats{grid-template-columns:repeat(2,minmax(0,1fr))}.big{font-size:52px}}
 @media (prefers-reduced-motion:reduce){#toast{transition:none}}
+
+.filterbar{display:flex;align-items:center;gap:12px;padding:0 12px 10px}
+.filterbar input{flex:0 1 340px}
+.chips{display:flex;flex-wrap:wrap;gap:6px}
+.chip{display:inline-flex;align-items:center;gap:6px;padding:2px 4px 2px 8px;border:1px solid var(--border);font:13px "IBM Plex Mono",monospace}
+tr[hidden]{display:none}

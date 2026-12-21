@@ -119,6 +119,7 @@ def test_automatic_audio_and_partial_verification(env):
     assert [a["action"] for a in job["detail"]["audio_plan"]] == ["opus", "copy"]
     assert "re-encoded" in job["detail"]["audio_note"]
     assert [a.codec for a in probe(job["output_path"]).audio] == ["opus", "ac3"]
+    assert "score" in checks["audio track 1 Opus"]["detail"] and "offset 0.0" in checks["audio track 1 Opus"]["detail"]
     # With the default threshold the same file is left alone: the saving is far below 5% of it.
     from vc import audio
     info = probe(str(src))
@@ -127,3 +128,20 @@ def test_automatic_audio_and_partial_verification(env):
     assert info.audio[0].bitrate > 0
     plan, note = audio.resolve(info, "auto", 5.0)
     assert [a["action"] for a in plan] == ["copy", "copy"] and "below" in note
+
+
+def test_rejected_audio_is_replaced_with_the_original_track(env, monkeypatch):
+    src, out, _ = env
+    from vc import audiocheck
+    from vc.probe import probe
+    monkeypatch.setattr(audiocheck, "MOS_MIN_MEAN", 5.1)  # no lossy track can reach this
+    _, job = run_job(src, {"output_dir": str(out), "audio_mode": "transparent", "vmaf_floor": 60.0})
+    assert job["status"] == "done", job["message"]
+    checks = {c["name"]: c for c in job["detail"]["checks"]}
+    assert all(c["ok"] for c in checks.values()), checks
+    assert "original track kept" in checks["audio track 1 Opus"]["detail"]
+    source, result = probe(str(src)), probe(job["output_path"])
+    assert [a.codec for a in result.audio] == ["flac", "ac3"]
+    assert [(a.language, a.flags) for a in result.audio] == [(a.language, a.flags) for a in source.audio]
+    assert (len(result.subtitles), result.attachments) == (len(source.subtitles), source.attachments)
+    assert job["detail"]["audio_plan"][0]["action"] == "copy"

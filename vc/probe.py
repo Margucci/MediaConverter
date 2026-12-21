@@ -19,6 +19,10 @@ def previously_transcoded(encoder_tag: str) -> bool:
     return any(marker in tag for marker in TRANSCODE_MARKERS)
 
 
+# Track flags a player acts on. All of them must survive a conversion.
+AUDIO_FLAGS = ("default", "forced", "original", "comment", "hearing_impaired", "visual_impaired", "dub")
+
+
 @dataclass
 class AudioStream:
     index: int
@@ -30,6 +34,7 @@ class AudioStream:
     bitrate: int  # bits per second, 0 when unknown
     language: str
     title: str
+    flags: str = ""  # disposition flags that are set, e.g. "default" or "default,forced"
 
     @property
     def lossless(self) -> bool:
@@ -159,6 +164,7 @@ def probe(path: str) -> MediaInfo:
                 sample_rate=_int(s.get("sample_rate")),
                 bitrate=_int(s.get("bit_rate")) or _int(_tag(tags, "BPS")),
                 language=_tag(tags, "language"), title=_tag(tags, "title"),
+                flags=",".join(k for k in AUDIO_FLAGS if disp.get(k)),
             )
             known_audio_bits += a.bitrate
             info.audio.append(a)

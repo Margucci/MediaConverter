@@ -5,7 +5,7 @@
 const $ = (sel) => document.querySelector(sel);
 const main = $("#main");
 const state = { view: "queue", status: null, jobs: [], browsePath: "", selected: new Set(), timer: null,
-  tb: { path: "", count: 12, pool: 300, depth: "samples", codec: "hevc" } };
+  filter: "", tb: { paths: [], count: 50, pool: 1000, depth: "samples", codec: "hevc" } };
 
 // ---------- helpers ----------
 function h(tag, attrs, ...children) {
@@ -264,9 +264,8 @@ function viewTests() {
   const tb = state.tb;
   const keep = (key) => (e) => { tb[key] = e.target.value; };
   const start = guard(async () => {
-    const folder = tb.path.trim();
-    await api("/tests/select", "POST", { paths: folder ? [folder] : [], count: Number(tb.count) || 12,
-      pool: Number(tb.pool) || 300, depth: tb.depth, options: { codec: tb.codec } });
+    await api("/tests/select", "POST", { paths: tb.paths, count: Number(tb.count) || 50,
+      pool: Number(tb.pool) || 1000, depth: tb.depth, options: { codec: tb.codec } });
     toast("Selecting test files.");
     refresh();
   });
@@ -290,9 +289,15 @@ function viewTests() {
     h("section", { class: "panel block" },
       h("div", { class: "between" }, h("span", { class: "label" }, "Test bench"),
         h("button", { onclick: start, disabled: sel.running }, sel.running ? "Selecting…" : "Select and queue test set")),
-      h("div", { class: "msg", style: "padding:0 12px 12px" }, "Picks a varied set of files from the library (by codec, resolution, dynamic range, bitrate and whether they were transcoded before), then runs the analysis on each. Originals are never modified and test output is discarded. Nothing is added to the analysis record or the space-saved totals."),
+      h("div", { class: "msg", style: "padding:0 12px 12px" }, "Reads a random pool of files from the chosen folders, then picks a varied set from it (by codec, resolution, dynamic range, bitrate and whether they were transcoded before), then runs the analysis on each. Originals are never modified and test output is discarded. Nothing is added to the analysis record or the space-saved totals."),
       h("div", { class: "form" },
-        h("div", { class: "field" }, h("label", { class: "label", for: "tb-path" }, "Folder"), h("input", { id: "tb-path", type: "text", placeholder: "All media folders", value: tb.path, oninput: keep("path") }), h("span", { class: "help" }, "Leave empty to draw from the whole library.")),
+        h("div", { class: "field" }, h("span", { class: "label" }, "Folders to draw from"),
+          tb.paths.length ? h("div", { class: "chips" }, tb.paths.map((p) => h("span", { class: "chip" }, p,
+            h("button", { class: "quiet small", style: "min-height:0;padding:0 6px;border:0", "aria-label": `Remove ${p}`, onclick: () => { tb.paths = tb.paths.filter((x) => x !== p); render(); } }, "×"))))
+            : h("span", { class: "mono", style: "font-size:13px" }, "Whole library"),
+          h("div", { class: "actions" }, h("button", { class: "quiet small", onclick: () => { location.hash = "library"; } }, "Choose folders in Library"),
+            tb.paths.length ? h("button", { class: "quiet small", onclick: () => { tb.paths = []; render(); } }, "Use whole library") : null),
+          h("span", { class: "help" }, "In Library, tick the folders to sample and press Test selected folders.")),
         h("div", { class: "field" }, h("label", { class: "label", for: "tb-count" }, "Files to test"), h("input", { id: "tb-count", type: "number", min: 1, max: 200, value: tb.count, oninput: keep("count") })),
         h("div", { class: "field" }, h("label", { class: "label", for: "tb-pool" }, "Files read to choose from"), h("input", { id: "tb-pool", type: "number", min: 10, max: 5000, value: tb.pool, oninput: keep("pool") }), h("span", { class: "help" }, "A random pool is read with ffprobe; the test set is chosen from it.")),
         h("div", { class: "field" }, h("label", { class: "label", for: "tb-depth" }, "Depth"), h("select", { id: "tb-depth", onchange: keep("depth") }, h("option", { value: "samples", selected: tb.depth === "samples" }, "Samples only: settings and predicted saving (fast)"), h("option", { value: "full", selected: tb.depth === "full" }, "Full encode and verification (slow, needs temp space)"))),
@@ -344,7 +349,7 @@ const showJob = guard(async (id) => {
       h("tbody", {}, d.search.map((s) => h("tr", {},
         h("td", {}, `${s.encoder} · ${s.config}`),
         h("td", { class: "mono", style: "font-size:12px" }, s.error ? String(s.error) : (s.trials || []).map((t) => `${t.q}: ${t.vmaf}/${t.p1}`).join("   ")),
-        h("td", {}, s.error ? "encoder error" : s.reached_target ? `q ${s.q}, ${bytes(s.sample_bytes)}` : "target not reached")))))));
+        h("td", {}, s.error ? "encoder error" : s.no_saving ? "stopped: too large to save space" : s.reached_target ? `q ${s.q}, ${bytes(s.sample_bytes)}` : "target not reached")))))));
   }
   if (d.attempts && d.attempts.length > 1) parts.push(h("h3", {}, "Encode attempts"), h("div", { class: "msg mono" }, d.attempts.map((a) => `q ${a.q}: ${bytes(a.size)}${a.vmaf ? `, VMAF ${a.vmaf.mean}` : ""}`).join("  |  ")));
   if (d.error_output) parts.push(h("h3", {}, "Encoder output"), h("pre", {}, d.error_output));
@@ -354,6 +359,7 @@ const showJob = guard(async (id) => {
 // ---------- library ----------
 async function loadBrowse(path) {
   state.browsePath = path;
+  state.filter = "";
   state.selected.clear();
   state.browse = await api("/browse?path=" + encodeURIComponent(path));
   render();
@@ -392,7 +398,16 @@ function viewLibrary() {
       crumbs.push("/", h("button", { onclick: guard(() => loadBrowse(target)) }, part));
     }
   }
-  const rows = b.entries.map((e) => h("tr", {},
+  const hit = (name) => !state.filter || name.toLowerCase().includes(state.filter.toLowerCase());
+  const shown = () => { const n = b.entries.filter((e) => hit(e.name)).length; return state.filter ? `${n} of ${b.entries.length} shown` : `${b.entries.length} items`; };
+  // The list is filtered in place: a redraw is skipped while an input has focus, so typing must not depend on one.
+  const applyFilter = (ev) => {
+    state.filter = ev.target.value;
+    document.querySelectorAll("#libRows tr").forEach((tr) => { tr.hidden = !hit(tr.dataset.name); });
+    $("#libCount").textContent = shown();
+  };
+  const dirs = () => [...state.selected].filter((p) => b.entries.some((e) => e.dir && e.path === p));
+  const rows = b.entries.map((e) => h("tr", { "data-name": e.name, hidden: hit(e.name) ? null : "" },
     h("td", { style: "width:44px" }, h("input", { type: "checkbox", "aria-label": `Select ${e.name}`, checked: state.selected.has(e.path),
       onchange: (ev) => { if (ev.target.checked) state.selected.add(e.path); else state.selected.delete(e.path); $("#addsel").textContent = `Add selected (${state.selected.size})`; } })),
     h("td", { class: "name" }, e.dir ? h("button", { class: "small quiet", style: "text-transform:none;letter-spacing:0;font:13px 'IBM Plex Mono',monospace;border:0;padding:0;color:var(--accent)", onclick: guard(() => loadBrowse(e.path)) }, e.name + "/") : e.name),
@@ -403,11 +418,15 @@ function viewLibrary() {
       h("div", { class: "actions" },
         b.path ? h("button", { class: "quiet", onclick: guard(async () => { await api("/watch", "POST", { path: b.path, interval_minutes: 60 }); toast("Folder is now watched."); }) }, "Watch this folder") : null,
         b.path ? h("button", { class: "quiet", onclick: () => addPaths([b.path]) }, "Add entire folder") : null,
+        h("button", { class: "quiet", onclick: () => { const d = dirs(); if (!d.length) return toast("Tick at least one folder first.");
+          state.tb.paths = [...new Set([...state.tb.paths, ...d])]; state.selected.clear(); location.hash = "tests"; } }, "Test selected folders"),
         h("button", { id: "addsel", onclick: () => addPaths([...state.selected]) }, `Add selected (${state.selected.size})`))),
     h("div", { class: "crumbs" }, crumbs),
+    b.entries.length ? h("div", { class: "filterbar" }, h("input", { id: "libFilter", type: "text", placeholder: "Filter this folder by name", "aria-label": "Filter this folder by name", value: state.filter, oninput: applyFilter }),
+      h("span", { id: "libCount", class: "msg" }, shown())) : null,
     h("div", { class: "field check", style: "padding:0 12px 10px" }, h("input", { id: "force", type: "checkbox" }),
       h("label", { for: "force" }, "Include files that were already analyzed (by default each file is checked once, then remembered)")),
-    b.entries.length ? h("div", { class: "scroll" }, h("table", {}, h("thead", {}, h("tr", {}, ["", "Name", "Size", ""].map((t) => h("th", { scope: "col" }, t)))), h("tbody", {}, rows)))
+    b.entries.length ? h("div", { class: "scroll" }, h("table", {}, h("thead", {}, h("tr", {}, ["", "Name", "Size", ""].map((t) => h("th", { scope: "col" }, t)))), h("tbody", { id: "libRows" }, rows)))
       : h("div", { class: "empty" }, b.path ? "No folders or video files here." : "No media folders are mounted. Mount your library under /media in the container."))];
 }
 
@@ -442,7 +461,7 @@ const SETTINGS = [
   ["Quality", [
     ["vmaf_target", "VMAF target (mean)", "number", null, "Average quality the output must reach. 96 is visually transparent for most viewers."],
     ["vmaf_floor", "VMAF floor (worst 1% of frames)", "number", null, "Protects difficult scenes that an average would hide."],
-    ["search_depth", "Search depth", "select", [["fast", "Fast: 1 configuration, 4 samples"], ["balanced", "Balanced: 2 configurations, 6 samples"], ["thorough", "Thorough: all configurations, 10 samples"]], "More configurations (B-frames, AQ) and samples take longer and usually find a smaller file."],
+    ["search_depth", "Search depth", "select", [["fast", "Fast"], ["balanced", "Balanced"], ["extended", "Extended"], ["thorough", "Thorough"]], "More configurations (B-frames, AQ) and samples take longer and usually find a smaller file. Counts are for the encoder in use."],
     ["min_savings_pct", "Minimum saving (%)", "number", null, "Files predicted to save less than this are left untouched."],
     ["verify_subsample", "Verification coverage", "select", [[1, "Full: every frame"], [3, "Moderate: every 3rd frame"], [5, "Fast: every 5th frame"]], "How many frames of the finished file are scored with VMAF. Fewer frames verify faster. A file whose sample result was within 1 point of the worst-1% floor, and every retry, is scored on every frame regardless. Frame count and structural checks always cover the whole file."],
     ["max_attempts", "Encode attempts per file", "number", null, "Each retry raises quality after a failed verification."],
@@ -455,7 +474,7 @@ const SETTINGS = [
     ["hardware", "Encoder hardware", "select", [["auto", "Automatic"], ["nvidia", "NVIDIA"], ["intel", "Intel"], ["vaapi", "AMD / VAAPI"], ["cpu", "CPU only"]], ""],
     ["cpu_fallback", "Fall back to the CPU encoder when the GPU cannot reach the target", "checkbox", null, ""],
     ["concurrency", "Files processed at once", "number", null, ""],
-    ["audio_mode", "Audio", "select", [["copy", "Copy untouched"], ["auto", "Automatic: decide per file by saving"], ["lossless", "Repack PCM as FLAC (bit-exact)"], ["transparent", "Lossless tracks to high-bitrate Opus"]], "Automatic re-encodes a file's lossless tracks to high-bitrate Opus only when that saves at least the threshold, and copies them otherwise. In every mode Atmos, DTS:X and already-lossy tracks are copied, and channel count, language and track order are kept."],
+    ["audio_mode", "Audio", "select", [["copy", "Copy untouched"], ["auto", "Automatic: decide per file by saving"], ["lossless", "Repack PCM as FLAC (bit-exact)"], ["transparent", "Lossless tracks to high-bitrate Opus"]], "Automatic re-encodes a file's lossless tracks to high-bitrate Opus only when that saves at least the threshold, and copies them otherwise. Every re-encoded track is measured against the source (FLAC bit for bit; Opus by perceptual score, level and sync) and the original track is kept if it fails. Atmos, DTS:X and already-lossy tracks are always copied, and channel count, language, title and flags are kept."],
     ["audio_offer_pct", "Audio saving threshold (% of file)", "number", null, "Automatic applies the audio change at or above this saving. Copy mode only reports it in the job details."],
   ]],
   ["Schedule and appearance", [
@@ -472,8 +491,15 @@ function viewSettings() {
   if (!state.system) api("/system").then((s) => { state.system = s; render(); }).catch((e) => toast(e.message));
   const s = st.settings;
   const save = guard(async (key, value) => { await api("/settings", "PUT", { [key]: value }); await refresh(); toast("Saved."); });
+  const depthFallback = { fast: [1, 4], balanced: [2, 6], extended: [3, 8], thorough: [null, 10] };
+  const depthLabel = (level, name) => {
+    const d = state.system && state.system.search_depths && state.system.search_depths.levels ? state.system.search_depths.levels[level] : null;
+    const [n, samples] = d ? [d.configurations, d.samples] : depthFallback[level];
+    return `${name}: ${n === null ? "all configurations" : n === 1 ? "1 configuration" : `${n} configurations`}, ${samples} samples`;
+  };
   const field = ([key, label, type, options, help]) => {
     const id = "set-" + key;
+    if (key === "search_depth") options = options.map(([v, t]) => [v, depthLabel(v, t)]);
     if (type === "checkbox") return h("div", { class: "field check" }, h("input", { id, type, checked: s[key], onchange: (e) => save(key, e.target.checked) }), h("label", { for: id }, label));
     let input;
     if (type === "select") {
@@ -501,7 +527,8 @@ function viewSettings() {
       h("div", { class: "actions" },
         h("button", { class: "quiet small", onclick: guard(async () => { const r = await api("/ledger/clear?outcome=failed", "POST"); toast(`${r.deleted} failed records forgotten.`); refresh(); }) }, "Forget failed"),
         h("button", { class: "quiet small", onclick: guard(async () => { if (!confirm("Forget every analysis record? All files become eligible for analysis again.")) return; const r = await api("/ledger/clear", "POST"); toast(`${r.deleted} records forgotten.`); refresh(); }) }, "Forget all"))),
-    sys && !sys.libvmaf ? h("div", { class: "st bad", style: "padding:10px 12px" }, "ffmpeg was built without libvmaf. Quality measurement will fail.") : null));
+    sys && !sys.libvmaf ? h("div", { class: "st bad", style: "padding:10px 12px" }, "ffmpeg was built without libvmaf. Quality measurement will fail.") : null,
+    sys && sys.audio_metric === false ? h("div", { class: "st bad", style: "padding:10px 12px" }, "The audio quality metric (Zimtohrli) is not installed. Audio is copied instead of re-encoded to Opus.") : null));
   return sections;
 }
 

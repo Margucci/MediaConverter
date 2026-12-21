@@ -24,6 +24,20 @@ The version number lives in the `VERSION` file and is shown in the web UI under 
 - Automatic audio mode. Decided per file: lossless tracks are re-encoded to high-bitrate Opus only when that
   saves at least the audio saving threshold (default 5% of the file); otherwise every track is copied.
   Atmos, DTS:X and already-lossy tracks are always copied. The default mode stays Copy.
+- Audio verification. Every re-encoded audio track is measured against the source before the file is kept.
+  FLAC must decode to identical samples (MD5 of the decoded PCM). Opus is compared on six 8-second windows,
+  channel by channel: a perceptual score from Zimtohrli (approximate MOS, weakest channel must average 4.5
+  and no window may fall below 4.0), level within 1 dB, and sync within 2 ms. A track that fails is replaced
+  with the original track without re-encoding the video. If the metric is not installed, Opus is not written.
+  The thresholds come from measurements on synthetic signals (Opus 160 kb/s stereo scored 4.9, 96 kb/s 4.8,
+  48 kb/s 4.3, a channel swap 1.7), not from listening tests.
+- Track title and flags (default, forced, commentary and the others a player acts on) are now verified for
+  every audio track, and the default flag is written exactly as the source had it.
+- Search depth "Extended": 3 configurations on 8 samples. The depth list shows the real number of
+  configurations for the encoder in use.
+- Library: a filter box narrows the current folder by name as you type.
+- Test bench: folders to sample are chosen in Library ("Test selected folders"). Defaults are now 50 files
+  from a pool of 1,000.
 - Lossless audio tracks whose bitrate the container does not state are measured from three short windows
   before planning, so the audio estimate no longer reads zero for those files.
 
@@ -37,6 +51,9 @@ The version number lives in the `VERSION` file and is shown in the web UI under 
 - A file whose sample 1%-low VMAF was within 1.0 of the floor is verified on every frame whatever the
   coverage setting, and so is every retry. The search always picks the smallest passing output, so files
   limited by the floor have no margin; files limited by the mean keep the 0.5 sample margin.
+- The quality search stops as soon as a setting is below the quality target and already too large to give
+  the minimum saving: every setting with more quality is larger still. Such files are recorded as skipped
+  with that reason instead of running the whole search. Test jobs always run the full search.
 - "Fall back to the CPU encoder when the GPU cannot reach the target" is now off by default. Installs that
   never changed the setting pick up the new default. The CPU encoder is still used when no GPU encoder works.
 - README: added a notice that the project is under active development and should not be installed yet,
