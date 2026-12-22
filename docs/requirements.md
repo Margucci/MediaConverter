@@ -64,16 +64,33 @@ keep the picture visually indistinguishable from the source, converts, verifies,
 
 ## Access
 
-- Sign-in is required. A new installation has the account `username` / `password` and forces a new
-  password before anything else works.
+- Sign-in is required. A new installation has the account `username` / `password` and forces a user
+  name and a password of the owner's choosing before anything else works; the name `username` may not stay.
 - Three roles: Admin (everything, including users and settings), Operator (queue and run jobs; no
   settings, no users), Viewer (read only).
-- A forgotten admin password is reset in either of two ways the owner asked for: a command run inside
-  the container (`python -m vc.auth reset-admin`), or a dated line in the compose file
-  (`VC_RESET_ADMIN=2026-12-22`) that acts once per value.
+- A forgotten admin name or password is recovered in either of two ways the owner asked for: a command
+  run inside the container (`python -m vc.auth reset-admin`), or a dated line in the compose file
+  (`VC_RESET_ADMIN=2026-12-22`) that acts once per value. Both restore a temporary `username` account;
+  naming an existing account at its setup step hands that account the new password.
 - Repeated failed sign-ins are slowed down.
 - Intended for a trusted network. Before any exposure to the internet the owner wants a security test;
   a VPN or reverse proxy was recommended over opening the port.
+
+## Issues page
+
+- A tab that lists files whose result means the program needs changing (bitrate ceiling, bitrate or
+  frame mismatch between header and file, encoder errors, stalls). A wholly corrupted file or a "nothing
+  saved" result does not qualify.
+- The tab shows the count in red (`#ff5a5a` dark, `#d0101c` light, the owner's pick) and nothing at zero.
+- An entry clears when a rerun finishes or when an Admin or Operator dismisses it. Viewers read only.
+- One button exports the list without file names, to hand to whoever changes the program.
+- A ceiling stops the search early with a prominent error that says to take it back to the developer.
+
+## Quality steps
+
+- When a file misses by a little, the next attempt should be sized to the miss, half a step where that
+  is enough, in the whole-file retry and in the sample search alike (owner's request).
+- Whether half steps are possible on the GPU must be visible in the log.
 
 ## Test bench
 
@@ -85,6 +102,11 @@ A development aid the owner intends to remove once tuning is done, so it is kept
   traits, and every combination is tested before any is tested twice. A chosen share of the set runs at
   full depth (whole-file encode and verification).
 - Temporary files are deleted after each test.
+- The largest file of each resolution is always in the set (and, by the developer's reading, the
+  highest-bitrate one), so the bitrate maximum can be set from what the biggest files really need, with a
+  buffer on top. Test bench files are not played, so their encodes run with a maximum that cannot interfere.
+- An option runs the same file's samples through several methods (sample method, encoder presets) to
+  compare size, quality and time. Off by default.
 
 ## Working agreements
 

@@ -40,7 +40,7 @@ jobs:
           install -m 0755 "$(find dyn -type f -name dovi_tool)" "$(find dyn -type f -name hdr10plus_tool)" "$HOME/bin/"
           echo "$HOME/bin" >> "$GITHUB_PATH"
           "$HOME/bin/dovi_tool" --version && "$HOME/bin/hdr10plus_tool" --version && mkvmerge --version
-      - run: pip install -r requirements.txt pytest httpx
+      - run: pip install --require-hashes -r requirements.txt -r requirements-dev.txt
       - run: pytest -q
         env:
           VC_REQUIRE_DYNAMIC_TOOLS: "1"  # the Dolby Vision and HDR10+ tests must run here, not skip

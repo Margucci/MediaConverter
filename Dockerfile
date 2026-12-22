@@ -45,8 +45,9 @@ RUN set -eux; \
     rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
+# Exact versions with checksums (generated from requirements.in); pip refuses anything else.
 COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
+RUN pip install --no-cache-dir --require-hashes -r requirements.txt
 COPY VERSION CHANGELOG.md LICENSE ./
 COPY vc ./vc
 COPY web ./web

@@ -11,14 +11,14 @@
   --bg:#10151c;--panel:#171e28;--border:#2c3848;--line:#232e3c;--text:#d0d8e2;--strong:#f0f4f9;
   --muted:#8c9aab;--sec:#b6c2d0;--accent:#58c4f5;--accent-hover:#9bdcfa;--on-accent:#10151c;
   --tally:#ff3b30;--onair:#ff6b61;--ok:#7ee29a;--ok-bg:#1f3a2b;--idle:#1d2531;--bad:#ff8a82;--warn:#f5c66b;
-  --s1:#338ced;--s2:#e76624;--s3:#00a888;--s4:#d28e05;--s-other:#5d6b7c;
+  --s1:#338ced;--s2:#e76624;--s3:#00a888;--s4:#d28e05;--s-other:#5d6b7c;--issue:#ff5a5a;
   color-scheme:dark;
 }
 :root[data-theme="light"]{
   --bg:#e4e8ed;--panel:#f6f8fa;--border:#b3bdc9;--line:#cfd6de;--text:#252c35;--strong:#0e141b;
   --muted:#546172;--sec:#3a4553;--accent:#0a5c8c;--accent-hover:#07446a;--on-accent:#f6f8fa;
   --tally:#d92d20;--onair:#b42318;--ok:#17663a;--ok-bg:#d5ecd9;--idle:#dfe4ea;--bad:#b42318;--warn:#8a5200;
-  --s1:#257de0;--s2:#f47230;--s3:#00b894;--s4:#f2a600;--s-other:#7f8c9d;
+  --s1:#257de0;--s2:#f47230;--s3:#00b894;--s4:#f2a600;--s-other:#7f8c9d;--issue:#d0101c;
   color-scheme:light;
 }
 @media (prefers-color-scheme: light){
@@ -26,7 +26,7 @@
     --bg:#e4e8ed;--panel:#f6f8fa;--border:#b3bdc9;--line:#cfd6de;--text:#252c35;--strong:#0e141b;
     --muted:#546172;--sec:#3a4553;--accent:#0a5c8c;--accent-hover:#07446a;--on-accent:#f6f8fa;
     --tally:#d92d20;--onair:#b42318;--ok:#17663a;--ok-bg:#d5ecd9;--idle:#dfe4ea;--bad:#b42318;--warn:#8a5200;
-  --s1:#257de0;--s2:#f47230;--s3:#00b894;--s4:#f2a600;--s-other:#7f8c9d;
+  --s1:#257de0;--s2:#f47230;--s3:#00b894;--s4:#f2a600;--s-other:#7f8c9d;--issue:#d0101c;
     color-scheme:light;
   }
 }
@@ -203,3 +203,11 @@ details.fold{border-top:1px solid var(--line);padding:0 12px}
 details.fold>summary{cursor:pointer;padding:10px 0;font-size:13px;color:var(--muted);letter-spacing:.06em;text-transform:uppercase}
 details.fold>summary:hover{color:var(--strong)}
 details.fold[open]{padding-bottom:12px}
+
+/* The count beside "Issues": its own red, on the number only, whether or not the tab is the current one. */
+.nav a .issuecount{color:var(--issue);font-weight:700}
+.nav a.on .issuecount{background:var(--panel);border-radius:2px;margin-left:5px;padding:0 4px}
+.warnline{color:var(--warn);font-size:13px;font-weight:600;margin-top:2px}
+.warnbox{margin-top:10px;padding:10px 12px;border:1px solid var(--warn);border-left-width:4px;border-radius:2px;color:var(--strong);font-size:13px;display:grid;gap:6px}
+.loglimits{align-items:flex-end;flex-wrap:wrap;gap:14px}
+.loglimits .field{flex:1 1 220px;padding:0}

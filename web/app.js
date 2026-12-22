@@ -39,7 +39,7 @@ async function api(path, method = "GET", body) {
     let detail = res.statusText, code = "";
     try { const body = await res.json(); detail = body.detail || detail; code = body.code || ""; } catch (e) { /* not JSON */ }
     if (code === "signed_out" && state.me) { state.me = null; render(); }          // the session ended: back to the sign-in form
-    if (code === "password_change_required" && state.me && !state.me.must_change) { state.me.must_change = true; render(); }
+    if (code === "password_change_required" && state.me && !gated()) { state.me.must_change = true; render(); }
     const error = new Error(detail);
     error.code = code;
     throw error;
@@ -90,8 +90,16 @@ function statusCell(job) {
   if (s === "done") return h("span", { class: "st ok" }, `✓ Verified −${Math.round(100 * (1 - job.output_size / job.source_size))}%`);
   if (s === "skipped") return h("span", { class: "st skip" }, "■ Kept original");
   if (s === "cancelled") return h("span", { class: "st wait" }, "■ Cancelled");
-  return h("span", { class: "st bad" }, "✗ Failed");
+  return h("span", { class: "st bad" }, job.detail.needs_program_change ? "✗ Failed: needs a program change" : "✗ Failed");
 }
+// Warnings a job carries (a header that disagrees with the file, a fallback, a ceiling): shown wherever the job is.
+const warningLine = (job) => ((job.detail.warnings || []).length
+  ? h("div", { class: "warnline" }, "⚠ " + job.detail.warnings.map((w) => w.label).join(", ")) : null);
+const warningBox = (d) => {
+  const rows = (d.warnings || []).map((w) => h("div", {}, h("b", {}, w.label + ": "), w.text));
+  if (d.needs_program_change) rows.unshift(h("div", {}, h("b", {}, "This result needs a change to the program. "), "It is on the Issues page, where the list can be exported and taken back to Claude."));
+  return rows.length ? h("div", { class: "warnbox", role: "alert" }, rows) : null;
+};
 
 function conversion(job, settings) {
   const src = job.detail.source;
@@ -107,6 +115,9 @@ function qualityText(job) {
   return "pending";
 }
 
+// Nothing but the sign-in or setup form is shown until someone is signed in with a name and password of their own.
+const gated = () => !state.me || state.me.must_change || state.me.needs_username;
+
 // ---------- header ----------
 function renderHeader() {
   const st = state.status;
@@ -121,14 +132,18 @@ function renderHeader() {
     a.classList.toggle("on", current);
     if (current) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current");
   });
-  document.body.classList.toggle("signed-out", !state.me || state.me.must_change);
+  const count = st && state.me && !gated() ? st.issues || 0 : 0;
+  const badge = $("#issue-count");
+  badge.hidden = !count;
+  badge.textContent = count ? ` (${count})` : "";
+  document.body.classList.toggle("signed-out", gated());
   const account = $("#account");
   account.hidden = !state.me;
-  if (state.me && account.dataset.who !== `${state.me.username}/${state.me.role}/${state.me.must_change}`) {
-    account.dataset.who = `${state.me.username}/${state.me.role}/${state.me.must_change}`;
+  if (state.me && account.dataset.who !== `${state.me.username}/${state.me.role}/${gated()}`) {
+    account.dataset.who = `${state.me.username}/${state.me.role}/${gated()}`;
     account.replaceChildren(...[
       h("span", { class: "who" }, h("b", {}, state.me.username), h("span", { class: "msg" }, ROLE_NAME[state.me.role] || state.me.role)),
-      state.me.must_change ? null : h("button", { class: "quiet small", onclick: () => passwordDialog() }, "Password"),
+      gated() ? null : h("button", { class: "quiet small", onclick: () => passwordDialog() }, "Password"),
       h("button", { class: "quiet small", onclick: guard(signOut) }, "Sign out")].filter(Boolean));
   }
   const theme = st ? st.settings.theme : "system";
@@ -161,6 +176,7 @@ function programPanel(job, n, settings) {
           h("span", {}, src.duration ? `${clock(src.duration * (job.status === "encoding" ? job.progress : 0))} / ${clock(src.duration)}` : ""),
           h("span", {}, eta)))),
     h("div", { class: "msg" }, job.message),
+    warningLine(job),
     h("div", { class: "stats" },
       h("div", { class: "stat" }, h("span", { class: "label" }, "Speed"), h("b", {}, live.fps ? `${Math.round(live.fps)} fps` : "n/a")),
       h("div", { class: "stat" }, h("span", { class: "label" }, "Source"), h("b", {}, mbps(src.video_bitrate))),
@@ -279,22 +295,29 @@ function sidePanel(st) {
     : { range: "2m", seconds: 120, points: sys.history || [], events: sys.events || [] };
   const current = { gpu: gpu ? gpu.load : null, enc: gpu ? gpu.encoder_load : null, cpu: sys.cpu, dec: gpu ? gpu.decoder_load : null };
   const shown = SERIES.filter(([key]) => current[key] !== null && current[key] !== undefined);
+  const bar = (key) => {
+    const found = shown.find((x) => x[0] === key);
+    if (!found) return null;
+    const [, name, color] = found;
+    return h("div", { class: "seriesrow" }, h("i", { style: `background:${color}` }), h("span", { class: "label", style: "color:var(--text)" }, name),
+      h("div", { class: "track" }, h("i", { style: `width:${Math.max(0, Math.min(100, current[key]))}%;background:${color}` })), h("span", { class: "mono" }, percent(current[key])));
+  };
+  const known = (v) => v !== null && v !== undefined;
+  // Top to bottom: the processor, memory, then the graphics card, then the history of the bars above.
   const kids = [h("div", { class: "label" }, gpu ? `System · ${gpu.name}` : "System"),
-    h("div", { class: "ranges" }, h("span", { class: "msg" }, "History"),
-      RANGES.map(([name, label]) => h("button", { class: name === range ? "solid small" : "quiet small", "aria-pressed": name === range ? "true" : "false", onclick: () => setRange(name) }, label))),
-    ...shown.map(([key, name, color]) => h("div", { class: "seriesrow" }, h("i", { style: `background:${color}` }), h("span", { class: "label", style: "color:var(--text)" }, name),
-      h("div", { class: "track" }, h("i", { style: `width:${Math.max(0, Math.min(100, current[key]))}%;background:${color}` })), h("span", { class: "mono" }, percent(current[key])))),
-    ...(shown.length ? timeline(history, shown) : [])];
-  if (gpu) {
-    if (gpu.mem_total_mb) kids.push(gauge("VRAM", `${(gpu.mem_used_mb / 1024).toFixed(1)} / ${(gpu.mem_total_mb / 1024).toFixed(0)} GB`, 100 * gpu.mem_used_mb / gpu.mem_total_mb));
-    if (gpu.temp_c !== null && gpu.temp_c !== undefined) kids.push(gauge("GPU temperature", `${gpu.temp_c} °C`, gpu.temp_c));
-  } else {
-    kids.push(h("div", { class: "msg" }, "No GPU telemetry. Load and VRAM are reported for NVIDIA cards (nvidia-smi) and AMD cards (sysfs). Intel does not expose them here."));
-  }
-  kids.push(memoryPanel(sys));
-  kids.push(h("div", { class: "recovered" },
-    h("span", { class: "label" }, "Space recovered"), h("b", {}, bytes(st.stats.saved_bytes)),
-    h("span", {}, `${(counts.done || 0).toLocaleString()} converted · ${(counts.skipped || 0).toLocaleString()} kept · ${(counts.failed || 0).toLocaleString()} failed · ${total.toLocaleString()} total`)));
+    bar("cpu"),
+    memoryPanel(sys),
+    known(sys.cpu_temp_c) ? gauge("CPU temperature", `${Math.round(sys.cpu_temp_c)} °C`, sys.cpu_temp_c) : null,
+    bar("gpu"), bar("dec"), bar("enc"),
+    gpu && gpu.mem_total_mb ? gauge("VRAM", `${(gpu.mem_used_mb / 1024).toFixed(1)} / ${(gpu.mem_total_mb / 1024).toFixed(0)} GB`, 100 * gpu.mem_used_mb / gpu.mem_total_mb) : null,
+    gpu && known(gpu.temp_c) ? gauge("GPU temperature", `${gpu.temp_c} °C`, gpu.temp_c) : null,
+    gpu ? null : h("div", { class: "msg" }, "No GPU telemetry. Load and VRAM are reported for NVIDIA cards (nvidia-smi) and AMD cards (sysfs). Intel does not expose them here."),
+    shown.length ? h("div", { class: "ranges" }, h("span", { class: "msg" }, "History"),
+      RANGES.map(([name, label]) => h("button", { class: name === range ? "solid small" : "quiet small", "aria-pressed": name === range ? "true" : "false", onclick: () => setRange(name) }, label))) : null,
+    ...(shown.length ? timeline(history, shown) : []),
+    h("div", { class: "recovered" },
+      h("span", { class: "label" }, "Space recovered"), h("b", {}, bytes(st.stats.saved_bytes)),
+      h("span", {}, `${(counts.done || 0).toLocaleString()} converted · ${(counts.skipped || 0).toLocaleString()} kept · ${(counts.failed || 0).toLocaleString()} failed · ${total.toLocaleString()} total`))];
   const panel = h("aside", { class: "panel side" }, kids);
   requestAnimationFrame(() => {  // the chart is drawn in real pixels, so it follows the panel's width
     const box = panel.querySelector(".timelinebox");
@@ -313,7 +336,7 @@ function jobTable(jobs, settings, history) {
     h("td", { class: "mono", style: "font-size:13px;white-space:nowrap" }, job.status === "done" && job.output_size ? `${bytes(job.source_size)} → ${bytes(job.output_size)}` : bytes(job.source_size),
       job.status === "queued" && job.estimate !== null && job.estimate !== undefined && settings && settings.queue_order === "savings"
         ? h("div", { class: "msg" }, job.facts && job.facts.skip ? "likely left untouched" : `expected saving ${bytes(job.estimate)}`) : null),
-    h("td", {}, statusCell(job), history && (job.status !== "done" || job.kind === "check") ? h("div", { class: "msg", style: "max-width:340px" }, job.message) : null),
+    h("td", {}, statusCell(job), warningLine(job), history && (job.status !== "done" || job.kind === "check") ? h("div", { class: "msg", style: "max-width:340px" }, job.message) : null),
     h("td", {}, h("div", { class: "actions" },
       history
         ? [h("button", { need: "operator", class: "quiet small", onclick: guard((e) => { e.stopPropagation(); return api(`/jobs/${job.id}/retry`, "POST").then(refresh); }) }, "Retry"),
@@ -381,7 +404,7 @@ function viewTests() {
   const tb = state.tb;
   const keep = (key) => (e) => { tb[key] = e.target.value; };
   const request = () => ({ paths: tb.paths, count: Math.max(1, Math.min(Number(tb.count) || 50, 500)),
-    full_share: Math.max(0, Math.min(Number(tb.share) || 0, 100)), options: { codec: tb.codec } });
+    full_share: Math.max(0, Math.min(Number(tb.share) || 0, 100)), options: { codec: tb.codec }, compare: !!tb.compare });
   // The preview belongs to one set of inputs and one scan. Anything else means it is fetched again.
   const wanted = JSON.stringify([request(), sel.scanned_at, sel.running]);
   if (can("operator") && !sel.running && tb.planFor !== wanted) {
@@ -405,19 +428,19 @@ function viewTests() {
     const d = j.detail, p = d.prediction || {}, tm = d.timing || {};
     return h("tr", { class: "click", onclick: () => showJob(j.id) },
       h("td", { class: "name" }, base(j.path)),
-      h("td", {}, j.options.test_group || ""),
+      h("td", {}, j.options.test_group || "", j.options.test_extreme ? h("div", { class: "msg" }, j.options.test_extreme) : null),
       h("td", {}, p.encoder ? `${p.encoder} · ${p.config}` : ""),
       h("td", { class: "mono" }, p.q !== undefined ? p.q : ""),
       h("td", { class: "mono" }, vmaf(j) !== null ? vmaf(j).toFixed(1) : ""),
       h("td", { class: "mono" }, saving(j) !== null ? `${saving(j)}%${d.result ? "" : " est."}` : ""),
       h("td", { class: "mono" }, tm.encode_fps ? `${tm.encode_fps} fps` : tm.search_seconds ? `${tm.search_seconds}s search` : ""),
-      h("td", {}, statusCell(j), j.status !== "done" && j.message ? h("div", { class: "msg", style: "max-width:300px" }, j.message) : null));
+      h("td", {}, statusCell(j), warningLine(j), j.status !== "done" && j.message ? h("div", { class: "msg", style: "max-width:300px" }, j.message) : null));
   });
   return [
     h("section", { class: "panel block" },
       h("div", { class: "between" }, h("span", { class: "label" }, "Test bench"),
         h("button", { need: "operator", onclick: scanNow, disabled: sel.running }, sel.running ? "Scanning…" : "Scan folders")),
-      h("div", { class: "msg", style: "padding:0 12px 12px" }, "A scan reads the header of every video file in the chosen folders and remembers it, so a later scan only reads files that are new or changed. The test set is then built from combinations of traits: every combination gets one test before any gets a second, and the rest follow how common each combination is. Files the current settings would skip, HDR included, are left out. Originals are never modified and test outputs are deleted."),
+      h("div", { class: "msg", style: "padding:0 12px 12px" }, "A scan reads the header of every video file in the chosen folders and remembers it, so a later scan only reads files that are new or changed. The test set is then built from combinations of traits: every combination gets one test before any gets a second, and the rest follow how common each combination is. The largest file and the highest-bitrate file of each resolution are always included, so the bitrate the encoder needs can be measured where it is highest; tests encode with no bitrate limit in the way and record the average and peak they reach. Files the current settings would skip, HDR included, are left out. Originals are never modified and test outputs are deleted."),
       h("div", { class: "form" },
         h("div", { class: "field" }, h("span", { class: "label" }, "Folders to draw from"),
           tb.paths.length ? h("div", { class: "chips" }, tb.paths.map((p) => h("span", { class: "chip" }, p,
@@ -429,6 +452,9 @@ function viewTests() {
         h("div", { class: "field" }, h("label", { class: "label", for: "tb-count" }, "Files to test"), h("input", { id: "tb-count", type: "number", min: 1, max: 500, value: tb.count, onchange: (e) => { tb.count = e.target.value; render(); } })),
         h("div", { class: "field" }, h("label", { class: "label", for: "tb-share" }, "Share run at full depth (%)"), h("input", { id: "tb-share", type: "number", min: 0, max: 100, step: 5, value: tb.share, onchange: (e) => { tb.share = e.target.value; render(); } }),
           h("span", { class: "help" }, "Full depth encodes and verifies the whole file, which is slow and needs temp space. The rest run on samples only. Full-depth tests are spread over different combinations.")),
+        h("div", { class: "field check" }, h("input", { id: "tb-compare", type: "checkbox", checked: !!tb.compare, onchange: (e) => { tb.compare = e.target.checked; render(); } }),
+          h("div", { class: "checktext" }, h("label", { for: "tb-compare" }, "Also compare encoder presets and sample methods on these files"),
+            h("span", { class: "help" }, "Off by default. Each file's samples are searched again with the one-process-per-sample method and, on NVIDIA, with presets p6 and p5, so size and time can be compared at equal quality. About four times the search time: use it with a small number of files."))),
         h("div", { class: "field" }, h("label", { class: "label", for: "tb-codec" }, "Codec"), h("select", { id: "tb-codec", onchange: (e) => { tb.codec = e.target.value; render(); } }, h("option", { value: "hevc", selected: tb.codec === "hevc" }, "HEVC"), h("option", { value: "av1", selected: tb.codec === "av1" }, "AV1")))),
       sel.message ? h("div", { class: "msg", style: "padding:0 12px 12px" }, sel.running && sel.pool ? `${sel.message} (${sel.probed.toLocaleString()} read)` : sel.message) : null),
     plan && !plan.files ? h("section", { class: "panel empty" }, "These folders have not been scanned yet. Press Scan folders to see what they hold.") : null,
@@ -440,6 +466,7 @@ function viewTests() {
         ["Combinations", plan.combinations.length.toLocaleString(), `${plan.covered.toLocaleString()} get a test`],
         ["Files in tested combinations", plan.usable ? `${Math.round(100 * plan.covered_files / plan.usable)}%` : "0%", `${plan.covered_files.toLocaleString()} of ${plan.usable.toLocaleString()}`],
         ["Full depth", plan.full.toLocaleString(), `${(plan.picked - plan.full).toLocaleString()} on samples only`],
+        ["Largest and highest bitrate", (plan.extremes || 0).toLocaleString(), "per resolution, always included"],
       ].map(([k, v, note]) => tile(k, v, note))),
       Object.keys(plan.left_out).length ? h("div", { class: "msg", style: "padding:0 12px 12px" }, `Left out: ${Object.entries(plan.left_out).map(([why, n]) => `${n.toLocaleString()} ${why}`).join(", ")}.`) : null,
       h("details", { class: "fold", open: !!tb.showTraits, ontoggle: (e) => { tb.showTraits = e.target.open; } }, h("summary", {}, "By trait"),
@@ -481,13 +508,19 @@ const showJob = guard(async (id) => {
   const job = await api(`/jobs/${id}`);
   const d = job.detail;
   const src = d.source || {};
-  const parts = [h("h2", { class: "mono" }, base(job.path)), h("div", { class: "msg" }, job.path), h("div", { style: "margin-top:8px" }, statusCell(job), " ", h("span", { class: "msg" }, job.message))];
+  const parts = [h("h2", { class: "mono" }, base(job.path)), h("div", { class: "msg" }, job.path), h("div", { style: "margin-top:8px" }, statusCell(job), " ", h("span", { class: "msg" }, job.message)), warningBox(d)].filter(Boolean);
   if (d.source) {
-    parts.push(h("h3", {}, "Source"), kv([["Video", `${codecName(src.codec)} ${src.width}×${src.height} ${src.bit_depth}-bit`], ["Frame rate", src.fps], ["Video bitrate", src.video_bitrate_stated ? `${mbps(src.video_bitrate)}, worked out from the file size (the file states ${mbps(src.video_bitrate_stated)}, more than it can hold)` : mbps(src.video_bitrate)],
+    parts.push(h("h3", {}, "Source"), kv([["Video", `${codecName(src.codec)} ${src.width}×${src.height} ${src.bit_depth}-bit`], ["Frame rate", src.fps], ["Video bitrate", (src.video_bitrate_stated ? `${mbps(src.video_bitrate)}, worked out from the file size (the file states ${mbps(src.video_bitrate_stated)}, more than it can hold)` : mbps(src.video_bitrate))
+        + (src.video_bitrate_measured ? `; measured while the whole file was read: ${mbps(src.video_bitrate_measured)}` : "")],
       ["Dynamic range", (src.hdr || "").toUpperCase()], ["Content", d.content ? d.content.replace("_", " ") + (d.classification ? ` (${d.classification.rule ? d.classification.rule + "; " : ""}flat ratio ${d.classification.flat_ratio}${d.classification.held_ratio !== undefined ? `, held frames ${d.classification.held_ratio}` : ""})` : "") : ""], ["Size", bytes(job.source_size)],
       ["Tracks", `${src.audio_tracks} audio, ${src.subtitle_tracks} subtitle, ${src.attachments} attachments, ${src.chapters} chapters`]]));
   }
-  if (d.prediction) parts.push(h("h3", {}, "Chosen settings"), kv([["Encoder", d.prediction.encoder], ["Configuration", d.prediction.config], ["Quality parameter", d.prediction.q], ["Sample VMAF", d.prediction.sample_vmaf], ["Predicted size", bytes(d.prediction.predicted_size)], ["Predicted saving", d.prediction.predicted_saving_pct + "%"]]));
+  const stepNote = d.quality_step ? `steps of ${d.quality_step.step}: ${d.quality_step.test}` : "";
+  const limitNote = d.rate_limit ? (d.rate_limit.measuring ? `${d.rate_limit.max_mbps} Mb/s, level chosen by the encoder (Test bench: high enough not to interfere)` : `${d.rate_limit.max_mbps} Mb/s, HEVC level ${d.rate_limit.level}`) : "";
+  if (d.prediction) parts.push(h("h3", {}, "Chosen settings"), kv([["Encoder", d.prediction.encoder], ["Configuration", d.prediction.config], ["Quality parameter", d.prediction.q], ["Quality steps", stepNote], ["Stated bitrate maximum", limitNote],
+    ["Sample VMAF", d.prediction.sample_vmaf], ["Sample 1% low", d.prediction.sample_p1], ["Predicted size", bytes(d.prediction.predicted_size)], ["Predicted saving", d.prediction.predicted_saving_pct + "%"],
+    ["Bitrate needed", d.bitrate_need ? `average ${d.bitrate_need.avg_mbps} Mb/s, highest second ${d.bitrate_need.peak_mbps} Mb/s (${d.bitrate_need.from})` : ""]]));
+  else if (stepNote || limitNote) parts.push(h("h3", {}, "Encoder"), kv([["Quality steps", stepNote], ["Stated bitrate maximum", limitNote]]));
   if (d.result) parts.push(h("h3", {}, "Result"), kv([["Output size", bytes(job.output_size)], ["Saving", d.result.saving_pct + "%"], ["VMAF mean", d.result.vmaf_mean], ["VMAF 1% low", d.result.vmaf_p1], ["Output", job.output_path]]));
   const healthPart = (title, report) => {
     const list = (name, items) => (items && items.length ? [h("div", { class: "label", style: "margin-top:8px" }, name),
@@ -506,24 +539,76 @@ const showJob = guard(async (id) => {
       h("thead", {}, h("tr", {}, ["Configuration", "Trials (q: VMAF mean / 1% low)", "Result"].map((t) => h("th", { scope: "col" }, t)))),
       h("tbody", {}, d.search.map((s) => h("tr", {},
         h("td", {}, `${s.encoder} · ${s.config}`),
-        h("td", { class: "mono", style: "font-size:12px" }, s.error ? String(s.error) : (s.trials || []).map((t) => `${t.q}: ${t.vmaf}/${t.p1}`).join("   ")),
-        h("td", {}, s.error ? "encoder error" : s.no_saving ? "stopped: too large to save space" : s.ceiling && !s.reached_target ? "stopped: encoder at its bitrate ceiling" : s.reached_target ? `q ${s.q}, ${bytes(s.sample_bytes)}` : "target not reached")))))));
+        h("td", { class: "mono", style: "font-size:12px" }, s.error ? (Array.isArray(s.error) ? s.error.join("\n") : String(s.error)) : (s.trials || []).map((t) => `${t.q}: ${t.vmaf}/${t.p1}${t.peak_mbps ? ` (peak ${t.peak_mbps} Mb/s)` : ""}`).join("   ")),
+        h("td", {}, s.error ? "encoder error" : s.no_saving ? "stopped: too large to save space" : s.ceiling && !s.reached_target ? "stopped: encoder at its bitrate ceiling" : s.reached_target ? `q ${s.q}, ${bytes(s.sample_bytes)}${s.ceiling ? " (search ended at a bitrate ceiling)" : ""}` : "target not reached")))))));
+    const method = (d.timing || {}).sample_method;
+    if (method) parts.push(h("div", { class: "msg" }, method === "combined" ? "Samples were encoded as one stream and scored while it was produced (one process per trial)." : `Each sample was encoded and scored on its own (one process per sample)${d.sampling_fallback ? `: ${d.sampling_fallback}` : ""}.`));
+  }
+  if (d.comparison && d.comparison.length) {
+    parts.push(h("h3", {}, "Method comparison"), h("div", { class: "scroll" }, h("table", { style: "min-width:520px" },
+      h("thead", {}, h("tr", {}, ["Method", "q", "Sample size", "VMAF mean / 1% low", "Trials", "Time"].map((t) => h("th", { scope: "col" }, t)))),
+      h("tbody", {}, d.comparison.map((c) => h("tr", {}, h("td", {}, c.name + (c.fallback ? " (fell back to one process per sample)" : "")),
+        h("td", { class: "mono" }, c.error ? "error" : c.q === null || c.q === undefined ? "not reached" : c.q), h("td", { class: "mono" }, c.sample_bytes ? bytes(c.sample_bytes) : ""),
+        h("td", { class: "mono" }, c.vmaf ? `${c.vmaf} / ${c.p1}` : ""), h("td", { class: "mono" }, c.trials || ""), h("td", { class: "mono" }, c.seconds ? `${c.seconds} s` : "")))))));
   }
   if (d.timing) {
     const tm = d.timing, secs = (n) => n >= 90 ? `${(n / 60).toFixed(1)} min` : `${Math.round(n)} s`, rows = [];
     if (tm.search_seconds) {
       const enc = tm.search_encode_seconds, mea = tm.search_measure_seconds, known = enc + mea > 0;
-      rows.push(["Quality search", secs(tm.search_seconds) + (known ? `: ${secs(enc)} encoding samples (${Math.round(100 * enc / (enc + mea))}%), ${secs(mea)} measuring them (${Math.round(100 * mea / (enc + mea))}%)` : "")]);
+      // With one process per trial the samples are encoded and measured at the same time, so there is no split to show.
+      const split = tm.sample_method === "combined" ? `: ${secs(Math.max(enc, mea))} encoding samples and measuring them at the same time`
+        : `: ${secs(enc)} encoding samples (${Math.round(100 * enc / (enc + mea))}%), ${secs(mea)} measuring them (${Math.round(100 * mea / (enc + mea))}%)`;
+      rows.push(["Quality search", secs(tm.search_seconds) + (known ? split : "")]);
     }
     if (tm.encode_seconds) rows.push(["Encode", secs(tm.encode_seconds) + (tm.encode_fps ? ` at ${tm.encode_fps} fps` : "")]);
     if (tm.metadata_seconds) rows.push(["Dynamic metadata", secs(tm.metadata_seconds)]);
     if (tm.verify_seconds) rows.push(["Verification", secs(tm.verify_seconds)]);
     if (rows.length) parts.push(h("h3", {}, "Time"), kv(rows));
   }
-  if (d.attempts && d.attempts.length > 1) parts.push(h("h3", {}, "Encode attempts"), h("div", { class: "msg mono" }, d.attempts.map((a) => `q ${a.q}: ${bytes(a.size)}${a.vmaf ? `, VMAF ${a.vmaf.mean}` : ""}`).join("  |  ")));
+  const secs2 = (n) => (n >= 90 ? `${(n / 60).toFixed(1)} min` : `${Math.round(n)} s`);
+  if (d.attempts && d.attempts.length) {
+    const last = d.attempts[d.attempts.length - 1];
+    if (last.bitrate && last.bitrate.avg_mbps) parts.push(h("h3", {}, "Output bitrate"), kv([["Video, average", `${last.bitrate.avg_mbps} Mb/s`], ["Video, highest second", `${last.bitrate.peak_mbps} Mb/s`], ["Stated maximum", limitNote]]));
+  }
+  if (d.attempts && d.attempts.length > 1) parts.push(h("h3", {}, "Encode attempts"), h("div", { class: "checks one" }, d.attempts.map((a, i) => h("div", { class: i === d.attempts.length - 1 && job.status === "done" ? "ok" : "no" },
+    `${a.config}, q ${a.q}: ${bytes(a.size)}${a.vmaf ? `, VMAF ${a.vmaf.mean} / 1% low ${a.vmaf.p1}` : ""}${a.encode_seconds ? `, encode ${secs2(a.encode_seconds)}, verification ${secs2(a.verify_seconds)}` : ""}${a.then ? `. ${a.then}` : ""}`))));
   if (d.error_output) parts.push(h("h3", {}, "Encoder output"), h("pre", {}, d.error_output));
   openDialog(...parts);
 });
+
+// ---------- issues ----------
+function viewIssues() {
+  if (!state.issues) {
+    if (!state.issuesLoading) {
+      state.issuesLoading = true;
+      api("/issues").then((x) => { state.issues = x; }).catch((e) => toast(e.message)).finally(() => { state.issuesLoading = false; render(); });
+    }
+    return [h("div", { class: "panel empty" }, "Loading…")];
+  }
+  const list = state.issues.issues;
+  const reload = async () => { state.issues = await api("/issues"); await refresh(); render(); };
+  const when = (ts) => new Date(ts * 1000).toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
+  const rows = list.map((x) => h("tr", {},
+    h("td", { class: "name" }, base(x.path), h("div", { class: "msg mono", style: "font-size:12px" }, x.path)),
+    h("td", {}, h("span", { class: "tag" }, x.label)),
+    h("td", { style: "max-width:520px" }, x.message),
+    h("td", { class: "mono", style: "font-size:13px;white-space:nowrap" }, when(x.created), h("div", { class: "msg" }, `version ${x.version}`)),
+    h("td", {}, h("div", { class: "actions" },
+      x.job ? h("button", { class: "quiet small", onclick: () => showJob(x.job) }, "Details") : null,
+      h("button", { need: "operator", class: "quiet small", onclick: guard(async () => { await api("/issues/dismiss", "POST", { ids: [x.id] }); await reload(); }) }, "Dismiss")))));
+  return [h("section", { class: "panel block" },
+    h("div", { class: "between" }, h("span", { class: "label" }, `Issues · ${list.length}`),
+      h("div", { class: "actions" },
+        list.length ? h("a", { class: "btn-link", href: "/api/issues/export", download: "", title: "File and folder names are replaced with codes" }, "Export redacted list") : null,
+        list.length ? h("button", { need: "operator", class: "quiet", onclick: guard(async () => {
+          if (!confirm(`Dismiss all ${list.length} entries? They leave this list; the jobs and the log keep their records.`)) return;
+          await api("/issues/dismiss", "POST", {}); await reload();
+        }) }, "Dismiss all") : null)),
+    h("div", { class: "msg", style: "padding:0 12px 12px" }, "Files whose result points at something the program should handle better: an encoder that stopped answering to the quality level, a header that disagrees with what the file decodes to, an encoder or tool error, a stalled step, a whole-file quality miss. A damaged file, or a file that simply could not be made smaller, is not listed. An entry leaves the list when it is dismissed or when a later run of the same file finishes. To have these addressed, export the redacted list and take it back to Claude."),
+    list.length ? h("div", { class: "scroll" }, h("table", { style: "min-width:820px" },
+      h("thead", {}, h("tr", {}, ["File", "Kind", "What happened", "Found", ""].map((t) => h("th", { scope: "col" }, t)))),
+      h("tbody", {}, rows))) : h("div", { class: "empty" }, "Nothing is listed. No file has met a problem that needs a program change."))];
+}
 
 // ---------- library ----------
 async function loadBrowse(path) {
@@ -661,33 +746,49 @@ function viewSignIn() {
       h("div", { class: "actions" }, h("button", { type: "submit" }, "Sign in"))))];
 }
 
-// The password form, used on the forced first change (as a page) and from the header (in the dialog).
+// The password form, used on the forced first step (as a page) and from the header (in the dialog). On the
+// forced step the default account also chooses its user name; an account that already has its own password
+// and only still needs a name (an installation from before 0.6.0) is asked for the name alone.
 function passwordForm(onDone, forced) {
   const note = h("div", { class: "st bad", role: "alert", hidden: "" });
+  const naming = forced && state.me.needs_username;
+  const newPassword = !forced || state.me.must_change;
   const input = (id, label, complete) => h("div", { class: "field" }, h("label", { for: id, class: "label" }, label),
     h("input", { id, type: "password", autocomplete: complete, required: "", maxlength: 256 }));
   const submit = async (e) => {
     e.preventDefault();
     note.hidden = true;
-    const next = $("#pw-new").value;
     try {
-      if (next !== $("#pw-again").value) throw new Error("The two new passwords are not the same.");
-      await api("/auth/password", "POST", { current: $("#pw-current").value, new: next });
-      onDone();
+      const body = { current: $("#pw-current").value };
+      if (newPassword) {
+        body.new = $("#pw-new").value;
+        if (body.new !== $("#pw-again").value) throw new Error("The two new passwords are not the same.");
+      }
+      if (naming) body.username = $("#pw-name").value.trim();
+      const done = await api("/auth/password", "POST", body);
+      onDone(done.user);
     } catch (err) { note.textContent = err.message; note.hidden = false; }
   };
+  const intro = naming
+    ? (newPassword ? "This is the built-in account, with a name and password that anyone can look up. Choose your own user name and password before continuing. The password needs at least 8 characters. If you were locked out and reset the account, enter your existing admin user name to get that account back with the new password."
+      : "This account is still called \"username\", the built-in name. Choose your own user name to continue; your password stays as it is.")
+    : "This account still has a password that someone else knows. Set your own before continuing. It needs at least 8 characters.";
   return h("form", { class: "form", onsubmit: submit },
-    forced ? h("p", { class: "msg", style: "margin:0" }, "This account still has a password that someone else knows. Set your own before continuing. It needs at least 8 characters.") : null,
-    input("pw-current", "Current password", "current-password"), input("pw-new", "New password", "new-password"), input("pw-again", "New password again", "new-password"),
+    forced ? h("p", { class: "msg", style: "margin:0" }, intro) : null,
+    naming ? h("div", { class: "field" }, h("label", { for: "pw-name", class: "label" }, "Your user name"),
+      h("input", { id: "pw-name", type: "text", autocomplete: "username", autocapitalize: "none", spellcheck: "false", required: "", maxlength: 64 })) : null,
+    input("pw-current", "Current password", "current-password"),
+    newPassword ? input("pw-new", "New password", "new-password") : null, newPassword ? input("pw-again", "New password again", "new-password") : null,
     note,
-    h("div", { class: "actions" }, h("button", { type: "submit" }, "Set password"),
+    h("div", { class: "actions" }, h("button", { type: "submit" }, naming ? (newPassword ? "Set user name and password" : "Set user name") : "Set password"),
       forced ? null : h("button", { type: "button", class: "quiet", onclick: () => $("#dialog").close() }, "Cancel")));
 }
 
 function viewFirstPassword() {
+  const naming = state.me.needs_username;
   return [h("section", { class: "panel block signin" },
-    h("div", { class: "between" }, h("span", { class: "label" }, "Set a new password")),
-    passwordForm(() => { state.me.must_change = false; toast("Password set."); route(); }, true))];
+    h("div", { class: "between" }, h("span", { class: "label" }, naming ? "Set up your account" : "Set a new password")),
+    passwordForm((user) => { state.me = user || { ...state.me, must_change: false }; toast(naming ? `Signed in as ${state.me.username}.` : "Password set."); route(); }, true))];
 }
 
 function passwordDialog() {
@@ -755,9 +856,11 @@ const SETTINGS = [
     ["vmaf_floor", "VMAF floor (worst 1% of frames)", "number", null, "Protects difficult scenes that an average would hide."],
     ["search_depth", "Search depth", "select", [["fast", "Fast"], ["balanced", "Balanced"], ["extended", "Extended"], ["thorough", "Thorough"]], "More configurations (B-frames, AQ) and samples take longer and usually find a smaller file. Counts are for the encoder in use."],
     ["learned_start", "Start the quality search where similar earlier files ended", "checkbox", null, ""],
+    ["half_steps", "Use half steps of the quality level", "checkbox", null, "Used only where a test at start-up showed that the encoder acts on half a step; the result is in the log and under System below. A half step is tried after the whole-step search, and retries are sized to how far the whole file missed."],
+    ["sample_method", "How samples are encoded and scored", "select", [["combined", "One process per trial (faster)"], ["separate", "One process per sample (the method before 0.6.0)"]], "One process per trial encodes all samples as one stream and scores it while it is produced. If the pictures encoded and scored ever differ in number, the file falls back to one process per sample and appears on the Issues page."],
     ["min_savings_pct", "Minimum saving (%)", "number", null, "Files predicted to save less than this are left untouched."],
     ["verify_subsample", "Verification coverage", "select", [[1, "Full: every frame"], [3, "Moderate: every 3rd frame"], [5, "Fast: every 5th frame"]], "How many frames of the finished file are scored with VMAF. Fewer frames verify faster. A file whose sample result was within 1 point of the worst-1% floor, and every retry, is scored on every frame regardless. Frame count and structural checks always cover the whole file."],
-    ["max_attempts", "Encode attempts per file", "number", null, "Each retry raises quality after a failed verification."],
+    ["max_attempts", "Encode attempts per file", "number", null, "After a whole file misses the target, the next attempt is sized to the miss: a setting already measured on the samples that covers it, or a step worked out from the file's own samples. A retry is skipped when it is predicted to save less than the minimum."],
     ["content_override", "Content type", "select", [["auto", "Detect automatically"], ["animation", "Animation"], ["live_action", "Live action"]], ""],
     ["hdr_sources", "HDR sources", "note", null, "HDR10, HLG, Dolby Vision and HDR10+ files are left untouched in this version. The quality measure (VMAF) is built on SDR and is not proven for HDR, so a result could not be trusted."],
     ["damaged_sources", "Sources with damaged data", "select", [["keep", "Keep the original and report it"], ["convert", "Convert anyway"]], "While a file is encoded the decoder reports damaged picture or sound data. Converting such a file encodes the damage into the new file for good, so by default the original is kept and listed for replacement. GPU decoding does not report damage; use a thorough health check from the Library for that."],
@@ -782,26 +885,38 @@ const SETTINGS = [
     ["schedule_end", "End", "time", null, ""],
     ["theme", "Theme", "select", [["system", "Follow system"], ["dark", "Dark"], ["light", "Light"]], ""],
   ]],
-  ["Log", [
-    ["log_max_mb", "Largest log size (MB)", "number", null, "The oldest log files are deleted once the log on disk passes this size. 0 means no size limit."],
-    ["log_max_days", "Keep log entries for (days)", "number", null, "Log files older than this are deleted. 0 means no age limit. Whichever limit is reached first applies."],
-  ]],
 ];
 
-function logRow() {
+// The log's size on disk, its limits and the purge, on the About page beside the log exports. Admin only.
+function logPanel() {
+  if (!can("admin") || !state.status) return null;
   if (!state.logUsage) { api("/logs").then((u) => { state.logUsage = u; render(); }).catch(() => {}); return null; }
-  const u = state.logUsage;
-  const limits = [u.max_bytes ? bytes(u.max_bytes) : null, u.max_days ? `${u.max_days} days` : null].filter(Boolean).join(" or ") || "none";
+  const u = state.logUsage, s = state.status.settings;
   const reload = async () => { state.logUsage = await api("/logs"); render(); };
-  return h("div", { class: "between", style: "padding:10px 12px" },
-    h("span", { class: "msg" }, `Log on disk: ${bytes(u.bytes)} in ${u.files} file${u.files === 1 ? "" : "s"}`
-      + (u.oldest ? `, oldest entry ${new Date(u.oldest * 1000).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })}` : "") + `. Limit: ${limits}.`),
-    h("div", { class: "actions" },
-      h("button", { class: "quiet small", onclick: guard(reload) }, "Refresh"),
-      h("button", { need: "admin", class: "quiet small", onclick: guard(async () => {
-        if (!confirm(`Purge the log? ${u.files === 1 ? "The log file" : `All ${u.files} log files`} (${bytes(u.bytes)}) will be deleted. This cannot be undone. Export the logs first (About page) if you may need them.`)) return;
-        const r = await api("/logs/purge", "POST"); toast(`Log purged: ${bytes(r.bytes)} removed.`); await reload();
-      }) }, "Purge log")));
+  const saveLimits = guard(async (e) => {
+    e.preventDefault();
+    await api("/settings", "PUT", { log_max_mb: Number($("#log-mb").value), log_max_days: Number($("#log-days").value) });
+    document.activeElement.blur();
+    await refresh(); await reload(); toast("Log limits saved.");
+  });
+  return [
+    h("div", { class: "export-row" },
+      h("span", { class: "msg" }, `Log on disk: ${bytes(u.bytes)} in ${u.files} file${u.files === 1 ? "" : "s"}`
+        + (u.oldest ? `, oldest entry ${new Date(u.oldest * 1000).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })}.` : ".")),
+      h("div", { class: "actions" },
+        h("button", { class: "quiet small", onclick: guard(reload) }, "Refresh"),
+        h("button", { class: "quiet small", onclick: guard(async () => {
+          if (!confirm(`Purge the log? ${u.files === 1 ? "The log file" : `All ${u.files} log files`} (${bytes(u.bytes)}) will be deleted. This cannot be undone. Export the logs first if you may need them.`)) return;
+          const r = await api("/logs/purge", "POST"); toast(`Log purged: ${bytes(r.bytes)} removed.`); await reload();
+        }) }, "Purge log"))),
+    h("form", { class: "export-row loglimits", onsubmit: saveLimits },
+      h("div", { class: "field" }, h("label", { for: "log-mb", class: "label" }, "Largest log size (MB)"),
+        h("input", { id: "log-mb", type: "number", min: 0, max: 100000, step: 1, required: "", value: s.log_max_mb }),
+        h("span", { class: "help" }, "The oldest log files are deleted once the log passes this size. 0 means no size limit.")),
+      h("div", { class: "field" }, h("label", { for: "log-days", class: "label" }, "Keep log entries for (days)"),
+        h("input", { id: "log-days", type: "number", min: 0, max: 3650, step: 1, required: "", value: s.log_max_days }),
+        h("span", { class: "help" }, "Older log files are deleted. 0 means no age limit. Whichever limit is reached first applies.")),
+      h("button", { type: "submit", class: "quiet" }, "Save log limits"))];
 }
 
 const systemNotices = (s, sys) => [
@@ -815,7 +930,6 @@ function viewSettings() {
   if (!state.system) api("/system").then((s) => { state.system = s; render(); }).catch((e) => toast(e.message));
   const s = st.settings;
   const save = guard(async (key, value) => { await api("/settings", "PUT", { [key]: value }); await refresh(); toast("Saved.");
-    if (key.startsWith("log_")) state.logUsage = null;
     const box = document.getElementById("sysnotices");  // the page is not redrawn under the cursor, so refresh the notices alone
     if (box) box.replaceChildren(...systemNotices(state.status.settings, state.system)); });
   const depthFallback = { fast: [1, 4], balanced: [2, 6], extended: [3, 8], thorough: [null, 10] };
@@ -858,7 +972,8 @@ function viewSettings() {
       h("div", { class: "actions" },
         h("button", { need: "admin", class: "quiet small", onclick: guard(async () => { const r = await api("/ledger/clear?outcome=failed", "POST"); toast(`${r.deleted} failed records forgotten.`); refresh(); }) }, "Forget failed"),
         h("button", { need: "admin", class: "quiet small", onclick: guard(async () => { if (!confirm("Forget every analysis record? All files become eligible for analysis again.")) return; const r = await api("/ledger/clear", "POST"); toast(`${r.deleted} records forgotten.`); refresh(); }) }, "Forget all"))),
-    logRow(),
+    sys && sys.half_steps && Object.keys(sys.half_steps).length ? h("div", { style: "padding:10px 12px" }, h("div", { class: "label" }, "Half steps of the quality level"),
+      h("div", { class: "checks one", style: "margin-top:6px" }, Object.entries(sys.half_steps).map(([name, t]) => h("div", { class: t.usable ? "ok" : "no" }, `${name}: ${t.detail}`)))) : null,
     h("div", { id: "sysnotices" }, systemNotices(s, sys))));
   return sections;
 }
@@ -1087,7 +1202,8 @@ function viewAbout() {
         h("a", { class: "btn-link", href: "/api/export/logs", download: "" }, "Export logs")),
       h("div", { need: "admin", class: "export-row" },
         h("span", { class: "msg" }, "Logs, redacted: the same zip with file and folder names replaced by codes and track titles removed. The same name always gets the same code, so a file can still be followed through the log. Read it before sharing."),
-        h("a", { class: "btn-link", href: "/api/export/logs?redact=true", download: "" }, "Export redacted logs"))),
+        h("a", { class: "btn-link", href: "/api/export/logs?redact=true", download: "" }, "Export redacted logs")),
+      logPanel()),
     h("section", { class: "panel block" },
       h("div", { class: "between" }, h("span", { class: "label" }, "Included software")),
       h("div", { class: "scroll" }, h("table", { style: "min-width:520px" },
@@ -1136,24 +1252,24 @@ async function importSettings(e) {
 }
 
 // ---------- routing and refresh ----------
-const VIEWS = { queue: viewQueue, library: viewLibrary, watch: viewWatch, history: viewHistory, stats: viewStats, tests: viewTests, settings: viewSettings, about: viewAbout };
+const VIEWS = { queue: viewQueue, library: viewLibrary, watch: viewWatch, history: viewHistory, stats: viewStats, tests: viewTests, issues: viewIssues, settings: viewSettings, about: viewAbout };
 
 function render() {
   renderHeader();
-  if (!state.me || state.me.must_change) {   // nothing else is shown until someone is signed in with their own password
+  if (gated()) {   // nothing else is shown until someone is signed in with their own name and password
     const want = state.me ? "password" : "signin";
     if (main.dataset.gate !== want) { main.dataset.gate = want; main.replaceChildren(...(state.me ? viewFirstPassword() : viewSignIn())); }
     return;
   }
-  const gated = "gate" in main.dataset;
+  const wasGated = "gate" in main.dataset;
   delete main.dataset.gate;
   const active = document.activeElement;
-  if (!gated && active && main.contains(active) && ["INPUT", "SELECT"].includes(active.tagName)) return; // do not redraw under the user's cursor
+  if (!wasGated && active && main.contains(active) && ["INPUT", "SELECT"].includes(active.tagName)) return; // do not redraw under the user's cursor
   main.replaceChildren(...VIEWS[state.view]().filter(Boolean));
 }
 
 async function refresh() {
-  if (!state.me || state.me.must_change) return;
+  if (gated()) return;
   const first = !state.status;
   try {
     state.status = await api("/status");
@@ -1161,6 +1277,7 @@ async function refresh() {
     if (state.view === "queue" && state.sysRange !== "2m") state.sysHistory = await api("/system/history?range=" + state.sysRange);
     if (state.view === "history") state.savings = await api("/savings");
     if (state.view === "tests") state.tests = await api("/tests");
+    if (state.view === "issues" && state.issues && state.issues.issues.length !== state.status.issues) { state.issues = await api("/issues"); render(); }
     if (state.view === "stats" && Date.now() - state.statsAt > 15000) {  // slow-moving figures: every 15 seconds is enough
       const fresh = await api("/statistics?days=" + state.statsDays), changed = JSON.stringify(fresh) !== JSON.stringify(state.stats);
       state.stats = fresh; state.statsAt = Date.now();
@@ -1176,6 +1293,7 @@ function route() {
   state.jobs = [];
   if (state.view === "watch") state.watches = null;
   if (state.view === "stats") state.statsAt = 0;
+  if (state.view === "issues") state.issues = null;
   main.replaceChildren();
   render();
   refresh();

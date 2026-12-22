@@ -173,6 +173,27 @@ def choose(items: list[dict], count: int, rng: random.Random) -> list[dict]:
     return picked
 
 
+def extremes(items: list[dict]) -> list[dict]:
+    """The largest file and the highest-bitrate file of every resolution class.
+
+    These are where an encoder needs the most bits, so they show what bitrate maximum a
+    resolution really calls for. They join every test set, whatever its size.
+    """
+    found: dict[str, dict] = {}
+    for item in sorted(items, key=lambda i: i["path"]):
+        resolution = item["traits"]["resolution"]
+        for label, value in ((f"largest {resolution} file", item["size"]),
+                             (f"highest-bitrate {resolution} file", item["facts"].get("video_bitrate", 0))):
+            if value and (label not in found or value > found[label]["_value"]):
+                found[label] = {**item, "_value": value}
+    picked: dict[str, dict] = {}
+    for label, item in sorted(found.items()):
+        entry = picked.setdefault(item["path"], {k: v for k, v in item.items() if k != "_value"})
+        entry["extreme"] = f"{entry['extreme']} and {label}" if entry.get("extreme") else label
+        entry["combination"] = combination(entry["traits"])
+    return list(picked.values())
+
+
 def _probe_safely(path: str) -> MediaInfo | None:
     try:
         return probe(path)
@@ -250,9 +271,15 @@ def plan(db, paths: list[str], count: int, full_share: int = 0, options: dict | 
             skipped[reason] = skipped.get(reason, 0) + 1
         else:
             usable.append(row)
-    picked = choose(usable, count, random.Random(seed))
+    # The largest and the highest-bitrate file of each resolution are always in the set; the rest of
+    # the room goes to the spread over combinations.
+    always = extremes(usable)
+    held = {item["path"] for item in always}
+    picked = choose([row for row in usable if row["path"] not in held], max(0, count - len(always)), random.Random(seed))
     # Full-depth tests go to the first picks, which are one per combination in order of variety,
-    # so they spread over kinds of source instead of piling onto the most common one.
+    # so they spread over kinds of source instead of piling onto the most common one. The extremes
+    # come last: they are the biggest files, and their samples already show the bitrate they need.
+    picked += always
     full = min(len(picked), round(len(picked) * max(0, min(int(full_share), 100)) / 100))
     for position, item in enumerate(picked):
         item["depth"] = "full" if position < full else "samples"
@@ -274,7 +301,7 @@ def plan(db, paths: list[str], count: int, full_share: int = 0, options: dict | 
     return {
         "seed": seed, "files": len(rows), "usable": len(usable), "left_out": dict(sorted(skipped.items(), key=lambda kv: -kv[1])),
         "combinations": sorted(combos.values(), key=lambda c: (-c["files"], c["combination"])),
-        "covered": covered, "picked": len(picked), "full": full,
+        "covered": covered, "picked": len(picked), "full": full, "extremes": len(always),
         "covered_files": sum(c["files"] for c in combos.values() if c["picked"]),
         "traits": [{"key": name, "name": TRAIT_NAMES[name], "in_combination": name in COMBINATION,
                     "values": [{"value": v, "files": n[0], "picked": n[1]} for v, n in sorted(by_trait[name].items(), key=lambda kv: -kv[1][0])]}
@@ -294,7 +321,8 @@ def queue(db, paths: list[str], count: int, full_share: int = 0, options: dict |
     queued = 0
     for item in result["selection"]:
         root = next((p for p in paths if item["path"].startswith(p.rstrip("/") + "/")), os.path.dirname(item["path"]))
-        job_options = {**(options or {}), "test_depth": item["depth"], "test_group": item["combination"], "test_traits": item["traits"]}
+        job_options = {**(options or {}), "test_depth": item["depth"], "test_group": item["combination"], "test_traits": item["traits"],
+                       **({"test_extreme": item["extreme"]} if item.get("extreme") else {})}
         if db.add_job(item["path"], root=root, options=job_options, kind="test") is not None:
             queued += 1
     summary = public(result)

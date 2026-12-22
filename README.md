@@ -19,16 +19,18 @@ before it is kept.
 - Every analyzed file is recorded, so scans never analyze or re-encode the same file twice.
 - Space saved is tracked per file, per library folder and per day.
 - HDR sources (HDR10, HLG, Dolby Vision, HDR10+) are skipped and left untouched: the quality measure is not proven for HDR.
-- Sign-in with three roles (Admin, Operator, Viewer), a forced password change at first sign-in, and slowed retries after failed attempts.
+- Sign-in with three roles (Admin, Operator, Viewer), your own user name and password chosen at first sign-in, and slowed retries after failed attempts.
+- Issues page: files whose result points at something the program should handle better, with a count on the tab and an export without file names.
+- Quality levels in half steps where the encoder acts on them, tested on the GPU at start-up and written to the log.
 - Test bench: scans the chosen folders, builds a test set that covers every combination of source traits, and measures it without changing anything.
-- Live system utilization on the dashboard: a GPU, encoder and CPU timeline over 2 minutes to 24 hours with job stage markers, VRAM, and memory split into this app, ZFS cache and everything else.
+- Live system utilization on the dashboard: CPU temperature, a GPU, encoder and CPU timeline over 2 minutes to 24 hours with job stage markers, VRAM, and memory split into this app, ZFS cache and everything else.
 - Source health: damaged sources are detected during conversion and left untouched; quick and thorough health checks from the Library; container faults repaired by a verified rebuild without re-encoding.
 - Optional queue order by expected saving, and analysis of the next file while the current one encodes.
 - GPU decoding on NVIDIA, used only after a self-test shows it matches the CPU decoder bit for bit.
 - Statistics: totals, space saved per day and breakdowns by codec, resolution, dynamic range, content and folder, with a reset.
 - Learns from finished files: the quality search for a new file starts where similar earlier files ended, which saves trial encodes. The result is still measured per file.
 - About page with version, license and changelog; settings export and import; log export, optionally with file and folder names redacted.
-- Log size and age limits, with the current size shown and a purge.
+- Log size and age limits, with the current size shown and a purge, on the About page.
 - Current version: see `VERSION` and [CHANGELOG.md](CHANGELOG.md).
 
 ## Status
@@ -37,6 +39,9 @@ before it is kept.
 |---|---|
 | Pipeline (analyze, sample, encode, verify, finalize) | Implemented, covered by automated tests on CPU encoders |
 | NVIDIA, Intel and AMD GPU encoding | HEVC on NVIDIA (NVENC) verified on real hardware. Intel, AMD and AV1 not yet tested on real hardware |
+| NVENC level and maximum bitrate (0.6.0) | Values taken from manual tests on an RTX 3050. Not yet run on hardware as built into the app |
+| Half quality steps (0.6.0) | Tested with the CPU encoder. On a GPU the app tests itself at start-up and logs the result |
+| One encode and one scoring run per trial (0.6.0) | Tested with CPU encoders. Speed and behaviour on a GPU not yet measured; falls back to the earlier method on any mismatch |
 | HDR10, HLG, Dolby Vision and HDR10+ sources | Not converted. These files are skipped and left untouched. The carry-over code is kept, unused, until an HDR quality measure exists |
 | Interlaced and 12-bit sources | Not supported. These files are skipped and left untouched |
 | Test bench | Implemented, covered by automated tests on CPU encoders |
@@ -46,7 +51,7 @@ before it is kept.
 | Quality measurement (VMAF) | Runs on the CPU. The bundled ffmpeg builds do not include the CUDA version of VMAF |
 | Statistics and learned search start | Implemented, covered by automated tests. The learned start has not yet run on a real library |
 | Audio re-encoding and verification | Implemented and tested on synthetic audio. Thresholds are not yet calibrated on real content |
-| System utilization | CPU, RAM and NVIDIA readings tested. The ZFS cache figure and AMD readings are not yet tested on real hardware. Intel GPU load is not reported |
+| System utilization | CPU, RAM and NVIDIA readings tested. The CPU temperature is tested on stand-in sensor files only. The ZFS cache figure and AMD readings are not yet tested on real hardware. Intel GPU load is not reported |
 | Sign-in, roles and password reset | Implemented, covered by automated tests and a security review on a local copy. Not hardened for the open internet |
 | Animation detector | Thresholds set from 64 labelled files of one library. The held-frame and grain limits are provisional |
 | Faster quality search (0.5.0) | Same results in tests. The time saved on a GPU is not yet measured |
@@ -57,10 +62,12 @@ before it is kept.
    this app already produced are skipped. Content is classified as animation or live action.
 2. **Sample.** Short excerpts are cut from across the file. Each candidate encoder configuration is run at
    several quality levels and scored with VMAF. The search keeps the smallest setting whose mean VMAF and
-   worst-1% VMAF both meet the target. If the predicted saving is below the threshold, the file is skipped.
+   worst-1% VMAF both meet the target, in half steps where the encoder acts on them. If the predicted
+   saving is below the threshold, the file is skipped.
 3. **Encode.** The whole file is encoded with the chosen settings.
 4. **Verify.** Structure (duration, resolution, frame rate, frame count, every track, attachments, chapters,
-   HDR signalling) and whole-file VMAF are checked. A quality miss triggers a retry at higher quality.
+   HDR signalling) and whole-file VMAF are checked. Frame count and rate are held against what the source
+   decoded to, not against its header. A quality miss triggers a retry sized to the miss.
 5. **Finalize.** Only a fully verified, smaller output is moved into place. Otherwise the original is kept
    and the reason is recorded.
 
@@ -85,8 +92,9 @@ These steps are documented for testing only. See the warning at the top of this 
    and paste [docker-compose.yml](docker-compose.yml) after replacing the three `/mnt/POOL/...` paths
    and setting `TZ` to your time zone.
 3. Open `http://<truenas-ip>:7645` and sign in with the user name `username` and the password `password`.
-   A new password is asked for before anything else works.
-4. Settings > System lists every encoder and whether it works on this machine. Settings > Users adds more accounts.
+   Your own user name and password are asked for before anything else works; `username` cannot be kept.
+4. Settings > System lists every encoder, whether it works on this machine and whether it acts on half
+   quality steps. Settings > Users adds more accounts.
 
 The image is published at `ghcr.io/margucci/mediaconverter` and needs no registry sign-in. While testing,
 leave output handling on "Write to output folder" so that source files are never touched.
@@ -111,6 +119,8 @@ For an Intel or AMD GPU, remove the `deploy:` block from the compose file and un
 | `VC_TEMP_DIR` | `/config/tmp` | Sample and trial encodes |
 | `TZ` | UTC | Time zone for the schedule window |
 | `VC_RESET_ADMIN` | unset | Set to any new value (today's date works) to reset the admin account at the next start. See below |
+| `VC_PUBLIC_HOSTS` | unset | Comma-separated extra host names the app is reached under, for a reverse proxy that rewrites the Host header, for example `media.example.net` |
+| `VC_STALL_SECONDS` | `600` | How long a step may make no progress before it is stopped and retried once |
 
 ## Accounts and security
 
@@ -119,11 +129,13 @@ Every page and API route needs a signed-in session. `/api/health` is the one exc
 | Role | May |
 |---|---|
 | Admin | Everything, including users, settings, watch folders, imports, log export and log purge |
-| Operator | Add, run, cancel and clear jobs and tests; pause and resume |
+| Operator | Add, run, cancel and clear jobs and tests; pause and resume; dismiss Issues entries |
 | Viewer | Look only |
 
-**Forgotten admin password.** Either of these resets the account `username` to the password `password`,
-demands a new password at the next sign-in and signs that account out everywhere. Other accounts are not touched.
+**Forgotten admin name or password.** Either of these restores the account `username` with the password
+`password` as a temporary way in. Other accounts are not touched. Sign in with it and the setup step asks
+for a user name and a new password: enter the name of your existing admin account to give that account
+the new password (the temporary account is then removed), or a new name to keep it as a new admin.
 
 - Run a command in the container: `docker exec mediaconverter python -m vc.auth reset-admin`
   (on TrueNAS: Apps > the app > Shell, then `python -m vc.auth reset-admin`).
@@ -132,18 +144,25 @@ demands a new password at the next sign-in and signs that account out everywhere
   value to reset again.
 
 Passwords are stored as scrypt hashes. After five failed sign-ins further attempts are slowed down, counted per
-client address. Behind a reverse proxy, set the environment variable `FORWARDED_ALLOW_IPS` to the proxy's address
-so that the client address it reports is used. Set your own password right after installing.
+client address, and an account that fails ten times in a row from any address makes further attempts on it wait
+as well. It is a wait, never a lock, and signed-in sessions are not affected. Behind a reverse proxy, set the
+environment variable `FORWARDED_ALLOW_IPS` to the proxy's address so that the client address it reports is used,
+and list the public host name in `VC_PUBLIC_HOSTS` if the proxy rewrites the Host header. Choose your own
+user name and password right after installing.
 The app is meant for a trusted network. Do not expose port 7645 to the internet; use a VPN, or a reverse
 proxy that adds HTTPS, if you need to reach it from outside. The API refuses any path outside `VC_MEDIA_ROOTS`.
 
 ## Development
 
 ```
-pip install -r requirements.txt pytest httpx
+pip install --require-hashes -r requirements.txt -r requirements-dev.txt
 pytest -q                       # needs ffmpeg with libx265 and libvmaf on PATH
 VC_DATA_DIR=./data VC_MEDIA_ROOTS=/path/to/videos uvicorn vc.api:app --port 7645
 ```
+
+Python packages are pinned with checksums: edit `requirements.in` (or `requirements-dev.in`) and regenerate
+with `pip-compile --generate-hashes --strip-extras --allow-unsafe` on Python 3.12. Updates are proposed weekly
+as pull requests.
 
 The image carries two ffmpeg builds: jellyfin-ffmpeg for encoding (it bundles the GPU driver stacks) and a
 static BtbN build for VMAF measurement, because jellyfin-ffmpeg is built without libvmaf.

@@ -5,9 +5,13 @@ import shutil
 import subprocess
 import threading
 
-from .encoders import GPU_DECODE, SPECS, VENDOR_PRIORITY, Candidate, video_args
+import logging
+
+from .encoders import FRACTIONAL, GPU_DECODE, SPECS, VENDOR_PRIORITY, Candidate, video_args
 from .probe import MediaInfo
 from .tools import FFMPEG, FFMPEG_VMAF, ToolError, run
+
+_log = logging.getLogger("mediaconverter")
 
 _lock = threading.Lock()
 _cache: dict[str, dict] | None = None
@@ -102,6 +106,80 @@ def gpu_decode(force: bool = False) -> dict:
     with _lock:
         _decode = result
     return result
+
+
+_half: dict[str, dict] = {}
+HALF_STEP_Q = 26  # the three test encodes are made at this level, half a step above it and one step above it
+
+
+def _probe_size(encoder: str, q: float, clip: str, folder: str) -> int:
+    import os
+    info = MediaInfo(path="", size=0, duration=2, container="", fps=24, width=1280, height=720)
+    va = video_args(Candidate(encoder, "probe"), q, info)
+    out = os.path.join(folder, f"q{q:g}.mkv")
+    cmd = [FFMPEG, "-hide_banner", "-v", "error", "-y", *va.pre_input, "-i", clip]
+    if va.filters:
+        cmd += ["-vf", ",".join(va.filters)]
+    run([*cmd, *va.codec, "-an", out], timeout=180)
+    return os.path.getsize(out)
+
+
+def half_steps(encoder: str, force: bool = False) -> dict:
+    """Whether this encoder acts on half a step of its quality level here, tested once and written to the log.
+
+    ffmpeg accepts a fraction for some encoders, but that does not show that the hardware uses
+    it. So the same noisy test clip is encoded at a whole level, half a step above it and a whole
+    step above it. Half steps are used only when the middle output's size lies strictly between
+    the other two. {"usable", "detail", "sizes"}; any failure means whole steps.
+    """
+    import os
+    import tempfile
+    with _lock:
+        if encoder in _half and not force:
+            return _half[encoder]
+    label = SPECS[encoder].label
+    result = {"usable": False, "detail": "", "sizes": {}}
+    if encoder not in FRACTIONAL:
+        result["detail"] = f"{label} takes whole quality levels only"
+        _log.info("Half steps: not possible with %s (it takes whole quality levels only). Whole steps are used.", label)
+    else:
+        try:
+            with tempfile.TemporaryDirectory(prefix="vc-half-") as folder:
+                clip = os.path.join(folder, "clip.mkv")
+                # Noise over moving shapes: the size then follows the quality level closely.
+                run([FFMPEG, "-hide_banner", "-v", "error", "-y", "-f", "lavfi", "-i",
+                     "testsrc2=size=1280x720:rate=24:duration=2,noise=alls=14:allf=t", "-c:v", "libx264", "-preset", "ultrafast",
+                     "-qp", "8", "-pix_fmt", "yuv420p", clip], timeout=120)
+                sizes = {q: _probe_size(encoder, q, clip, folder) for q in (HALF_STEP_Q, HALF_STEP_Q + 0.5, HALF_STEP_Q + 1)}
+            low, mid, high = (sizes[q] for q in sorted(sizes))
+            result["sizes"] = {f"{q:g}": size for q, size in sizes.items()}
+            shown = ", ".join(f"q {q:g} gave {size:,} bytes" for q, size in sorted(sizes.items()))
+            if low > mid > high:
+                result["usable"] = True
+                result["detail"] = f"{label} acts on half a step ({shown})"
+                _log.info("Half steps: possible with %s. Test clip: %s. The quality search and retries use steps of 0.5.", label, shown)
+            else:
+                why = ("the half step gave the same size as a whole step" if mid in (low, high)
+                       else "a whole step did not change the size" if low == high else "the half step's size was not between the whole steps")
+                result["detail"] = f"{label} does not act on half a step: {why} ({shown})"
+                _log.warning("Half steps: NOT possible with %s: %s. Test clip: %s. Whole steps are used.", label, why, shown)
+        except Exception as exc:
+            reason = (getattr(exc, "stderr", "") or str(exc)).strip().splitlines()[-1:] or ["unknown error"]
+            result["detail"] = f"the half-step test could not run with {label}: {reason[0][:200]}"
+            _log.warning("Half steps: NOT possible with %s: the test could not run (%s). Whole steps are used.", label, reason[0][:200])
+    with _lock:
+        _half[encoder] = result
+    return result
+
+
+def half_step_report(force: bool = False) -> dict[str, dict]:
+    """The half-step test results so far. Hardware encoders are tested here if they have not been;
+    a CPU encoder's test takes several seconds, so it appears once a job has used that encoder."""
+    for name, d in detect().items():
+        if d["available"] and d["vendor"] != "cpu":
+            half_steps(name, force)
+    with _lock:
+        return dict(_half)
 
 
 def pick_encoders(codec: str, preference: str = "auto") -> list[str]:

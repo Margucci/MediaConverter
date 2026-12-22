@@ -6,6 +6,7 @@ Results of Test bench runs on the owner's library, kept so that tuning can be ch
 |---|---|---|---|
 | `testbench-0.2.0.json` | 0.2.0 | 50 files chosen, Thorough, samples only, exported mid-run (14 done) | No encode and measure time split |
 | `testbench-0.4.0.json` | 0.4.0 | 50 files, Thorough, samples only (30 done, 18 failed, 2 cancelled) | Run before HDR was excluded; about a third of the files are HDR |
+| `testbench-0.5.0-2026-12-22.json` | 0.5.0 | 100 files from a scan of 28,071, Balanced, 15 at full depth (83 done, 17 failed) | SDR only. Run before the NVENC maximum was stated: 10 searches met the bitrate ceiling. 5 full-depth tests failed on header frame figures. `coverage` holds the trait combinations of the whole scan |
 
 Each entry in `tests` is one job. `detail.search.trials` lists every trial encode: configuration, quality
 level `q`, sample bytes, VMAF mean and 1% low. `detail.classification` holds the detector's measurements,

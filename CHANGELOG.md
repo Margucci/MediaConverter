@@ -3,6 +3,105 @@
 All notable changes are recorded here. Versions follow [Semantic Versioning](https://semver.org/).
 The version number lives in the `VERSION` file and is shown in the web UI under About and Settings.
 
+## [0.6.0] - 2026-12-22
+
+### Highlights
+- The NVENC bitrate ceiling is gone. Every NVENC encode now states an HEVC level and a maximum bitrate,
+  because the driver applies a low maximum of its own when none is given (measured on an RTX 3050: about
+  20 Mb/s at 2160p whatever the quality level). A ceiling that still appears ends the search at once.
+- Quality levels can move in half steps. At start-up the app tests on the real GPU whether half a step
+  changes the output and writes the result to the log ("Half steps: possible with ..." or "Half steps:
+  NOT possible with ..."); where it does not, whole steps are used.
+- New Issues page: files whose result points at something the program should handle better (a bitrate
+  ceiling, a header that disagrees with the decoded video, an encoder error, a stalled step). The tab shows
+  a red count, entries can be dismissed, and the list exports without file names.
+- The search is leaner: each trial is one encode and one scoring run over all samples instead of one of
+  each per sample, a step that makes no progress for 10 minutes is stopped and retried once, and progress
+  bars follow the real work of each stage.
+- Verification compares frame count and frame rate with what the source really decodes to, not with its
+  header, and a retry after a near miss is sized to the miss instead of always dropping two steps.
+- The first sign-in asks for a user name as well as a password; the name `username` cannot be kept.
+
+### Added
+- **Stated maximum bitrate for NVENC** (HEVC and AV1). Pictures up to 1080p: level 4.1, 50 Mb/s. Larger:
+  level 5.1, 160 Mb/s; 5.2 (240 Mb/s), 6.1 (480 Mb/s) or 6.2 (800 Mb/s) only when picture size or frame
+  rate needs it. High tier, buffer twice the maximum. A frame rate the header overstates (1000 or 60000
+  frames per second on some old files) is replaced by a sane one before the level is chosen. Each job's
+  details show the level and maximum used. Test bench encodes use 300 Mb/s with an automatic level, so the
+  limit cannot shape what is measured there.
+- **Half quality steps** for NVENC (HEVC, AV1) and x265. The sample search finds the best whole level as
+  before and tries half a step further only when the two trials around it predict a pass. Quick Sync,
+  VAAPI and SVT-AV1 take whole levels only. Setting "Half quality steps" (on by default); the test result
+  for each encoder is in the log, under Settings > System and in each job's details.
+- **Issues page** with the kinds: bitrate ceiling, bitrate mismatch, frame count or rate mismatch, encoder
+  error, tool failure, stalled step, sampling method fell back, verification failed, whole-file quality
+  miss. One entry per file and kind. An entry leaves when a later run of the file finishes or when an
+  Admin or Operator dismisses it; Viewers can read and export. Damaged files and "nothing saved" results
+  are not listed.
+- **Prominent warnings on a job.** A queue row and the Details dialog show a warning line when the header
+  and the decoded video disagree, when the stated bitrate was wrong, or when a step had to be restarted.
+- **Stall guard.** An ffmpeg step whose frame count, time and output size do not change for 10 minutes
+  (`VC_STALL_SECONDS`) is stopped and run once more; a second stall fails the job with a clear message.
+- **Measured bitrates.** A full encode records the output's average and peak video bitrate and counts the
+  source's real video bytes. The measured source bitrate is shown beside the stated one, and a difference
+  over 10% is reported.
+- **Container check at analysis.** Two seconds of the audio, subtitle and attachment tracks are copied
+  into a Matroska scratch file first; a track Matroska cannot hold is refused in a second with the tool's
+  reason instead of failing after the whole search. A file with no readable picture size is refused too.
+- **CPU temperature** on the dashboard, read from the host's sensors when the container can see them.
+- **Test bench:** the largest and the highest-bitrate file of each resolution always join the set, and a
+  new option "Compare sample methods and presets" searches each file four ways (both sample methods, and
+  on NVIDIA the presets p6 and p5 beside p7) and shows size, quality and time side by side.
+- **Sign-in:** an optional compose variable `VC_PUBLIC_HOSTS` lists extra host names the app is reached
+  under, for reverse proxies that rewrite the Host header.
+- **Pinned packages.** `requirements.txt` is generated from `requirements.in` with exact versions and
+  checksums, and the image build refuses anything else. Updates arrive as pull requests.
+
+### Changed
+- **One encode and one scoring process per trial.** All samples of a trial are decoded, joined with a
+  keyframe at each join and encoded by one process, and scored by one process; frame counts on both sides
+  must match or the trial is repeated the old way (one process per sample) and the file is listed under
+  Issues. Setting "Sample method": Combined (default) or Separate.
+- **A bitrate ceiling ends the search** for the file instead of running the remaining configurations.
+  The job fails with a message that says a program change is needed, and is listed under Issues.
+- **Retry after a quality miss.** If a configuration already measured on the samples covers the miss it
+  is used; otherwise the step is the miss divided by the file's own measured slope, rounded up to the
+  encoder's step, at most 4. The minimum saving is checked again before the retry is encoded.
+- **Encoder errors are reported as errors.** When every configuration fails, the job says the encoder
+  failed, keeps the tool's last 15 lines per configuration and the full output, and is listed under
+  Issues. It no longer reads as a missed quality target.
+- **Frame checks use decoded figures.** Frame count and frame rate are compared with the frames the source
+  decoded to during the encode. A header that disagrees is a warning and an Issues entry, not a failure.
+- **Bitrate note.** A stated video bitrate is corrected only when it, plus the known audio, exceeds the
+  file by more than 1%. Files that really are almost all video no longer get the note.
+- **Progress** for sampling, search, encode, verification and health check follows the work done in that
+  stage; the search shows which configuration and trial is running and no longer waits at 98%.
+- **First sign-in and resets.** The setup step takes a user name and a password. After a reset the
+  restored `username` account is temporary: entering the name of an existing account at the setup step
+  gives that account the new password and removes the temporary one.
+- **Sign-in limits.** Besides the limit per address, an account that fails 10 times in a row from any
+  address makes further attempts on it wait (30 seconds doubling to 15 minutes). It is a wait, never a
+  lock; signed-in sessions are not affected and the count survives a restart.
+- **Cross-site check** compares a request's origin with the address the request was sent to and with
+  `VC_PUBLIC_HOSTS`; forwarded-host headers are no longer considered.
+- **Page files** are requested with the version in their address and the page itself is always
+  rechecked, so an upgrade is never shown with the previous version's script or styles.
+- **System panel order:** CPU, memory, CPU temperature, GPU, GPU decoder, GPU encoder, VRAM, GPU
+  temperature, then the history graph.
+- **Log settings** (size and age limits, current size, purge) moved from Settings to the About page,
+  beside the log downloads.
+- The custom GPU build of VMAF is no longer pursued: the encoder, not scoring, limits the search.
+
+### Known limits
+- Not run on a GPU before release: the level and maximum on NVENC as built here (the values come from
+  manual tests on an RTX 3050), half steps, the combined sample method, keyframes at sample joins on
+  hardware encoders, AV1 on NVENC, and the CPU temperature on a real host.
+- With the combined sample method the 1% low of a sample trial read about 1 point higher than with
+  separate processes in a CPU test, because each separate process starts with one weaker frame. The mean
+  and the size agreed. The whole-file check is unchanged, so quality is still held; the Test bench
+  comparison option measures both methods on real hardware.
+- The two ffmpeg builds in the image follow their publishers' current releases and are not pinned.
+
 ## [0.5.0] - 2026-12-22
 
 ### Highlights

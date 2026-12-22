@@ -7,15 +7,17 @@ health probe. Three roles:
   operator  queue, run and cancel work; no settings, no users
   viewer    read only
 
-A fresh installation has one account, `username` / `password`, which must set a new
-password before anything else works. A forgotten admin password is reset from outside
-the web UI, by someone who controls the container:
+A fresh installation has one account, `username` / `password`. It is a stand-in: before
+anything else works it must choose a user name of its own and a new password. A forgotten
+admin name or password is reset from outside the web UI, by someone who controls the container:
 
   docker exec <container> python -m vc.auth reset-admin
   or the environment variable VC_RESET_ADMIN=<any new value, such as today's date>
 
-Both put the `username` account back to its default password with a forced change.
-The variable acts once per value, so leaving it in place does not reset again.
+Both put the `username` stand-in back with its default password. At its first sign-in it
+again chooses a name and a password: a new name renames it, and the name of an account
+that already exists gives that account the new password and the admin role, and removes
+the stand-in. The variable acts once per value, so leaving it in place does not reset again.
 
 Passwords are stored as scrypt hashes. Session tokens are random, kept only as SHA-256
 hashes, and sent in an HttpOnly, SameSite=Strict cookie.
@@ -92,11 +94,18 @@ def check_new_password(password: str, username: str = "") -> None:
         raise AuthError(400, "Choose a password other than the default or the user name.")
 
 
-def check_username(name: str) -> str:
+def check_username(name: str, default_ok: bool = False) -> str:
     name = (name or "").strip()
     if not 1 <= len(name) <= MAX_USERNAME or any(c.isspace() or ord(c) < 32 for c in name):
         raise AuthError(400, f"A user name has 1 to {MAX_USERNAME} characters and no spaces.")
+    if name.lower() == DEFAULT_USER and not default_ok:
+        raise AuthError(400, f'Choose a user name other than "{DEFAULT_USER}".')
     return name
+
+
+def is_stand_in(username: str) -> bool:
+    """The default account, which has to take a name of its own before it can be used."""
+    return username.lower() == DEFAULT_USER
 
 
 # sign-in throttling ---------------------------------------------------------
@@ -160,12 +169,23 @@ CREATE TABLE IF NOT EXISTS sessions (
     created REAL NOT NULL,
     expires REAL NOT NULL
 );
+CREATE TABLE IF NOT EXISTS signin_failures (   -- failed sign-ins in a row per user name, whatever address they came from
+    username TEXT PRIMARY KEY,           -- lower case; kept whether or not such an account exists
+    count INTEGER NOT NULL,
+    blocked_until REAL NOT NULL,
+    last REAL NOT NULL
+);
 """
+# Per name, from any address: after ACCOUNT_FREE wrong passwords in a row every further attempt waits,
+# 30 seconds doubling to 15 minutes. A wait, never a lock, and open sessions are not touched. Kept in
+# the database, so a restart does not clear it. Names that match no account are counted the same way,
+# so the answer does not reveal which names exist; the table is bounded.
+ACCOUNT_FREE, ACCOUNT_ROWS = 10, 5000
 
 
 def public(row) -> dict:
     return {"id": row["id"], "username": row["username"], "role": row["role"], "must_change": bool(row["must_change"]),
-            "created": row["created"], "last_login": row["last_login"]}
+            "needs_username": is_stand_in(row["username"]), "created": row["created"], "last_login": row["last_login"]}
 
 
 def _token_hash(token: str) -> str:
@@ -194,7 +214,7 @@ class Accounts:
         return self.db._exec("SELECT COUNT(*) AS n FROM users WHERE role='admin'").fetchone()["n"]
 
     def create(self, username: str, password: str, role: str, must_change: bool = True, default_ok: bool = False) -> dict:
-        username = check_username(username)
+        username = check_username(username, default_ok)
         if role not in ROLES:
             raise AuthError(400, "The role must be admin, operator or viewer.")
         if not default_ok:
@@ -235,7 +255,16 @@ class Accounts:
         self.end_sessions(user_id)
         self.db._exec("DELETE FROM users WHERE id=?", (user_id,))
 
-    def change_own_password(self, user_id: int, current: str, new: str, keep_token: str = "", address: str = "") -> None:
+    def change_own_password(self, user_id: int, current: str, new: str | None, keep_token: str = "", address: str = "",
+                            username: str | None = None) -> dict:
+        """Set the signed-in user's own password and, for the stand-in account, its user name.
+
+        The stand-in (`username`) must give a name. A name nobody has renames it. The name of
+        another account hands this sign-in over to that account: it gets the new password and
+        the admin role, and the stand-in is removed. That is how a forgotten name or password
+        is recovered after a reset. No other account can change its name here.
+        Returns the account the session belongs to afterwards.
+        """
         row = self._row(user_id)
         # Guessing the current password from a signed-in session is slowed like guessing at sign-in.
         name = "password-change:" + (row["username"] if row else "")
@@ -246,18 +275,75 @@ class Accounts:
             throttle.failed(address, name)
             raise AuthError(403, "The current password is not correct.")
         throttle.succeeded(address, name)
-        check_new_password(new, row["username"])
-        if new == current:
-            raise AuthError(400, "The new password must differ from the current one.")
-        self.db._exec("UPDATE users SET password=?, must_change=0 WHERE id=?", (hash_password(new), user_id))
-        self.end_sessions(user_id, except_token=keep_token)
+        stand_in = is_stand_in(row["username"])
+        wanted = row["username"]
+        if stand_in:
+            if not (username or "").strip():
+                raise AuthError(400, f'Choose a user name to replace "{DEFAULT_USER}".', code="username_required")
+            wanted = check_username(username)
+        elif username is not None and username.strip().lower() != row["username"].lower():
+            raise AuthError(400, "Only the default account chooses its user name here.")
+        if new is None and row["must_change"]:
+            raise AuthError(400, "Set a new password.")
+        if new is not None:
+            check_new_password(new, wanted)
+            if new == current:
+                raise AuthError(400, "The new password must differ from the current one.")
+        password = hash_password(new) if new is not None else row["password"]
+        if not stand_in:
+            self.db._exec("UPDATE users SET password=?, must_change=0 WHERE id=?", (password, user_id))
+            self.end_sessions(user_id, except_token=keep_token)
+            return public(self._row(user_id))
+        other = self._by_name(wanted)
+        with self.db._lock:
+            if other is None:
+                self.db._exec("UPDATE users SET username=?, password=?, must_change=0 WHERE id=?", (wanted, password, user_id))
+                self.end_sessions(user_id, except_token=keep_token)
+                return public(self._row(user_id))
+            if row["role"] != "admin":
+                # Only an admin stand-in (a fresh installation or a reset) may take an account over. One
+                # that an admin demoted before this rule existed must not climb back by naming an admin.
+                raise AuthError(409, "That user name is already taken.")
+            # Hand over: the existing account takes the password, the admin role and this session.
+            self.db._exec("UPDATE users SET password=?, role='admin', must_change=0 WHERE id=?", (password, other["id"]))
+            self.end_sessions(other["id"])
+            if keep_token:
+                self.db._exec("UPDATE sessions SET user_id=? WHERE token=?", (other["id"], _token_hash(keep_token)))
+            self.db._exec("DELETE FROM sessions WHERE user_id=?", (user_id,))
+            self.db._exec("DELETE FROM users WHERE id=?", (user_id,))
+            self.db._exec("DELETE FROM signin_failures WHERE username=?", (other["username"].lower(),))
+            return public(self._row(other["id"]))
+
+    # sign-in failures per name
+    def _name_wait(self, username: str, now: float) -> float:
+        row = self.db._exec("SELECT blocked_until FROM signin_failures WHERE username=?", (username.lower(),)).fetchone()
+        return max(0.0, row["blocked_until"] - now) if row else 0.0
+
+    def _name_failed(self, username: str, now: float) -> None:
+        key = username.lower()
+        with self.db._lock:
+            self.db._exec("DELETE FROM signin_failures WHERE last < ?", (now - Throttle.FORGET,))
+            row = self.db._exec("SELECT count FROM signin_failures WHERE username=?", (key,)).fetchone()
+            count = (row["count"] if row else 0) + 1
+            over = count - ACCOUNT_FREE + 1  # the ACCOUNT_FREE-th failure in a row starts the waiting
+            until = now + min(Throttle.LIMIT, Throttle.FIRST_WAIT * 2 ** (over - 1)) if over >= 1 else 0.0
+            self.db._exec("INSERT INTO signin_failures(username, count, blocked_until, last) VALUES(?,?,?,?) "
+                          "ON CONFLICT(username) DO UPDATE SET count=excluded.count, blocked_until=excluded.blocked_until, last=excluded.last",
+                          (key, count, until, now))
+            extra = self.db._exec("SELECT COUNT(*) AS n FROM signin_failures").fetchone()["n"] - ACCOUNT_ROWS
+            if extra > 0:  # many different names tried: forget the ones longest quiet
+                self.db._exec("DELETE FROM signin_failures WHERE username IN (SELECT username FROM signin_failures ORDER BY last LIMIT ?)", (extra,))
+
+    def _name_ok(self, username: str) -> None:
+        self.db._exec("DELETE FROM signin_failures WHERE username=?", (username.lower(),))
 
     # sessions
     def login(self, username: str, password: str, address: str) -> tuple[str, dict]:
         """Returns (cookie value, user). Raises AuthError 401 on a wrong name or password, 429 when slowed."""
         username = (username or "").strip()[:MAX_USERNAME]
         password = password if isinstance(password, str) else ""
-        waiting = throttle.wait(address, username)
+        now = time.time()
+        waiting = max(throttle.wait(address, username), self._name_wait(username, now) if username else 0.0)
         if waiting > 0:
             raise AuthError(429, f"Too many failed sign-ins. Try again in {_span(waiting)}.", code=str(int(waiting) + 1))
         # A name with a control character is nobody's. (SQLite's case-blind comparison stops at a NUL,
@@ -266,8 +352,11 @@ class Accounts:
         ok = verify_password(password[:MAX_PASSWORD], row["password"] if row else _DUMMY) and row is not None
         if not ok:
             throttle.failed(address, username)
+            if username:
+                self._name_failed(username, now)
             raise AuthError(401, "Wrong user name or password.")
         throttle.succeeded(address, username)
+        self._name_ok(username)
         token = secrets.token_urlsafe(32)
         now = time.time()
         self.db._exec("DELETE FROM sessions WHERE expires < ?", (now,))
@@ -305,6 +394,7 @@ class Accounts:
 
     def reset_admin(self) -> None:
         """Put the default admin account back: default password, admin role, forced change, signed out everywhere."""
+        self._name_ok(DEFAULT_USER)
         row = self._by_name(DEFAULT_USER)
         if row:
             self.db._exec("UPDATE users SET password=?, role='admin', must_change=1 WHERE id=?",
@@ -334,6 +424,7 @@ OPEN = {("POST", "/api/auth/login"), ("GET", "/api/health")}
 OWN = {("GET", "/api/auth/me"), ("POST", "/api/auth/logout"), ("POST", "/api/auth/password")}
 ADMIN_PREFIXES = ("/api/users", "/api/settings", "/api/watch", "/api/ledger", "/api/statistics/reset",
                   "/api/logs", "/api/import")
+# The Issues list is read by every role and dismissed by operators and admins (the default for a change).
 
 
 def required_role(method: str, path: str) -> str:
@@ -366,8 +457,8 @@ def main(argv: list[str]) -> int:
     from .db import Database
     if argv[:1] == ["reset-admin"] and len(argv) == 1:
         Accounts(Database()).reset_admin()
-        print(f'The "{DEFAULT_USER}" account is an admin again with the password "{DEFAULT_PASSWORD}". '
-              "It must set a new password at the next sign-in. Its open sessions were ended.")
+        print(f'The "{DEFAULT_USER}" account is back with the password "{DEFAULT_PASSWORD}". At the next sign-in it must choose '
+              "a user name and a new password: enter your existing admin name to take that account back, or a new name.")
         return 0
     if argv[:1] == ["list"] and len(argv) == 1:
         for user in Accounts(Database()).users():

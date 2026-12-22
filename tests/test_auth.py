@@ -5,7 +5,7 @@ import sqlite3
 import pytest
 from fastapi.testclient import TestClient
 
-from conftest import ADMIN_PASSWORD, sign_in
+from conftest import ADMIN_NAME, ADMIN_PASSWORD, sign_in
 from vc import auth, config
 
 
@@ -42,7 +42,7 @@ def test_passwords_are_hashed_and_checked():
         with pytest.raises(auth.AuthError):
             auth.check_new_password(bad)
     with pytest.raises(auth.AuthError):
-        auth.check_new_password("Samantha", "samantha")
+        auth.check_new_password("Lighthouse", "lighthouse")
 
 
 def test_nothing_is_served_without_signing_in(fresh):
@@ -62,26 +62,40 @@ def test_nothing_is_served_without_signing_in(fresh):
     assert c.get("/api/jobs", cookies={auth.COOKIE: "made-up-token"}).status_code == 401
 
 
-def test_the_default_account_must_set_a_new_password_first(fresh):
+def test_the_default_account_must_choose_a_name_and_password_first(fresh):
+    """What it tests: the built-in account is a stand-in. Nothing works until it has a user name and a password of its own."""
     c, _ = fresh
     res = sign_in(c, password=auth.DEFAULT_PASSWORD)
-    assert res.status_code == 200 and res.json() == {**res.json(), "username": "username", "role": "admin", "must_change": True}
+    assert res.status_code == 200 and res.json() == {**res.json(), "username": "username", "role": "admin", "must_change": True, "needs_username": True}
     cookie = res.headers["set-cookie"].lower()
     assert "httponly" in cookie and "samesite=strict" in cookie and "path=/" in cookie
-    # Until the password is changed only the account's own routes answer.
+    # Until the step is done only the account's own routes answer.
     for method, path in api_routes(c.app):
         if (method, path) in auth.OPEN | auth.OWN:
             continue
         res = c.request(method, path, json={})
         assert res.status_code == 403 and res.json()["code"] == "password_change_required", (method, path)
     assert c.get("/api/auth/me").json()["must_change"] is True
-    change = lambda current, new: c.post("/api/auth/password", json={"current": current, "new": new})
+    change = lambda current, new, name=ADMIN_NAME: c.post("/api/auth/password", json={"current": current, "new": new, "username": name})
     assert change("wrong", ADMIN_PASSWORD).status_code == 403
     assert change(auth.DEFAULT_PASSWORD, "short").status_code == 400
     assert change(auth.DEFAULT_PASSWORD, auth.DEFAULT_PASSWORD).status_code == 400
-    assert change(auth.DEFAULT_PASSWORD, ADMIN_PASSWORD).status_code == 200
-    assert c.get("/api/auth/me").json()["must_change"] is False and c.get("/api/jobs").status_code == 200
-    assert sign_in(other(c), password=auth.DEFAULT_PASSWORD).status_code == 401, "the default password no longer works"
+    # A name is required, and it cannot stay "username" in any spelling.
+    missing = c.post("/api/auth/password", json={"current": auth.DEFAULT_PASSWORD, "new": ADMIN_PASSWORD})
+    assert missing.status_code == 400 and missing.json()["code"] == "username_required"
+    for name in ("username", "Username", " USERNAME ", "two words", ""):
+        assert change(auth.DEFAULT_PASSWORD, ADMIN_PASSWORD, name).status_code == 400, name
+    assert change(auth.DEFAULT_PASSWORD, ADMIN_NAME).status_code == 400, "the password must not be the new user name"
+    assert c.get("/api/jobs").status_code == 403, "none of the refused attempts let anything through"
+    done = change(auth.DEFAULT_PASSWORD, ADMIN_PASSWORD)
+    assert done.status_code == 200 and done.json()["user"]["username"] == ADMIN_NAME
+    me = c.get("/api/auth/me").json()
+    assert (me["username"], me["role"], me["must_change"], me["needs_username"]) == (ADMIN_NAME, "admin", False, False)
+    assert c.get("/api/jobs").status_code == 200, "the same session carries on under the new name"
+    assert [u["username"] for u in c.get("/api/users").json()["users"]] == [ADMIN_NAME], "the stand-in was renamed, not copied"
+    assert sign_in(other(c), auth.DEFAULT_USER, auth.DEFAULT_PASSWORD).status_code == 401, "the default name and password no longer work"
+    assert sign_in(other(c), auth.DEFAULT_USER, ADMIN_PASSWORD).status_code == 401
+    assert sign_in(other(c)).status_code == 200
 
 
 def test_the_database_holds_no_password_and_no_usable_token(client):
@@ -99,7 +113,7 @@ def test_the_database_holds_no_password_and_no_usable_token(client):
 def test_repeated_failed_sign_ins_are_slowed(fresh):
     c, _ = fresh
     for _ in range(auth.Throttle.FREE):
-        res = sign_in(c, password="guess")
+        res = sign_in(c, auth.DEFAULT_USER, "guess")
         assert res.status_code == 401 and res.json()["detail"] == "Wrong user name or password."
     blocked = sign_in(c, password=auth.DEFAULT_PASSWORD)
     assert blocked.status_code == 429 and int(blocked.headers["retry-after"]) >= 1, "even the right password waits now"
@@ -110,24 +124,24 @@ def test_repeated_failed_sign_ins_are_slowed(fresh):
 def test_the_wait_grows_and_is_counted_per_address_and_name():
     t = auth.Throttle()
     for _ in range(t.FREE - 1):
-        t.failed("10.0.0.5", "Dana", now=1000.0)
-    assert t.wait("10.0.0.5", "dana", now=1000.0) == 0
-    t.failed("10.0.0.5", "dana", now=1000.0)
-    assert t.wait("10.0.0.5", "DANA", now=1000.0) == t.FIRST_WAIT, "names are compared without case"
-    assert t.wait("10.0.0.9", "dana", now=1000.0) == 0, "another machine is not locked out by this one's guesses"
-    t.failed("10.0.0.5", "dana", now=1000.0)
-    assert t.wait("10.0.0.5", "dana", now=1000.0) == 2 * t.FIRST_WAIT
+        t.failed("10.0.0.5", "Reader", now=1000.0)
+    assert t.wait("10.0.0.5", "reader", now=1000.0) == 0
+    t.failed("10.0.0.5", "reader", now=1000.0)
+    assert t.wait("10.0.0.5", "READER", now=1000.0) == t.FIRST_WAIT, "names are compared without case"
+    assert t.wait("10.0.0.9", "reader", now=1000.0) == 0, "another machine is not locked out by this one's guesses"
+    t.failed("10.0.0.5", "reader", now=1000.0)
+    assert t.wait("10.0.0.5", "reader", now=1000.0) == 2 * t.FIRST_WAIT
     for _ in range(20):
-        t.failed("10.0.0.5", "dana", now=1000.0)
-    assert t.wait("10.0.0.5", "dana", now=1000.0) == t.LIMIT, "the wait is capped"
+        t.failed("10.0.0.5", "reader", now=1000.0)
+    assert t.wait("10.0.0.5", "reader", now=1000.0) == t.LIMIT, "the wait is capped"
     assert t.wait("10.0.0.5", "someone-else", now=1000.0) > 0, "many failures from one machine slow every name from it"
-    t.succeeded("10.0.0.9", "dana")
-    assert t.wait("10.0.0.5", "dana", now=1000.0 + t.LIMIT + 1) == 0, "and it ends"
+    t.succeeded("10.0.0.9", "reader")
+    assert t.wait("10.0.0.5", "reader", now=1000.0 + t.LIMIT + 1) == 0, "and it ends"
 
 
 def test_roles_limit_what_each_user_can_do(client):
     c, media = client
-    viewer, operator = member(c, "vera", "viewer"), member(c, "omar", "operator")
+    viewer, operator = member(c, "watcher", "viewer"), member(c, "runner", "operator")
     folder = {"paths": [str(media / "Night Train")]}
 
     # Viewer: reads everything except the user list, changes nothing.
@@ -178,25 +192,26 @@ def test_user_management_keeps_an_admin_and_ends_sessions(client):
     # The only admin cannot be removed or demoted.
     assert c.delete(f"/api/users/{me['id']}").status_code == 409
     assert c.put(f"/api/users/{me['id']}", json={"role": "viewer"}).status_code == 409
-    assert c.post("/api/users", json={"username": "USERNAME", "password": "long enough 1", "role": "viewer"}).status_code == 409, "names are unique without case"
-    assert c.post("/api/users", json={"username": "kim", "password": "short", "role": "viewer"}).status_code == 400
-    assert c.post("/api/users", json={"username": "kim", "password": "long enough 1", "role": "owner"}).status_code == 400
+    assert c.post("/api/users", json={"username": ADMIN_NAME.upper(), "password": "long enough 1", "role": "viewer"}).status_code == 409, "names are unique without case"
+    assert c.post("/api/users", json={"username": "Username", "password": "long enough 1", "role": "viewer"}).status_code == 400, "the built-in name is reserved"
+    assert c.post("/api/users", json={"username": "helper", "password": "short", "role": "viewer"}).status_code == 400
+    assert c.post("/api/users", json={"username": "helper", "password": "long enough 1", "role": "owner"}).status_code == 400
     assert c.post("/api/users", json={"username": "two words", "password": "long enough 1", "role": "viewer"}).status_code == 400
 
-    kim = member(c, "kim", "operator")
-    kim_id = kim.get("/api/auth/me").json()["id"]
+    helper = member(c, "helper", "operator")
+    kim_id = helper.get("/api/auth/me").json()["id"]
     # A role change takes effect at once: the open session ends.
     assert c.put(f"/api/users/{kim_id}", json={"role": "viewer"}).json()["role"] == "viewer"
-    assert kim.get("/api/jobs").status_code == 401
-    assert sign_in(kim, "kim", "a long enough password").json()["role"] == "viewer"
+    assert helper.get("/api/jobs").status_code == 401
+    assert sign_in(helper, "helper", "a long enough password").json()["role"] == "viewer"
     # A password set by the admin signs the user out and must be replaced at next sign-in.
     assert c.put(f"/api/users/{kim_id}", json={"password": "set by the admin 1"}).json()["must_change"] is True
-    assert kim.get("/api/jobs").status_code == 401 and sign_in(kim, "kim", "a long enough password").status_code == 401
-    assert sign_in(kim, "kim", "set by the admin 1").json()["must_change"] is True
-    assert kim.get("/api/jobs").json()["code"] == "password_change_required"
+    assert helper.get("/api/jobs").status_code == 401 and sign_in(helper, "helper", "a long enough password").status_code == 401
+    assert sign_in(helper, "helper", "set by the admin 1").json()["must_change"] is True
+    assert helper.get("/api/jobs").json()["code"] == "password_change_required"
     # Deleting a user ends their session; the name can then be used again.
     assert c.delete(f"/api/users/{kim_id}").status_code == 200
-    assert kim.get("/api/auth/me").status_code == 401 and sign_in(kim, "kim", "set by the admin 1").status_code == 401
+    assert helper.get("/api/auth/me").status_code == 401 and sign_in(helper, "helper", "set by the admin 1").status_code == 401
     # With a second admin, the first can be demoted.
     second = member(c, "second", "admin")
     assert second.put(f"/api/users/{me['id']}", json={"role": "operator"}).status_code == 200
@@ -227,8 +242,7 @@ def test_requests_from_another_site_are_refused(client):
 def test_the_admin_reset_command(client, capsys):
     c, _ = client
     assert auth.main(["reset-admin"]) == 0 and "password" in capsys.readouterr().out
-    assert c.get("/api/jobs").status_code == 401, "open sessions of the reset account end"
-    assert sign_in(c).status_code == 401, "the old password is gone"
+    assert sign_in(c).status_code == 200, "a reset adds the built-in account; it takes nothing away from the others"
     assert sign_in(c, password=auth.DEFAULT_PASSWORD).json()["must_change"] is True
     assert auth.main(["list"]) == 0 and "username\tadmin\tmust change password" in capsys.readouterr().out
     assert auth.main(["something-else"]) == 2
@@ -241,10 +255,12 @@ def test_the_reset_variable_acts_once_per_value(client):
     assert accounts.apply_reset_request("") is False and accounts.apply_reset_request(None) is False
     assert accounts.apply_reset_request("2026-12-21") is True
     assert sign_in(c, password=auth.DEFAULT_PASSWORD).json()["must_change"] is True
-    assert c.post("/api/auth/password", json={"current": auth.DEFAULT_PASSWORD, "new": ADMIN_PASSWORD}).status_code == 200
+    taken = c.post("/api/auth/password", json={"current": auth.DEFAULT_PASSWORD, "new": "a password after the reset", "username": ADMIN_NAME})
+    assert taken.status_code == 200 and taken.json()["user"]["username"] == ADMIN_NAME
+    default = lambda: sign_in(other(c), password=auth.DEFAULT_PASSWORD).status_code
     # The same value on the next start does nothing, so the line can stay in the compose file.
-    assert accounts.apply_reset_request("2026-12-21") is False and sign_in(other(c)).status_code == 200
-    assert accounts.apply_reset_request("2026-12-22") is True and sign_in(other(c)).status_code == 401
+    assert accounts.apply_reset_request("2026-12-21") is False and default() == 401
+    assert accounts.apply_reset_request("2026-12-22") is True and default() == 200
 
 
 def test_a_reset_restores_the_default_account_even_when_it_was_removed_or_demoted(client):
@@ -268,7 +284,7 @@ def test_a_crafted_host_header_does_not_open_a_route(fresh):
     for host in ("x/api/health?", "x/api/auth/login?", "x/api/health#", "x/api/health?a=", "x\\@y/api/health?"):
         assert c.get("/api/settings", headers={"host": host}).status_code == 401, host
         assert c.get("/api/users", headers={"host": host}).status_code == 401, host
-        assert c.post("/api/users", json={"username": "mallory", "password": "long enough 1", "role": "admin"},
+        assert c.post("/api/users", json={"username": "intruder", "password": "long enough 1", "role": "admin"},
                       headers={"host": host}).status_code in (401, 403), host
     assert c.get("/api/health").status_code == 200
     for path in ("/api/health/../settings", "/api/health%2f..%2fsettings", "/api//settings", "/API/settings", "/api/settings/", "/api/%73ettings"):
@@ -280,9 +296,9 @@ def test_an_operator_cannot_rewrite_the_rules_through_job_options(client):
     from vc import api
     c, media = client
     (media / "Night Train" / "a.mkv").write_bytes(b"0" * 2048)
-    assert c.post("/api/users", json={"username": "omar", "password": "temporary pass 2", "role": "operator"}).status_code == 200
+    assert c.post("/api/users", json={"username": "runner", "password": "temporary pass 2", "role": "operator"}).status_code == 200
     c.post("/api/auth/logout")
-    assert sign_in(c, "omar", "temporary pass 2").status_code == 200
+    assert sign_in(c, "runner", "temporary pass 2").status_code == 200
     assert c.post("/api/auth/password", json={"current": "temporary pass 2", "new": "operator pass 3"}).status_code == 200
     res = c.post("/api/jobs", json={"paths": [str(media)], "options": {
         "codec": "av1", "output_mode": "replace", "output_dir": "/etc", "backup_dir": "/tmp", "vmaf_target": 10, "min_savings_pct": -50,
@@ -380,7 +396,7 @@ def test_odd_input_is_refused_not_crashed_on(client):
         assert c.post("/api/users", json={"username": "newuser1", "password": password, "role": "viewer"}).status_code == 400, password
     # A user name is matched whole: nothing after a NUL or another control character is ignored.
     c.post("/api/auth/logout")
-    for name in (auth.DEFAULT_USER + "\x00", auth.DEFAULT_USER + "\x00x", auth.DEFAULT_USER + "\x01", "\x00" + auth.DEFAULT_USER):
+    for name in (ADMIN_NAME + "\x00", ADMIN_NAME + "\x00x", ADMIN_NAME + "\x01", "\x00" + ADMIN_NAME):
         assert sign_in(c, name, ADMIN_PASSWORD).status_code == 401, repr(name)
-    assert sign_in(c, auth.DEFAULT_USER.upper() + " ", ADMIN_PASSWORD).status_code == 200, "case and outer spaces do not matter"
+    assert sign_in(c, ADMIN_NAME.upper() + " ", ADMIN_PASSWORD).status_code == 200, "case and outer spaces do not matter"
 

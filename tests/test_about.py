@@ -6,6 +6,7 @@ import zipfile
 import pytest
 from fastapi.testclient import TestClient
 
+from conftest import ADMIN_NAME
 from vc import config, log
 from vc.redact import Redactor, quote
 
@@ -180,5 +181,5 @@ def test_the_log_is_kept_within_its_limits_and_can_be_purged(client, monkeypatch
     removed = c.post("/api/logs/purge").json()
     assert removed["files"] >= 2 and removed["bytes"] > 2000
     left = log.files()
-    assert len(left) == 1 and "Log purged by username" in open(left[0]).read() and "line 0399" not in open(left[0]).read()
+    assert len(left) == 1 and f"Log purged by {ADMIN_NAME}" in open(left[0]).read() and "line 0399" not in open(left[0]).read()
 
