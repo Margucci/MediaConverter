@@ -6,14 +6,16 @@ import os
 import time
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, HTTPException
-from fastapi.responses import FileResponse, PlainTextResponse, Response
+from urllib.parse import urlsplit
+
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 import threading
 
-from . import __version__, about, audio, audiocheck, classify, config, dynamic, hardware, learn, log, scanner, telemetry, testbench
+from . import __version__, about, audio, audiocheck, auth, classify, config, dynamic, hardware, learn, log, scanner, telemetry, testbench
 from .db import ACTIVE, FINISHED, Database
 from .probe import probe
 from .worker import Manager
@@ -22,15 +24,23 @@ WEB_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__)
 
 db: Database
 manager: Manager
+accounts: auth.Accounts
 sampler = telemetry.Sampler()
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    global db, manager
+    global db, manager, accounts
     os.makedirs(config.TEMP_DIR, exist_ok=True)
     log.setup()
     db = Database()
+    _apply_log_limits()
+    accounts = auth.Accounts(db)
+    if accounts.ensure_default():
+        log.log.info('No user accounts yet: created the default admin "%s". It must set a new password at first sign-in.', auth.DEFAULT_USER)
+    if accounts.apply_reset_request(os.environ.get("VC_RESET_ADMIN")):
+        log.log.warning('VC_RESET_ADMIN: the "%s" account was reset to its default password and must set a new one. '
+                        "This value will not reset it again.", auth.DEFAULT_USER)
     log.log.info("Media Converter %s started. Encoders available: %s", __version__,
                  ", ".join(name for name, e in hardware.detect().items() if e["available"]) or "none")
     manager = Manager(db)
@@ -42,11 +52,203 @@ async def lifespan(app: FastAPI):
     log.log.info("Media Converter stopped")
 
 
-app = FastAPI(title="MediaConverter", version=__version__, lifespan=lifespan)
+# The generated API pages are switched off: they would describe every route to anyone who can reach the port.
+app = FastAPI(title="MediaConverter", version=__version__, lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+
+
+MAX_BODY = 1024 * 1024  # bytes; the largest real request is a settings import of a few kilobytes
+# Sent with every response. The page loads only its own files, cannot be framed by another site,
+# and a file is never treated as something other than its stated type.
+SECURITY_HEADERS = {
+    "X-Content-Type-Options": "nosniff",
+    "X-Frame-Options": "DENY",
+    "Referrer-Policy": "no-referrer",
+    "Content-Security-Policy": "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; "
+                               "object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
+}
+
+
+def _refuse(status: int, detail: str, code: str = "", headers: dict | None = None) -> JSONResponse:
+    return JSONResponse({"detail": detail, "code": code}, status_code=status, headers={"Cache-Control": "no-store", **(headers or {})})
+
+
+@app.middleware("http")
+async def gate(request: Request, call_next):
+    """Every /api route needs a signed-in user whose role allows the request."""
+    # The path the router will match, taken from the same place the router takes it. request.url is
+    # rebuilt from the Host header, which the client chooses, so it must not decide who gets in.
+    path, method = request.scope["path"], request.method
+    if not path.startswith("/api/"):
+        return await call_next(request)
+    if method not in ("GET", "HEAD", "OPTIONS"):
+        # Requests are small JSON. A body with no stated length, or a large one, is refused unread.
+        length = request.headers.get("content-length", "")
+        if "transfer-encoding" in request.headers or (length and not length.isdigit()):
+            return _refuse(411, "Request refused: it must state its length.")
+        if length and int(length) > MAX_BODY:
+            return _refuse(413, f"Request refused: larger than {MAX_BODY // 1024} KB.")
+        # A page on another site must not be able to act with this browser's session. The cookie is
+        # SameSite=Strict already; this also refuses a request whose stated origin is another host.
+        origin = request.headers.get("origin")
+        hosts = {request.headers.get("host"), request.headers.get("x-forwarded-host")}
+        if origin and urlsplit(origin).netloc not in hosts:
+            return _refuse(403, "Request refused: it did not come from this application's own page.")
+    if (method, path) in auth.OPEN:
+        return await call_next(request)
+    user = accounts.user_for(request.cookies.get(auth.COOKIE))
+    if user is None:
+        return _refuse(401, "Sign in to continue.", "signed_out")
+    request.state.user = user
+    if (method, path) not in auth.OWN:
+        if user["must_change"]:
+            return _refuse(403, "Set a new password before doing anything else.", "password_change_required")
+        if not auth.allowed(user, method, path):
+            return _refuse(403, f"Your role ({user['role']}) cannot do this.", "forbidden")
+    response = await call_next(request)
+    response.headers.setdefault("Cache-Control", "no-store")
+    return response
+
+
+@app.middleware("http")
+async def security_headers(request: Request, call_next):
+    """Outermost: also covers the pages, the files they load and every refusal."""
+    response = await call_next(request)
+    for name, value in SECURITY_HEADERS.items():
+        response.headers.setdefault(name, value)
+    return response
+
+
+@app.exception_handler(OverflowError)
+async def number_out_of_range(request: Request, exc: OverflowError):
+    """A number in the request that no record could have, such as an id of thirty digits."""
+    return _refuse(400, "A number in the request is out of range.")
+
+
+@app.exception_handler(auth.AuthError)
+async def auth_error(request: Request, exc: auth.AuthError):
+    return _refuse(exc.status, exc.message, exc.code if exc.status != 429 else "slow_down",
+                   {"Retry-After": exc.code} if exc.status == 429 else None)
+
+
+class SignIn(BaseModel):
+    username: str = ""
+    password: str = ""
+
+
+class NewPassword(BaseModel):
+    current: str = ""
+    new: str = ""
+
+
+class UserIn(BaseModel):
+    username: str
+    password: str
+    role: str = "viewer"
+
+
+class UserChange(BaseModel):
+    role: str | None = None
+    password: str | None = None
+
+
+def _address(request: Request) -> str:
+    return request.client.host if request.client else "unknown"
+
+
+def _secure(request: Request) -> bool:
+    return request.url.scheme == "https" or request.headers.get("x-forwarded-proto", "").split(",")[0].strip() == "https"
+
+
+@app.get("/api/health")
+def health_probe():
+    """For the container health check. Says nothing about the installation."""
+    return {"ok": True}
+
+
+@app.post("/api/auth/login")
+def login(body: SignIn, request: Request):
+    address = _address(request)
+    try:
+        token, user = accounts.login(body.username, body.password, address)
+    except auth.AuthError as exc:
+        if exc.status == 401:
+            log.log.warning("Sign-in failed for %r from %s", body.username[:auth.MAX_USERNAME], address)
+        raise
+    log.log.info("Signed in: %s (%s) from %s", user["username"], user["role"], address)
+    response = JSONResponse(user, headers={"Cache-Control": "no-store"})
+    response.set_cookie(auth.COOKIE, token, max_age=auth.SESSION_SECONDS, httponly=True, samesite="strict", secure=_secure(request), path="/")
+    return response
+
+
+@app.post("/api/auth/logout")
+def logout(request: Request):
+    accounts.logout(request.cookies.get(auth.COOKIE))
+    response = JSONResponse({"ok": True})
+    response.delete_cookie(auth.COOKIE, path="/")
+    return response
+
+
+@app.get("/api/auth/me")
+def me(request: Request):
+    return request.state.user
+
+
+@app.post("/api/auth/password")
+def change_password(body: NewPassword, request: Request):
+    user = request.state.user
+    accounts.change_own_password(user["id"], body.current, body.new, keep_token=request.cookies.get(auth.COOKIE, ""),
+                                 address=_address(request))
+    log.log.info("Password changed: %s", user["username"])
+    return {"ok": True}
+
+
+@app.get("/api/users")
+def users():
+    return {"users": accounts.users(), "roles": list(auth.ROLES), "min_password": auth.MIN_PASSWORD}
+
+
+@app.post("/api/users")
+def add_user(body: UserIn, request: Request):
+    created = accounts.create(body.username, body.password, body.role, must_change=True)
+    log.log.info("User created: %s (%s) by %s", created["username"], created["role"], request.state.user["username"])
+    return created
+
+
+@app.put("/api/users/{user_id}")
+def change_user(user_id: int, body: UserChange, request: Request):
+    acting = request.state.user
+    changed = accounts.update(user_id, acting["id"], role=body.role, password=body.password)
+    log.log.info("User changed: %s (%s%s) by %s", changed["username"], changed["role"],
+                 ", new password set" if body.password is not None else "", acting["username"])
+    return changed
+
+
+@app.delete("/api/users/{user_id}")
+def remove_user(user_id: int, request: Request):
+    acting = request.state.user
+    name = next((u["username"] for u in accounts.users() if u["id"] == user_id), str(user_id))
+    accounts.delete(user_id, acting["id"])
+    log.log.info("User deleted: %s by %s", name, acting["username"])
+    return {"ok": True}
+
+
+def _apply_log_limits() -> None:
+    settings = db.settings()
+    log.configure(settings["log_max_mb"], settings["log_max_days"])
+
+
+def job_options(options: dict, admin: bool = False) -> dict:
+    """Per-job overrides from a request, limited to what a job may override and checked like settings."""
+    try:
+        return config.job_options(options, admin)
+    except ValueError as exc:
+        raise HTTPException(400, f"invalid option: {exc}")
 
 
 def checked(path: str) -> str:
     """Reject anything outside the configured media roots."""
+    if not isinstance(path, str) or not path or "\x00" in path or len(path) > 4096:
+        raise HTTPException(400, "not a usable path")
     real = os.path.realpath(path)
     if not config.in_media_roots(real):
         raise HTTPException(400, "path is outside the media folders mounted into the container")
@@ -136,7 +338,7 @@ def job(job_id: int):
 
 @app.post("/api/jobs")
 def add_jobs(body: AddJobs):
-    options = {k: v for k, v in body.options.items() if k in config.DEFAULTS}
+    options = job_options(body.options)
     totals = {"found": 0, "added": 0}
     for path in body.paths:
         result = scanner.enqueue(db, checked(path), options, force=body.force)
@@ -198,26 +400,57 @@ def clear(which: str = "history"):
     return {"deleted": deleted}
 
 
-class TestSelect(BaseModel):
+class TestScan(BaseModel):
     paths: list[str] = []      # empty means every media folder
-    count: int = 12
-    pool: int = 300            # how many random files are read to choose from
-    depth: str = "samples"     # samples | full
+
+
+class TestSelect(BaseModel):
+    paths: list[str] = []
+    count: int = 50
+    full_share: int | None = None   # percent of the set run as a full encode and verification
+    depth: str = "samples"          # older clients: "full" means a share of 100
+    seed: int | None = None         # from a preview, so the same set is queued
     options: dict = {}
+
+
+def _test_folders(paths: list[str]) -> list[str]:
+    return [checked(p) for p in paths] or [r for r in config.MEDIA_ROOTS if os.path.isdir(r)]
+
+
+def _test_request(body: TestSelect) -> tuple:
+    if body.depth not in ("samples", "full"):
+        raise HTTPException(400, "depth must be samples or full")
+    share = body.full_share if body.full_share is not None else (100 if body.depth == "full" else 0)
+    if not 0 <= share <= 100:
+        raise HTTPException(400, "full_share must be between 0 and 100")
+    options = {"search_depth": "thorough", **job_options(body.options)}
+    return _test_folders(body.paths), max(1, min(body.count, 500)), share, options, body.seed
+
+
+@app.post("/api/tests/scan")
+def tests_scan(body: TestScan):
+    """Read the header of every video file in the folders. Kept, so the next scan reads only what changed."""
+    if testbench.state()["running"]:
+        raise HTTPException(409, "a scan is already running")
+    threading.Thread(target=testbench.scan, name="vc-testbench", daemon=True, args=(db, _test_folders(body.paths))).start()
+    return {"ok": True}
+
+
+@app.post("/api/tests/plan")
+def tests_plan(body: TestSelect):
+    """What a test set from the scanned files would cover. Nothing is queued."""
+    return testbench.public(testbench.plan(db, *_test_request(body)))
 
 
 @app.post("/api/tests/select")
 def tests_select(body: TestSelect):
-    """Pick a varied set of files and queue them as tests. Originals are never modified."""
-    if body.depth not in ("samples", "full"):
-        raise HTTPException(400, "depth must be samples or full")
+    """Queue a representative set of scanned files as tests. Originals are never modified."""
     if testbench.state()["running"]:
-        raise HTTPException(409, "a selection is already running")
-    paths = [checked(p) for p in body.paths] or [r for r in config.MEDIA_ROOTS if os.path.isdir(r)]
-    options = {"search_depth": "thorough", **{k: v for k, v in body.options.items() if k in config.DEFAULTS}}
-    threading.Thread(target=testbench.select_and_queue, name="vc-testbench", daemon=True,
-                     args=(db, paths, max(1, min(body.count, 200)), max(10, min(body.pool, 5000)), body.depth, options)).start()
-    return {"ok": True}
+        raise HTTPException(409, "a scan is running; wait for it to finish")
+    result = testbench.queue(db, *_test_request(body))
+    if not result["files"]:
+        raise HTTPException(409, "scan the folders first")
+    return result
 
 
 @app.get("/api/tests")
@@ -226,10 +459,16 @@ def tests():
 
 
 @app.get("/api/tests/export")
-def tests_export():
-    """Full detail of every test, for tuning."""
-    return {"version": __version__, "settings": db.settings(), "encoders": hardware.detect(),
-            "tests": db.list_jobs(None, 1000, 0, kind="test")}
+def tests_export(redact: bool = False):
+    """Full detail of every test, for tuning. redact=true replaces file and folder names with codes and removes track titles."""
+    data = {"version": __version__, "redacted": redact, "settings": db.settings(), "encoders": hardware.detect(),
+            "coverage": db.meta("testbench_coverage"), "tests": db.list_jobs(None, 1000, 0, kind="test")}
+    if redact:
+        from .redact import Redactor, coarse
+        r = Redactor(about._user_roots(db))
+        data["settings"] = r.data(data["settings"])
+        data["tests"] = [coarse(r.job(job)) for job in data["tests"]]
+    return data
 
 
 @app.post("/api/tests/clear")
@@ -292,10 +531,16 @@ def browse(path: str = ""):
         for e in it:
             if e.name.startswith("."):
                 continue
-            is_dir = e.is_dir()
-            if not is_dir and os.path.splitext(e.name)[1].lower() not in config.VIDEO_EXTENSIONS:
-                continue
-            entries.append({"name": e.name, "path": e.path, "dir": is_dir, "size": 0 if is_dir else e.stat().st_size})
+            try:
+                # A link is listed only when what it points at is inside the media folders too.
+                if e.is_symlink() and not config.in_media_roots(e.path):
+                    continue
+                is_dir = e.is_dir()
+                if not is_dir and os.path.splitext(e.name)[1].lower() not in config.VIDEO_EXTENSIONS:
+                    continue
+                entries.append({"name": e.name, "path": e.path, "dir": is_dir, "size": 0 if is_dir else e.stat().st_size})
+            except OSError:
+                continue  # a broken link, or a file that vanished while the folder was read
     entries.sort(key=lambda x: (not x["dir"], x["name"].lower()))
     parent = os.path.dirname(real) if real not in [os.path.realpath(r) for r in config.MEDIA_ROOTS] else ""
     return {"path": real, "parent": parent, "entries": entries}
@@ -307,20 +552,77 @@ def get_settings():
 
 
 @app.put("/api/settings")
-def put_settings(changes: dict):
+def put_settings(changes: dict, request: Request):
+    if not auth.may_change_settings(request.state.user, set(changes)):
+        raise HTTPException(403, f"Your role ({request.state.user['role']}) cannot change settings.")
     try:
         saved = db.update_settings(changes)
-        log.log.info("Settings changed: %s", ", ".join(f"{k}={json.dumps(saved[k])}" for k in changes))
-        return saved
     except KeyError as exc:
         raise HTTPException(400, f"unknown setting {exc}")
     except (TypeError, ValueError) as exc:
         raise HTTPException(400, f"invalid value: {exc}")
+    log.log.info("Settings changed by %s: %s", request.state.user["username"], ", ".join(f"{k}={json.dumps(saved[k])}" for k in changes))
+    if {"log_max_mb", "log_max_days"} & set(changes):
+        _apply_log_limits()
+    return saved
+
+
+@app.get("/api/logs")
+def log_usage():
+    """How much log is on disk, how far back it goes, and the limits in force."""
+    return log.usage()
+
+
+@app.post("/api/logs/purge")
+def log_purge(request: Request):
+    removed = log.purge()
+    log.log.info("Log purged by %s: %d file(s), %d bytes removed", request.state.user["username"], removed["files"], removed["bytes"])
+    return removed
+
+
+class SettingsImport(BaseModel):
+    data: dict
+    apply: bool = False
+
+
+@app.post("/api/import/settings")
+def import_settings(body: SettingsImport, request: Request):
+    """Read a settings export. Without `apply` nothing changes: the answer lists what would.
+
+    Only settings and watch folders are read. Accounts are not part of an export and cannot be imported.
+    """
+    try:
+        report = about.settings_import_plan(db, body.data)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    if not body.apply:
+        return {**report, "applied": False}
+    if report["changes"]:
+        db.update_settings({c["key"]: c["to"] for c in report["changes"]})
+    for folder in report["watch_folders"]["add"]:
+        db.add_watch(folder["path"], folder["interval_minutes"], folder["options"])
+        if not folder["enabled"]:
+            added = next(w for w in db.watches() if w["path"] == folder["path"])
+            db.update_watch(added["id"], enabled=0)
+    for folder in report["watch_folders"]["update"]:
+        db.update_watch(folder["id"], interval_minutes=folder["interval_minutes"], enabled=int(folder["enabled"]), options=folder["options"])
+    _apply_log_limits()
+    log.log.info("Settings imported by %s: %d setting(s) changed (%s), %d watch folder(s) added, %d updated", request.state.user["username"],
+                 len(report["changes"]), ", ".join(c["key"] for c in report["changes"]) or "none",
+                 len(report["watch_folders"]["add"]), len(report["watch_folders"]["update"]))
+    return {**report, "applied": True}
 
 
 @app.get("/api/watch")
 def watches():
     return db.watches()
+
+
+def _interval(minutes) -> int:
+    """Minutes between scans of a watch folder: a whole number from 1 minute to 30 days."""
+    if isinstance(minutes, bool) or not isinstance(minutes, int) or not 1 <= minutes <= 43200:
+        raise HTTPException(400, "interval_minutes must be a whole number from 1 to 43200")
+    return minutes
 
 
 @app.post("/api/watch")
@@ -330,8 +632,7 @@ def add_watch(body: WatchIn):
         raise HTTPException(400, "not a folder")
     if any(w["path"] == path for w in db.watches()):
         raise HTTPException(409, "folder is already watched")
-    options = {k: v for k, v in body.options.items() if k in config.DEFAULTS}
-    return {"id": db.add_watch(path, body.interval_minutes, options)}
+    return {"id": db.add_watch(path, _interval(body.interval_minutes), job_options(body.options, admin=True))}
 
 
 @app.put("/api/watch/{watch_id}")
@@ -339,6 +640,10 @@ def update_watch(watch_id: int, changes: dict):
     allowed = {k: changes[k] for k in ("interval_minutes", "enabled", "options") if k in changes}
     if "enabled" in allowed:
         allowed["enabled"] = int(bool(allowed["enabled"]))
+    if "interval_minutes" in allowed:
+        allowed["interval_minutes"] = _interval(allowed["interval_minutes"])
+    if "options" in allowed:
+        allowed["options"] = job_options(allowed["options"], admin=True)
     if allowed:
         db.update_watch(watch_id, **allowed)
     return {"ok": True}

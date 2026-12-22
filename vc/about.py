@@ -113,6 +113,70 @@ def settings_export(db) -> dict:
             "settings": db.settings(), "watch_folders": db.watches()}
 
 
+def settings_import_plan(db, data: dict) -> dict:
+    """What importing a settings export would change. Nothing is changed here.
+
+    changes: settings whose value differs and is valid. unchanged: how many already match.
+    unknown: names this version does not have. invalid: values this version does not accept.
+    watch_folders: folders to add, existing ones whose interval, state or options differ,
+    and ones that cannot be watched here (outside the media folders, or missing).
+    """
+    report = {"source_version": str(data.get("version", ""))[:40] if isinstance(data, dict) else "",
+              "changes": [], "unchanged": 0, "unknown": [], "invalid": [],
+              "watch_folders": {"add": [], "update": [], "same": 0, "invalid": []}}
+    if not isinstance(data, dict) or not isinstance(data.get("settings"), dict):
+        raise ValueError("this is not a settings export: it has no settings")
+    current = db.settings()
+    for key, value in list(data["settings"].items())[:500]:
+        key = str(key)[:80]
+        if key not in config.DEFAULTS:
+            report["unknown"].append(key)
+            continue
+        try:
+            cleaned = config.clean_setting(key, value)
+        except ValueError as exc:
+            report["invalid"].append({"key": key, "value": str(value)[:200], "reason": str(exc)})
+            continue
+        if cleaned == current[key]:
+            report["unchanged"] += 1
+        else:
+            report["changes"].append({"key": key, "from": current[key], "to": cleaned})
+    folders = data.get("watch_folders")
+    existing = {w["path"]: w for w in db.watches()}
+    for folder in (folders if isinstance(folders, list) else [])[:500]:
+        path = folder.get("path") if isinstance(folder, dict) else None
+        if not isinstance(path, str) or not path or "\x00" in path or len(path) > 4096:
+            report["watch_folders"]["invalid"].append({"path": str(path)[:300], "reason": "no usable folder path"})
+            continue
+        real = os.path.realpath(path)
+        try:
+            interval = max(1, min(int(folder.get("interval_minutes", 60)), 43200))
+        except (TypeError, ValueError):
+            interval = 60
+        options = folder.get("options") if isinstance(folder.get("options"), dict) else {}
+        try:
+            options = config.job_options(options, admin=True)
+        except ValueError as exc:
+            report["watch_folders"]["invalid"].append({"path": path[:300], "reason": str(exc)})
+            continue
+        wanted = {"path": real, "interval_minutes": interval, "enabled": bool(folder.get("enabled", True)), "options": options}
+        if not config.in_media_roots(real):
+            report["watch_folders"]["invalid"].append({"path": path[:300], "reason": "outside the media folders of this installation"})
+        elif not os.path.isdir(real):
+            report["watch_folders"]["invalid"].append({"path": path[:300], "reason": "folder not found"})
+        elif real in existing:
+            have = existing[real]
+            if (have["interval_minutes"], bool(have["enabled"]), have["options"]) == (interval, wanted["enabled"], options):
+                report["watch_folders"]["same"] += 1
+            else:
+                report["watch_folders"]["update"].append({**wanted, "id": have["id"]})
+        elif not any(real == w["path"] for w in report["watch_folders"]["add"]):
+            report["watch_folders"]["add"].append(wanted)
+    return report
+
+
+EXPORT_LOG_BYTES = 25 * 1024 * 1024  # newest log files up to this much go into an export
+
 REDACTED_NOTE = """This export is redacted.
 
 File and folder names are replaced with codes in square brackets, for example
@@ -140,13 +204,19 @@ def log_export(db, redact: bool = False) -> bytes:
               "redacted": redact, "components": components(), "encoders": hardware.detect(), "gpus": hardware.gpu_stats(),
               "media_roots": config.MEDIA_ROOTS, "stats": db.stats(), "ledger": db.ledger_stats()}
     settings, jobs = settings_export(db), db.list_jobs(None, EXPORT_JOBS, 0)
-    logs = []
-    for path in log.files():
+    logs, taken, left_out = [], 0, 0
+    for path in log.files():  # newest first
         try:
+            size = os.path.getsize(path)
+            if logs and taken + size > EXPORT_LOG_BYTES:
+                left_out += 1
+                continue
             with open(path, encoding="utf-8", errors="replace") as f:
                 logs.append((os.path.basename(path), f.read()))
+            taken += size
         except OSError:
             continue
+    system["log_files_left_out"] = left_out  # older files beyond the export's size limit
     if redact:
         from .redact import Redactor
         r = Redactor(_user_roots(db))

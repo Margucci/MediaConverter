@@ -49,22 +49,6 @@ def test_redacted_job_record_hides_names_titles_and_the_implied_output_folder():
     assert "flac" in out and "Input/output error" in out and r.code("Pilot") + ".mkv.vcpart" in out
 
 
-@pytest.fixture()
-def client(tmp_path, monkeypatch):
-    media = tmp_path / "media"
-    (media / "Night Train").mkdir(parents=True)
-    monkeypatch.setattr(config, "DATA_DIR", str(tmp_path / "cfg"))
-    monkeypatch.setattr(config, "TEMP_DIR", str(tmp_path / "cfg" / "tmp"))
-    monkeypatch.setattr(config, "MEDIA_ROOTS", [str(media)])
-    from vc import api
-    with TestClient(api.app) as c:
-        api.db.update_settings({"paused": True})
-        yield c, media
-    for handler in list(log.log.handlers):  # the next test gets its own data folder
-        log.log.removeHandler(handler)
-        handler.close()
-
-
 def test_about_reports_version_license_repository_and_changelog(client):
     c, _ = client
     about = c.get("/api/about").json()
@@ -114,3 +98,87 @@ def test_log_export_full_and_redacted(client):
     assert job["path"].endswith(".mkv") and job["path"] in redacted["logs/mediaconverter.log"], "the job and its log lines share one code"
     again = bundle("?redact=true")[1]
     assert json.loads(again["jobs.json"])[0]["path"] == job["path"], "codes are the same in every export"
+
+
+def test_settings_import_previews_then_applies(client):
+    c, media = client
+    (media / "Second Show").mkdir()
+    c.put("/api/settings", json={"vmaf_target": 95.0, "search_depth": "extended"})
+    c.post("/api/watch", json={"path": str(media / "Night Train"), "interval_minutes": 30})
+    exported = c.get("/api/export/settings").json()
+    # Change things, then bring the export back.
+    c.put("/api/settings", json={"vmaf_target": 90.0, "search_depth": "fast", "concurrency": 2})
+    watch_id = c.get("/api/watch").json()[0]["id"]
+    c.put(f"/api/watch/{watch_id}", json={"interval_minutes": 5})
+    exported["settings"].update({"made_up_setting": 1, "codec": "h266", "min_savings_pct": 500})
+    exported["watch_folders"] += [{"path": str(media / "Second Show"), "interval_minutes": 120, "enabled": False, "options": {}},
+                                  {"path": "/etc", "interval_minutes": 60}, {"path": str(media / "Gone")}]
+    plan = c.post("/api/import/settings", json={"data": exported}).json()
+    assert plan["applied"] is False
+    assert {x["key"]: (x["from"], x["to"]) for x in plan["changes"]} == {"vmaf_target": (90.0, 95.0), "search_depth": ("fast", "extended"), "concurrency": (2, 1)}
+    assert plan["unknown"] == ["made_up_setting"] and sorted(x["key"] for x in plan["invalid"]) == ["codec", "min_savings_pct"]
+    assert [w["path"] for w in plan["watch_folders"]["add"]] == [str(media / "Second Show")]
+    assert [w["interval_minutes"] for w in plan["watch_folders"]["update"]] == [30]
+    assert sorted(w["reason"] for w in plan["watch_folders"]["invalid"]) == ["folder not found", "outside the media folders of this installation"]
+    # The preview changed nothing.
+    assert c.get("/api/settings").json()["vmaf_target"] == 90.0 and len(c.get("/api/watch").json()) == 1
+    done = c.post("/api/import/settings", json={"data": exported, "apply": True}).json()
+    assert done["applied"] is True
+    now = c.get("/api/settings").json()
+    assert (now["vmaf_target"], now["search_depth"], now["concurrency"], now["codec"]) == (95.0, "extended", 1, "hevc")
+    folders = {w["path"]: w for w in c.get("/api/watch").json()}
+    assert folders[str(media / "Night Train")]["interval_minutes"] == 30
+    assert folders[str(media / "Second Show")]["enabled"] is False and len(folders) == 2
+    # A second import of the same file has nothing left to do.
+    again = c.post("/api/import/settings", json={"data": exported}).json()
+    assert again["changes"] == [] and again["watch_folders"]["add"] == [] and again["watch_folders"]["update"] == []
+    # Something that is not a settings export is refused.
+    assert c.post("/api/import/settings", json={"data": {"tests": []}}).status_code == 400
+
+
+def test_setting_values_are_checked(client):
+    c, _ = client
+    bad = [{"codec": "h266"}, {"vmaf_target": 500}, {"vmaf_target": "high"}, {"concurrency": 0}, {"concurrency": 2.5}, {"schedule_start": "25:00"},
+           {"output_dir": "x" * 2000}, {"output_dir": "a\nb"}, {"paused": "maybe"}, {"log_max_mb": -1}, {"nonexistent": 1}, {"vmaf_target": float("1e999") if False else "nan"}]
+    for change in bad:
+        assert c.put("/api/settings", json=change).status_code == 400, change
+    # One bad value keeps the whole change out.
+    assert c.put("/api/settings", json={"vmaf_target": 94, "codec": "h266"}).status_code == 400
+    assert c.get("/api/settings").json()["vmaf_target"] == config.DEFAULTS["vmaf_target"]
+    assert c.put("/api/settings", json={"vmaf_target": "94.5", "concurrency": 2, "paused": False, "schedule_start": "07:30"}).json()["vmaf_target"] == 94.5
+
+
+def test_the_log_is_kept_within_its_limits_and_can_be_purged(client, monkeypatch):
+    import os
+    import time
+    c, _ = client
+    monkeypatch.setattr(log, "CHUNK_BYTES", 2000)
+    assert c.get("/api/logs").json()["max_bytes"] == 100 * 1024 * 1024 and c.get("/api/logs").json()["max_days"] == 30
+    for i in range(400):
+        log.log.info("line %04d %s", i, "x" * 60)
+    files = log.files()
+    assert len(files) > 5 and os.path.basename(files[0]) == log.FILE_NAME, "the log is cut into files, the current one first"
+    assert all(os.path.getsize(f) <= 2200 for f in files)
+    usage = c.get("/api/logs").json()
+    assert usage["files"] == len(files) and usage["bytes"] == sum(os.path.getsize(f) for f in files) and usage["oldest"] <= time.time()
+    # A size limit removes the oldest files first.
+    newest = open(files[1]).read()
+    monkeypatch.setitem(log._limits, "bytes", 6000)
+    log.prune()
+    kept = log.files()
+    assert len(kept) < len(files) and sum(os.path.getsize(f) for f in kept) <= 6000 + 2200 and open(kept[1]).read() == newest
+    # An age limit removes files last written before it.
+    old = kept[-1]
+    os.utime(old, (time.time() - 40 * 86400,) * 2)
+    monkeypatch.setitem(log._limits, "bytes", 0)
+    log.prune()
+    assert old not in log.files() and len(log.files()) == len(kept) - 1
+    # The limits are settings.
+    assert c.put("/api/settings", json={"log_max_mb": 250, "log_max_days": 7}).status_code == 200
+    assert (log._limits["bytes"], log._limits["days"]) == (250 * 1024 * 1024, 7)
+    # Purge empties everything and says who did it.
+    removed = c.post("/api/logs/purge").json()
+    assert removed["files"] >= 2 and removed["bytes"] > 2000
+    left = log.files()
+    assert len(left) == 1 and "Log purged by username" in open(left[0]).read() and "line 0399" not in open(left[0]).read()
+

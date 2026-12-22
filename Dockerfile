@@ -63,5 +63,5 @@ ENV VC_FFMPEG=/usr/lib/jellyfin-ffmpeg/ffmpeg \
 
 VOLUME ["/config"]
 EXPOSE 7645
-HEALTHCHECK --interval=30s --timeout=5s --start-period=20s CMD curl -fsS http://127.0.0.1:7645/api/settings > /dev/null || exit 1
+HEALTHCHECK --interval=30s --timeout=5s --start-period=20s CMD curl -fsS http://127.0.0.1:${VC_PORT:-7645}/api/health > /dev/null || exit 1
 CMD ["sh", "-c", "exec uvicorn vc.api:app --host 0.0.0.0 --port ${VC_PORT}"]

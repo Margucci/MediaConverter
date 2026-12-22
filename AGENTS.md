@@ -1,0 +1,98 @@
+# Working on MediaConverter
+
+This file is for whoever continues development, human or AI coding agent, with any tool. It says what
+the project is, how to work on it, and where the rest of the knowledge is kept. Nothing here depends on
+a particular assistant or vendor. Keep it current: update it in the same change that makes it out of date.
+
+## What this is
+
+A Docker image that converts a video library to HEVC (AV1 optional) with GPU acceleration, choosing the
+encoder settings per file by measurement against a VMAF target and verifying every output before it
+replaces anything. Web UI on port 7645. The owner runs it on a TrueNAS server with an NVIDIA GPU and
+positions it as a Tdarr alternative fitted to their own needs.
+
+| Read this | For |
+|---|---|
+| [docs/requirements.md](docs/requirements.md) | What the owner asked for and the decisions already made, with reasons |
+| [docs/architecture.md](docs/architecture.md) | Modules, data, how a file is processed, the two ffmpeg builds |
+| [docs/tuning.md](docs/tuning.md) | Every tuned number, the data behind it, and results from real hardware |
+| [docs/testing.md](docs/testing.md) | How to test, what the tests cover, and what has never been tested |
+| [docs/backlog.md](docs/backlog.md) | Work that is queued, on hold, or decided against |
+| [docs/data/](docs/data/README.md) | Anonymized Test bench results the tuning rests on |
+| [CHANGELOG.md](CHANGELOG.md) | What changed in each version |
+
+## Rules of the project
+
+1. **The repository and the image are public.** Security findings that are not fixed yet go to the owner
+   directly, never into the repository. Nothing private goes into code, tests, commits, pull
+   requests, issue text or CI logs: no personal names, employer, e-mail addresses, host names, server
+   paths, compose files with real paths, and no media titles, file names or track titles. Test data is
+   committed only after it has been through the app's redacted export (see docs/data/README.md).
+2. **Build only when the owner says so.** Requests are collected in docs/backlog.md and built together in
+   as few releases as possible. A push to `develop` or `main` builds and publishes an image, so work in
+   progress lives on another branch until a build is approved.
+3. **Tune from measurements.** A threshold, margin or default is changed because data from the owner's
+   real files says so, and the change names that data (docs/tuning.md). Learned data must not change
+   quality margins on its own until the owner's data confirms the pattern.
+4. **Never weaken a test to make it pass.** No skipped, disabled or loosened test without the owner's word.
+5. **Say what was and was not tested.** Most GPU paths cannot be run in CI. Each release states plainly
+   what was only tested on CPU encoders or synthetic files (docs/testing.md keeps the list).
+6. **Quality comes first.** An original is replaced only by an output that passed every check and is
+   smaller. When in doubt the original is kept and the reason recorded.
+
+## Layout
+
+```
+vc/            the application (Python 3.12, FastAPI, SQLite); see docs/architecture.md
+web/           the UI: plain HTML, CSS and JavaScript, no build step
+tests/         pytest; each test's docstring or name says what it tests
+docs/          this handoff: requirements, architecture, tuning, testing, backlog, data
+Dockerfile, docker-compose.yml, .github/workflows/build.yml
+VERSION, CHANGELOG.md
+```
+
+## Run and test
+
+```
+pip install -r requirements.txt pytest httpx
+pytest -q                                   # needs an ffmpeg with libx265 and libvmaf first on PATH
+VC_DATA_DIR=./data VC_MEDIA_ROOTS=/path/to/videos uvicorn vc.api:app --port 7645
+```
+
+A new installation creates the account `username` / `password` and demands a new password at first
+sign-in. Details, the fast subsets and the hardware-only gaps are in docs/testing.md.
+
+## Branches and releases
+
+- `main` is released code; the image tag `latest` is built from it. `develop` builds the tag `develop`.
+- Work is merged into `main` by pull request from `develop` after CI passes.
+- CI (`.github/workflows/build.yml`) runs the tests and builds the image on pushes to `main` and
+  `develop`, on version tags and on pull requests. Other branches build nothing.
+
+Release checklist:
+
+1. Bump `VERSION` (semantic versioning; the project is 0.x).
+2. Add the version to `CHANGELOG.md` with a `### Highlights` section of 2 to 6 bullets (a test enforces
+   it; the About page shows highlights for older versions and the full entry for the newest).
+3. Update `README.md` (feature list, status table, anything a user does differently).
+4. Update this file and `docs/`: move shipped items out of the backlog, record new findings and new gaps.
+5. Run the full test suite. Check changed pages in a browser.
+6. Push to `develop`, open the pull request, wait for CI (the Dolby Vision tests only run there), merge.
+7. Review the GitHub "About" description and topics against what the program now does.
+
+## Conventions
+
+- Plain, specific wording in the UI, logs and messages. A skipped or failed file always says why.
+- Every path written to the log goes through `redact.quote()`, so redacted exports can find it.
+- Settings live in `vc/config.py` (`DEFAULTS`, with allowed values in `CHOICES` and `RANGES`). A new
+  setting needs a default there, a field in the Settings page, and a changelog line.
+- Every `/api` route needs a signed-in session. Which role may call what is decided in one place,
+  `vc/auth.py` (`required_role`, `allowed`). A new route that changes something must be covered there,
+  and `tests/test_auth.py` walks every route to check it.
+- A queue request may override only the settings in `config.JOB_OPTIONS`, through `config.job_options()`,
+  which also checks each value. Do not merge request data into settings any other way.
+- The sign-in gate reads `request.scope["path"]`, the path the router matches. Access decisions do not
+  use `request.url`.
+- User-supplied paths are checked with `api.checked()` (inside the media folders, resolved through links)
+  before anything touches them. Commands are run as argument lists, never through a shell.
+- Never subsample frames with a `select` filter when measuring VMAF: it breaks frame pairing.

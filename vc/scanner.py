@@ -24,6 +24,9 @@ def video_files(path: str, min_age: float = 0.0):
             if name.startswith(".") or os.path.splitext(name)[1].lower() not in config.VIDEO_EXTENSIONS:
                 continue
             full = os.path.join(folder, name)
+            # A link in the library must not lead the converter to a file outside the media folders.
+            if os.path.islink(full) and not (config.in_media_roots(full) and os.path.exists(full)):
+                continue  # it points elsewhere, or at nothing
             if min_age:
                 try:
                     if now - os.path.getmtime(full) < min_age:

@@ -34,6 +34,8 @@ DEFAULTS: dict = {
     "queue_order": "added",          # added | savings (biggest expected saving first)
     "audio_mode": "copy",            # copy | auto | lossless | transparent
     "audio_offer_pct": 5.0,          # share of the file audio re-encoding must save: applied in auto mode, offered in copy mode
+    "hdr_sources": "skip",           # skip | convert: HDR10, HLG, Dolby Vision and HDR10+ sources. Not offered in the UI: the quality
+                                     # measure (VMAF) is trained on SDR and has not been shown to hold for HDR, so HDR is left alone
     "dynamic_hdr": "skip",           # skip | carry: Dolby Vision and HDR10+ sources are left alone, or converted with the metadata carried across
     "content_override": "auto",      # auto | animation | live_action
     "skip_same_codec": False,        # skip every source already in the target codec
@@ -44,7 +46,85 @@ DEFAULTS: dict = {
     "schedule_end": "23:59",
     "paused": False,
     "theme": "system",               # system | dark | light
+    "log_max_mb": 100,               # total size of the application log on disk; 0 = no size limit
+    "log_max_days": 30,              # log files older than this are deleted; 0 = no age limit
 }
+
+# What a setting may be: the allowed values, or the lowest and highest number. Applied to every
+# change, whether typed in Settings, sent to the API or read from an imported file.
+CHOICES: dict = {
+    "codec": ("hevc", "av1"), "hardware": ("auto", "nvidia", "intel", "vaapi", "cpu"),
+    "search_depth": ("fast", "balanced", "extended", "thorough"), "damaged_sources": ("keep", "convert"),
+    "output_mode": ("directory", "replace"), "source_check": ("off", "quick", "thorough"),
+    "queue_order": ("added", "savings"), "audio_mode": ("copy", "auto", "lossless", "transparent"),
+    "hdr_sources": ("skip", "convert"), "dynamic_hdr": ("skip", "carry"),
+    "content_override": ("auto", "animation", "live_action"), "theme": ("system", "dark", "light"),
+}
+RANGES: dict = {
+    "vmaf_target": (0, 100), "vmaf_floor": (0, 100), "sample_margin": (0, 10), "sample_seconds": (1, 60),
+    "min_savings_pct": (0, 100), "verify_subsample": (1, 30), "max_attempts": (1, 10), "concurrency": (1, 16),
+    "audio_offer_pct": (0, 100), "same_codec_min_bpp": (0, 10), "log_max_mb": (0, 100000), "log_max_days": (0, 3650),
+}
+TIMES = ("schedule_start", "schedule_end")
+
+
+# Settings a single job or test may override when it is queued. Anything else (where output goes,
+# quality targets, what is skipped) is decided by an admin in Settings and cannot be set per job,
+# or a role that may only queue work could rewrite the rules for its own jobs.
+JOB_OPTIONS = ("codec", "search_depth", "content_override", "audio_mode")
+
+
+def job_options(options: dict, admin: bool = False) -> dict:
+    """The per-job overrides in a request, checked. ValueError when a value is not acceptable.
+
+    Names outside JOB_OPTIONS are dropped; with `admin` (watch folders, which only an admin
+    sets up) any setting may be overridden. Every value is checked like a setting.
+    """
+    if not isinstance(options, dict):
+        raise ValueError("options must be an object")
+    keep = DEFAULTS if admin else JOB_OPTIONS
+    return {key: clean_setting(key, value) for key, value in options.items() if key in keep}
+
+
+def clean_setting(key: str, value):
+    """The value in the setting's own type, or ValueError saying what is wrong with it. KeyError for an unknown setting."""
+    default = DEFAULTS[key]
+    if isinstance(default, bool):
+        if isinstance(value, str):
+            if value.strip().lower() not in ("true", "false", "1", "0"):
+                raise ValueError(f"{key} must be true or false")
+            return value.strip().lower() in ("true", "1")
+        if not isinstance(value, (bool, int, float)):
+            raise ValueError(f"{key} must be true or false")
+        return bool(value)
+    if isinstance(default, (int, float)):
+        if isinstance(value, bool):
+            raise ValueError(f"{key} must be a number")
+        try:
+            number = float(value)
+        except (TypeError, ValueError):
+            raise ValueError(f"{key} must be a number") from None
+        if number != number or number in (float("inf"), float("-inf")):
+            raise ValueError(f"{key} must be a number")
+        low, high = RANGES.get(key, (float("-inf"), float("inf")))
+        if not low <= number <= high:
+            raise ValueError(f"{key} must be between {low:g} and {high:g}")
+        if isinstance(default, int):
+            if number != int(number):
+                raise ValueError(f"{key} must be a whole number")
+            return int(number)
+        return number
+    if not isinstance(value, str):
+        raise ValueError(f"{key} must be text")
+    if key in CHOICES and value not in CHOICES[key]:
+        raise ValueError(f"{key} must be one of: {', '.join(CHOICES[key])}")
+    if key in TIMES:
+        hours, _, minutes = value.partition(":")
+        if not (len(value) == 5 and hours.isdigit() and minutes.isdigit() and int(hours) < 24 and int(minutes) < 60):
+            raise ValueError(f"{key} must be a time such as 23:30")
+    if len(value) > 1024 or any(ord(c) < 32 for c in value):
+        raise ValueError(f"{key} is too long or contains control characters")
+    return value
 
 SEARCH_SAMPLES = {"fast": 4, "balanced": 6, "extended": 8, "thorough": 10}
 

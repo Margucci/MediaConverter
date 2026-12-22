@@ -65,12 +65,12 @@ def candidates(encoder: str, depth: str, animation: bool) -> list[Candidate]:
         # alone was the smallest on half the files. The 1% floor is often the binding limit, and
         # without B-frames the quality varies less from frame to frame. The same order is used for
         # animation: on the animated files in the set no configuration led consistently.
+        # "3 B-frames, no temporal AQ" was dropped after it won on none of 55 files.
         c = [
             Candidate(encoder, "3 B-frames, middle reference", ("-bf", "3", "-b_ref_mode", "middle") + look + aq),
             Candidate(encoder, "no B-frames", ("-bf", "0") + look + aq),
             Candidate(encoder, "4 B-frames, each as reference", ("-bf", "4", "-b_ref_mode", "each") + look + aq),
             Candidate(encoder, "5 B-frames, middle reference", ("-bf", "5", "-b_ref_mode", "middle") + look + aq),
-            Candidate(encoder, "3 B-frames, no temporal AQ", ("-bf", "3", "-b_ref_mode", "middle") + look + ("-spatial-aq", "1")),
         ]
     elif encoder == "av1_nvenc":
         look = ("-rc-lookahead", "32")

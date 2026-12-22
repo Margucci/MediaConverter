@@ -83,32 +83,67 @@ def test_earlier_transcodes_are_recognised():
     assert not previously_transcoded("") and not previously_transcoded("mkvmerge v58.0.0")
 
 
-def test_test_set_is_balanced_even_when_one_codec_dominates():
+def _catalogued(infos):
+    from vc import testbench
+    return [{"path": i.path, "size": i.size, "traits": testbench.traits(i)} for i in infos]
+
+
+def test_test_set_covers_every_combination_before_repeating_one():
+    """What it tests: the Test bench set is built from combinations of traits, not from whatever is most common."""
     import random
     from collections import Counter
     from vc import testbench
     rng = random.Random(7)
-    # A library that is nine tenths HEVC in more than fifty varieties, like a real one. The old
-    # selection served the varieties holding the most data first and never reached the rest.
+    # A library that is nine tenths HEVC, like a real one, with a few rare kinds.
     infos = []
     for n in range(900):
         infos.append(info(path=f"/media/hevc_{n}.mkv", codec="hevc", size=rng.randint(5, 60) * 10**9,
                           height=rng.choice([2160, 1080, 720]), width=rng.choice([3840, 1920, 1280]),
-                          video_bitrate=rng.choice([2, 8, 20, 60]) * 10**6, hdr=rng.choice(["sdr", "hdr10", "hdr10plus", "dv"]),
-                          video_encoder=rng.choice(["", "Lavc60 hevc_nvenc"]),
-                          audio=[track(rng.choice(["truehd", "eac3", "flac"]), 6)]))
-    infos += [info(path=f"/media/h264_{n}.mkv", codec="h264", size=10**9, height=1080, width=1920, video_bitrate=8_000_000, audio=[track("aac")]) for n in range(80)]
-    infos += [info(path=f"/media/xvid_{n}.avi", codec="mpeg4", size=7 * 10**8, height=480, width=720, video_bitrate=1_200_000, audio=[track("mp3")]) for n in range(20)]
-    picked = testbench.choose(infos, 50, random.Random(1))
-    codecs = Counter(group.split(" · ")[0] for _, group in picked)
-    assert len(picked) == 50 and len({i.path for i, _ in picked}) == 50
-    assert set(codecs) == {"HEVC", "H.264", "MPEG-4"} and min(codecs.values()) >= 8, codecs
-    labels = " | ".join(group for _, group in picked)
-    for wanted in ("2160p", "1080p", "720p", "SD", "SDR", "HDR10", "HDR10+", "Dolby Vision", "transcode", "original",
-                   "high bitrate", "low bitrate", "lossless audio", "lossy audio"):
-        assert wanted in labels, wanted
-    assert testbench.choose(infos[:3], 10, random.Random(1)).__len__() == 3, "never more than there is"
+                          video_bitrate=rng.choice([2, 8, 20, 60]) * 10**6,
+                          video_encoder=rng.choice(["", "Lavc60 hevc_nvenc"]), bit_depth=rng.choice([8, 10]),
+                          audio=[track(rng.choice(["truehd", "eac3", "flac"]), rng.choice([2, 6, 8]))]))
+    infos += [info(path=f"/media/h264_{n}.mp4", codec="h264", size=10**9, height=1080, width=1920, video_bitrate=8_000_000, audio=[track("aac")]) for n in range(80)]
+    infos += [info(path=f"/media/Anime/xvid_{n}.avi", codec="mpeg4", size=7 * 10**8, height=480, width=720, video_bitrate=1_200_000, fps=29.97, audio=[track("mp3")]) for n in range(20)]
+    items = _catalogued(infos)
+    every = {testbench.combination(i["traits"]) for i in items}
+    assert 20 < len(every) < 150, len(every)
 
+    # Room for all of them: every combination is tested, and nothing is picked twice.
+    picked = testbench.choose(items, len(every) + 30, random.Random(1))
+    assert len({p["path"] for p in picked}) == len(picked) == len(every) + 30
+    assert {p["combination"] for p in picked} == every
+    assert {p["combination"] for p in picked[:len(every)]} == every, "one of each first, repeats after"
+    repeats = Counter(p["combination"] for p in picked[len(every):])
+    sizes = Counter(testbench.combination(i["traits"]) for i in items)
+    assert all(sizes[name] > 1 for name in repeats), "a repeat needs a second file"
+
+    # Less room than combinations: the set still reaches every value of every trait that exists.
+    small = testbench.choose(items, 24, random.Random(1))
+    assert len({p["combination"] for p in small}) == 24
+    for name in testbench.WEIGHTS:
+        have = {i["traits"][name] for i in items}
+        got = {p["traits"][name] for p in small}
+        assert got == have, (name, have - got)
+    assert Counter(p["traits"]["codec"] for p in small)["MPEG-4"] == 1, "the single MPEG-4 combination is in, once"
+    assert testbench.choose(items[:3], 10, random.Random(1)).__len__() == 3, "never more than there is"
+    assert [p["path"] for p in testbench.choose(items, 24, random.Random(5))] == [p["path"] for p in testbench.choose(list(reversed(items)), 24, random.Random(5))], "same seed, same set"
+
+
+def test_test_bench_traits_come_from_the_header():
+    """What it tests: the trait labels a scan gives a file."""
+    from vc import testbench
+    film = info(path="/media/Films/a.mkv", codec="hevc", width=3840, height=1600, video_bitrate=40_000_000, bit_depth=10, duration=7000,
+                fps=23.976, audio=[track("truehd", 8, profile="Dolby TrueHD + Dolby Atmos"), track("ac3", 6)],
+                subtitles=[{"codec": "hdmv_pgs_subtitle"}, {"codec": "subrip"}])
+    found = testbench.traits(film)
+    assert found == {"codec": "HEVC", "resolution": "2160p", "range": "SDR", "bitrate": "high bitrate", "container": "MKV",
+                     "origin": "original", "audio": "object audio", "audio_format": "TrueHD Atmos", "channels": "7.1",
+                     "bit_depth": "10-bit", "frame_rate": "24 or 25 fps", "subtitles": "text and image", "duration": "over 70 min",
+                     "hint": "no hint"}, found
+    clip = testbench.traits(info(path="/media/Cartoons/b.avi", codec="mpeg4", width=640, height=480, video_bitrate=900_000, fps=59.94, duration=300))
+    assert (clip["container"], clip["audio"], clip["channels"], clip["frame_rate"], clip["duration"], clip["hint"], clip["subtitles"]) == \
+        ("AVI", "no audio", "none", "50 fps and up", "under 15 min", "says animation", "none")
+    assert testbench.combination(found) == "HEVC · 2160p · SDR · high bitrate · MKV · original · object audio"
 
 def test_automatic_audio_applies_only_above_the_threshold():
     big = info(audio=[track("flac", 6, 3_000_000), track("truehd", 8, 4_000_000, "Dolby TrueHD + Dolby Atmos")])
@@ -143,7 +178,7 @@ def test_search_stops_when_no_passing_setting_could_save_space(monkeypatch, tmp_
     # A stand-in encoder: size and score both fall as q rises, like a real one.
     last_q = [0]
 
-    def encode(src, dst, cand, q, info, cancel=None):
+    def encode(src, dst, cand, q, info, cancel=None, start=0.0):
         last_q[0] = q
         open(dst, "w").close()
         return 4000 - 100 * q
@@ -162,7 +197,7 @@ def test_search_stops_when_no_passing_setting_could_save_space(monkeypatch, tmp_
 
 def test_extended_depth_sits_between_balanced_and_thorough():
     counts = [len(candidates("hevc_nvenc", d, False)) for d in ("fast", "balanced", "extended", "thorough")]
-    assert counts == [1, 2, 3, 5]
+    assert counts == [1, 2, 3, 4]
 
 
 def test_dynamic_hdr_support_is_limited_to_what_can_be_proven(monkeypatch):
@@ -215,26 +250,72 @@ def test_startup_removes_what_an_interrupted_job_left_behind(tmp_path, monkeypat
 def test_a_hinted_search_reaches_the_same_answer_in_fewer_trials(monkeypatch, tmp_path):
     last_q = [0]
 
-    def encode(src, dst, cand, q, info, cancel=None):
+    def encode(src, dst, cand, q, info, cancel=None, start=0.0):
         last_q[0] = q
         open(dst, "w").close()
         return 4000 - 100 * q
     monkeypatch.setattr(quality, "encode_video_only", encode)
     monkeypatch.setattr(quality, "vmaf_frames", lambda *a, **k: [100.0 - last_q[0]] * 200)
     cand = candidates("libx265", "fast", False)[0]          # q range 12 to 30
-    plain = quality.search(["s"], cand, info(), str(tmp_path), 85.0, 0.0)
+    # The striding from a hint, on its own (the first-trial prediction is tested separately).
+    plain = quality.search(["s"], cand, info(), str(tmp_path), 85.0, 0.0, predict=False)
     assert plain.q == 15
     # Whatever the hint, right, near, far or outside the range, the answer is the one the plain search finds.
     for hint in range(5, 40):
-        hinted = quality.search(["s"], cand, info(), str(tmp_path), 85.0, 0.0, hint=hint)
+        hinted = quality.search(["s"], cand, info(), str(tmp_path), 85.0, 0.0, hint=hint, predict=False)
         assert hinted.q == 15, hint
         if abs(hint - 15) <= 1:
             assert len(hinted.trials) <= 3 < len(plain.trials), (hint, len(hinted.trials))
         if abs(hint - 15) <= 2:
             assert len(hinted.trials) <= len(plain.trials) + 1, (hint, len(hinted.trials))
     # The extremes still resolve: nothing passes, or everything does.
-    assert not quality.search(["s"], cand, info(), str(tmp_path), 99.0, 0.0, hint=20).reached
-    assert quality.search(["s"], cand, info(), str(tmp_path), 10.0, 0.0, hint=20).q == cand.spec.q_max
+    for predict in (False, True):
+        assert not quality.search(["s"], cand, info(), str(tmp_path), 99.0, 0.0, hint=20, predict=predict).reached
+        assert quality.search(["s"], cand, info(), str(tmp_path), 10.0, 0.0, hint=20, predict=predict).q == cand.spec.q_max
+
+
+def test_the_first_trial_predicts_the_answer(monkeypatch, tmp_path):
+    """The second trial goes where the first trial's scores point. With slopes like the measured
+    ones it saves trials; with any other slope the search still ends on the same q."""
+    last_q = [0]
+    model = {}
+
+    def encode(src, dst, cand, q, info, cancel=None, start=0.0):
+        last_q[0] = q
+        open(dst, "w").close()
+        return 4000 - 100 * q
+
+    def score(*a, **k):
+        q = last_q[0]
+        mean, low = model["mean"](q), model["low"](q)
+        return [low] * 10 + [(200 * mean - 10 * low) / 190] * 190   # pools to exactly this mean and 1% low
+
+    monkeypatch.setattr(quality, "encode_video_only", encode)
+    monkeypatch.setattr(quality, "vmaf_frames", score)
+    cand = candidates("libx265", "fast", False)[0]          # q range 12 to 30, first trial at 20
+    target, floor = 96.5, 92.0
+    for slope in (0.2, 0.25, 0.31, 0.4, 0.6, 1.0):
+        plain_trials = guessed_trials = 0
+        for answer in range(12, 29):
+            # Mean binding at `answer`: it passes there and misses one step later. The 1% low
+            # falls like the measured one and keeps some room.
+            model["mean"] = lambda q, a=answer, k=slope: target + k * (a - q) + k / 2
+            model["low"] = lambda q, a=answer: floor + 0.67 * (a - q) + 2
+            plain = quality.search(["s"], cand, info(), str(tmp_path), target, floor, predict=False)
+            guessed = quality.search(["s"], cand, info(), str(tmp_path), target, floor)
+            assert guessed.q == plain.q == answer, (slope, answer)
+            assert len(guessed.trials) <= (3 if slope == 0.31 else 4), (slope, answer, [t.q for t in guessed.trials])
+            plain_trials += len(plain.trials)
+            guessed_trials += len(guessed.trials)
+        assert guessed_trials < plain_trials, slope
+        if slope == 0.31:  # the measured slope: about 4.4 trials down to about 2.9
+            assert (plain_trials - guessed_trials) / 17 >= 1.4
+    # The floor binds when the 1% low falls faster than the mean.
+    model["mean"] = lambda q: 99.0
+    model["low"] = lambda q: floor + 0.67 * (17 - q) + 0.3
+    assert quality.search(["s"], cand, info(), str(tmp_path), target, floor).q == 17
+    last_q[0] = 20
+    assert quality.predict_q(20, quality.pool(score()), target, floor) == 17
 
 
 def _finished(n, q, **over):
@@ -503,7 +584,7 @@ def test_the_decode_self_test_compares_pictures_and_refuses_a_mismatch(monkeypat
 def test_the_search_stops_at_the_encoders_bitrate_ceiling(tmp_path, monkeypatch):
     last_q = [0]
 
-    def capped(src, dst, cand, q, info, cancel=None):
+    def capped(src, dst, cand, q, info, cancel=None, start=0.0):
         last_q[0] = q
         open(dst, "w").close()
         return min(4000 - 100 * q, 1900)   # the encoder never spends more than 1900 bytes
@@ -513,23 +594,24 @@ def test_the_search_stops_at_the_encoders_bitrate_ceiling(tmp_path, monkeypatch)
     cand = candidates("libx265", "fast", False)[0]          # q range 12 to 30, first trial at 20
     found = quality.search(["s"], cand, info(), str(tmp_path), 85.0, 0.0)
     # q 20 gives 1900 bytes; the next trial asks for more quality and gets the same size, so it ends there.
-    assert found.ceiling and not found.reached and [t.q for t in found.trials] == [20, 15]
+    assert found.ceiling and not found.reached and len(found.trials) == 2 and found.trials[0].q == 20
+    assert found.trials[1].q < 20 and found.trials[1].bytes == 1900
     assert found.to_dict()["ceiling"] is True
 
-    def free(src, dst, cand, q, info, cancel=None):
+    def free(src, dst, cand, q, info, cancel=None, start=0.0):
         last_q[0] = q
         open(dst, "w").close()
         return 4000 - 100 * q
 
     monkeypatch.setattr(quality, "encode_video_only", free)
     unbounded = quality.search(["s"], cand, info(), str(tmp_path), 85.0, 0.0)
-    assert not unbounded.ceiling and len(unbounded.trials) > 2, "an output that keeps growing is searched to the end"
+    assert not unbounded.ceiling and unbounded.trials[-1].q == cand.spec.q_min, "an output that keeps growing is searched to the end"
 
 
 def test_the_search_reports_where_its_time_went(tmp_path, monkeypatch):
     import time as clock
 
-    def encode(src, dst, cand, q, info, cancel=None):
+    def encode(src, dst, cand, q, info, cancel=None, start=0.0):
         clock.sleep(0.02)
         open(dst, "w").close()
         return 4000 - 100 * q
@@ -540,10 +622,14 @@ def test_the_search_reports_where_its_time_went(tmp_path, monkeypatch):
 
     monkeypatch.setattr(quality, "encode_video_only", encode)
     monkeypatch.setattr(quality, "vmaf_frames", score)
-    found = quality.search(["a", "b"], candidates("libx265", "fast", False)[0], info(), str(tmp_path), 85.0, 0.0)
-    runs = 2 * len(found.trials)
+    began = clock.monotonic()
+    found = quality.search(["a", "b", "c"], candidates("libx265", "fast", False)[0], info(), str(tmp_path), 85.0, 0.0, predict=False)
+    took = clock.monotonic() - began
+    runs = 3 * len(found.trials)
     assert found.encode_seconds >= 0.02 * runs * 0.9 and found.score_seconds >= 0.01 * runs * 0.9
     assert found.encode_seconds > found.score_seconds
+    # The next sample is encoded while the previous one is scored, so the two overlap.
+    assert took < (found.encode_seconds + found.score_seconds) * 0.95
     shown = found.to_dict()
     assert shown["encode_seconds"] > 0 and shown["score_seconds"] > 0
 
@@ -589,3 +675,77 @@ def test_nvidia_readings_include_the_decoder(monkeypatch):
                      "mem_used_mb": 410.0, "mem_total_mb": 6144.0, "temp_c": 47.0}]
     from vc import telemetry
     assert "dec" in telemetry.METRICS
+
+
+def test_hdr_sources_are_left_alone():
+    """VMAF is built on SDR and is not proven for HDR, so no HDR file is converted or used as a test."""
+    import pytest
+    from vc import config
+    from vc.pipeline import Skip, check_supported
+    settings = dict(config.DEFAULTS)
+    base = dict(codec="h264", video_bitrate=20_000_000)
+    check_supported(info(**base), settings)                                   # SDR goes ahead
+    for hdr in ("hdr10", "hdr10plus", "hlg", "dv"):
+        for test in (False, True):
+            with pytest.raises(Skip, match="HDR is not converted"):
+                check_supported(info(hdr=hdr, **base), {**settings, "dynamic_hdr": "carry"}, test=test)
+    # The switch is kept (not offered in the UI) so the HDR code stays usable later.
+    check_supported(info(hdr="hdr10", **base), {**settings, "hdr_sources": "convert"})
+
+
+def test_a_stated_bitrate_larger_than_the_file_is_replaced(tmp_path, monkeypatch):
+    """Statistics tags copied from another release can claim several times the file's size."""
+    import json
+    import types
+    from vc import probe as probing
+    path = tmp_path / "x.mkv"
+    path.write_bytes(b"0" * 1000)
+    seconds, size = 1200.0, 900_000_000            # 6 Mb/s in total
+
+    def answer(video_bps):
+        return {"format": {"duration": str(seconds), "size": str(size), "format_name": "matroska,webm"},
+                "streams": [{"index": 0, "codec_type": "video", "codec_name": "h264", "width": 1920, "height": 1080,
+                             "avg_frame_rate": "24/1", "pix_fmt": "yuv420p", "tags": {"BPS": str(video_bps)}},
+                            {"index": 1, "codec_type": "audio", "codec_name": "ac3", "channels": 6, "bit_rate": "640000"}]}
+
+    def fake(bps):
+        return lambda cmd, timeout=None: types.SimpleNamespace(stdout=json.dumps(answer(bps)))
+
+    monkeypatch.setattr(probing, "run", fake(20_000_000))                     # 3.3 times what the file holds
+    wrong = probing.probe(str(path))
+    assert wrong.video_bitrate == 6_000_000 - 640_000 and wrong.video_bitrate_derived and wrong.video_bitrate_stated == 20_000_000
+    monkeypatch.setattr(probing, "run", fake(5_000_000))                      # plausible: kept as stated
+    fine = probing.probe(str(path))
+    assert fine.video_bitrate == 5_000_000 and not fine.video_bitrate_derived and fine.video_bitrate_stated == 0
+
+
+def test_the_animation_call_follows_the_measured_thresholds():
+    """Thresholds from 64 labelled Test bench files: 0.42 alone gave no false positive at 1080p and
+    below; live action reached 0.505 at 2160p, so above 1080p the picture alone never decides."""
+    from vc import classify
+    call = lambda flat, held=0.0, hinted=False, large=False: classify.decide(flat, held, hinted, large)[0]
+    assert call(0.45) == "animation" and call(0.41) == "live_action"
+    # Live action measured in the uncertain band (0.368, 0.371) has no held frames; drawn animation does.
+    assert call(0.37, held=0.0) == "live_action" and call(0.37, held=0.5) == "animation"
+    assert call(0.30, held=0.9) == "live_action", "held frames alone (a static shot) are not enough"
+    # Above 1080p: 0.505 was live action. Only a folder name plus flat colour says animation there.
+    assert call(0.505, held=0.5, large=True) == "live_action"
+    assert call(0.45, large=True, hinted=True) == "animation" and call(0.30, large=True, hinted=True) == "live_action"
+    # A folder name lowers the bar by 0.10 and never decides by itself.
+    assert call(0.33, hinted=True) == "animation" and call(0.20, hinted=True) == "live_action"
+    assert classify.above_1080p(info(width=3840, height=2160)) and classify.above_1080p(info(width=3840, height=1600))
+    assert not classify.above_1080p(info()) and not classify.above_1080p(info(width=1920, height=1088))
+
+
+def test_frame_measures_of_the_classifier():
+    from vc import classify
+    n = classify.W * classify.H
+    flat = bytes([120]) * n
+    import random
+    rng = random.Random(1)
+    noisy = bytes(rng.randrange(100, 140) for _ in range(n))
+    assert classify.flat_ratio(flat) == 1.0 and classify.flat_ratio(noisy) < 0.1
+    assert classify.flat_ratio(bytes([5]) * n) is None, "a black frame says nothing"
+    assert classify.frame_difference(flat, flat) == 0.0 and classify.frame_difference(flat, noisy) > 5
+    assert classify.frame_difference(bytes([3]) * n, bytes([3]) * n) is None
+    assert classify.grain(flat) == 0.0 and classify.grain(noisy) > 3

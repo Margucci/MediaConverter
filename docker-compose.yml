@@ -9,6 +9,8 @@ services:
       - "7645:7645"
     environment:
       TZ: Etc/UTC   # set to your time zone, for example Europe/London
+      # Forgotten admin password: remove the "#" below, set today's date and restart. It acts once per new value.
+      # VC_RESET_ADMIN: "2026-12-22"
     volumes:
       - /mnt/POOL/apps/mediaconverter:/config   # database and temporary samples
       - /mnt/POOL/media:/media                  # library (read-write is needed for replace mode)

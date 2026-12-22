@@ -119,7 +119,9 @@ def run_job(src, out, **settings):
     from vc.db import Database
     from vc.pipeline import Pipeline
     db = Database()
-    db.update_settings({"search_depth": "fast", "sample_seconds": 3, "hardware": "cpu", "output_dir": str(out), **settings})
+    # HDR conversion is switched off for users (hdr_sources "skip"); these tests keep the dormant code working.
+    db.update_settings({"search_depth": "fast", "sample_seconds": 3, "hardware": "cpu", "output_dir": str(out),
+                        "hdr_sources": "convert", **settings})
     job_id = db.add_job(str(src), root=str(src.parent.parent))
     Pipeline(db, db.claim_next(), db.settings(), threading.Event()).run()
     return db.get_job(job_id)

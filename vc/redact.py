@@ -201,3 +201,24 @@ class Redactor:
                     apply = base
             out.append(apply(line))
         return "\n".join(out)
+
+
+def coarse(job: dict) -> dict:
+    """A job record with the numbers that could single out one release made less exact.
+
+    For results that are published, such as a Test bench export kept with the source code. An exact
+    byte count or a duration to the millisecond can be matched against release listings; a size to
+    the megabyte and a duration to the second serve the analysis just as well. The modification time is dropped.
+    """
+    out = {k: v for k, v in job.items() if k != "source_mtime"}
+    if out.get("source_size"):
+        out["source_size"] = round(out["source_size"], -6)
+    source = (out.get("detail") or {}).get("source")
+    if isinstance(source, dict):
+        source = dict(source)
+        if source.get("duration"):
+            source["duration"] = float(round(source["duration"]))
+        if source.get("video_bitrate"):
+            source["video_bitrate"] = round(source["video_bitrate"], -3)
+        out["detail"] = {**out["detail"], "source": source}
+    return out
