@@ -3,6 +3,124 @@
 All notable changes are recorded here. Versions follow [Semantic Versioning](https://semver.org/).
 The version number lives in the `VERSION` file and is shown in the web UI under About and Settings.
 
+## [0.5.0] - 2026-12-22
+
+### Highlights
+- Sign-in is now required. A new installation has the account `username` with the password `password`
+  and asks for a new password at the first sign-in. Three roles: Admin, Operator and Viewer.
+- HDR sources (HDR10, HLG, Dolby Vision, HDR10+) are no longer converted, because the quality measure is
+  not proven for HDR. They are skipped with that reason and left untouched.
+- The quality search is faster: only the asked length of each sample is encoded and scored, each trial
+  predicts where the answer lies (about 3 trials per configuration instead of 4 to 5), and the next sample
+  is encoded while the previous one is scored.
+- The animation detector no longer calls live action animation: thresholds were set from 64 labelled
+  files, and above 1080p the picture alone never decides.
+- Settings can be imported from an export, with a preview of what would change. The log has size and age
+  limits, shows its size, and can be purged.
+- The Test bench builds its set from combinations of traits across every file in the chosen folders, and
+  a chosen share of the tests runs at full depth.
+
+### Added
+- **Sign-in and users.** Passwords are stored as scrypt hashes; a session is a random token of which only
+  a hash is stored, in an HttpOnly, SameSite=Strict cookie that lasts 14 days from the last use. Every API
+  route needs a session except sign-in and the new `/api/health`. Requests that change something are
+  refused when they come from another site. The interactive API documentation pages are no longer served.
+- **Roles.** Admin: everything. Operator: add, run, cancel and clear jobs and tests, pause and resume.
+  Viewer: read only. Users, settings, watch folders, the analysis record, statistics resets, log purge and
+  imports are Admin only. Controls a role cannot use are left out of the page.
+- **Users panel** in Settings (Admin): add users, change roles, set a temporary password that must be
+  changed at the next sign-in, remove users. The last Admin cannot be removed or demoted. Changing a role
+  or password ends that user's sessions.
+- **First sign-in.** Until the default password is replaced only the password change works. Passwords
+  need at least 8 characters and may not be the default or the user name.
+- **Slowed retries.** After 5 failed sign-ins for a name from one address, further attempts wait 30
+  seconds, doubling up to 15 minutes; an address is also limited across names.
+- **Forgotten password, two ways.** Run `docker exec mediaconverter python -m vc.auth reset-admin`, or add
+  `VC_RESET_ADMIN=<any new value, for example today's date>` to the container's environment and restart.
+  Either resets the account `username` to the password `password` with a forced change and ends its
+  sessions. The environment line acts once per value, so leaving it in place does nothing more.
+- **Settings import** on the About page (Admin). The file is checked first and a preview lists each
+  setting that would change, watch folders that would be added or updated, and anything left out: values
+  this version does not accept, settings it does not have, and folders outside the media folders. Nothing
+  changes until it is applied. Users and passwords are never part of an export or an import.
+- **Log limits.** New settings: keep at most this many MB (default 100) and this many days (default 30),
+  whichever is reached first; 0 turns a limit off. Settings shows the current size, the number of files
+  and the oldest entry, with a Purge button that asks before deleting.
+- **Test bench.** "Scan folders" reads the header of every video file in the chosen folders and keeps it,
+  so a later scan reads only new or changed files. The coverage panel shows what the set would cover
+  before anything is queued. A combination is one value each of source codec, resolution, dynamic range,
+  bitrate tier, container, origin (original or earlier transcode) and audio kind; every combination gets a
+  test before any gets a second. Audio format, channels, bit depth, frame rate, subtitle kind, length and
+  a folder name that says animation are balanced inside the set. "Share run at full depth" sends that
+  percentage of the set through a whole encode and verification, spread over different combinations.
+- **Redacted Test bench export**: file and folder names as codes, no track titles, sizes and durations
+  rounded, so results can be kept with the source code.
+- **Video bitrate check.** When a file states a video bitrate that its size cannot hold, the bitrate is
+  worked out from the file size minus the audio. Job details show both figures.
+- **Classifier measurements.** Held-frame share and grain are measured and shown with the flat-area share
+  and the rule that decided.
+- `AGENTS.md` and `docs/`: requirements, architecture, tuning data, testing and backlog for whoever
+  continues development, with anonymized Test bench results.
+
+### Changed
+- Samples are still stream-copied from the keyframe before the chosen point, but the frames before that
+  point are decoded and dropped (by timestamp, the same way on both sides of the comparison), so the
+  pictures compared stay bit-exact. The predicted output size uses the source bytes of the scored span.
+- After each trial the search moves to the quality level the scores predict, using 0.31 VMAF and 0.67 of
+  the 1% low per step (medians over 429 measured pairs) for the first move and the file's own slope after
+  that. The next trial always lies inside the range not yet ruled out, and from the fourth trial on the rest
+  is halved, so the result is the same as before. Learned starting points still set the first trial.
+- Encoding of sample i+1 overlaps the measurement of sample i. The time split in job details counts each
+  side in full, so the two add up to more than the search took.
+- Animation is decided at a flat-area share of 0.42 or more for pictures up to 1080p (it was 0.35 at any
+  size). Between 0.35 and 0.42 it also needs a quarter of the frames to be held. A folder name that says
+  animation lowers the bar; above 1080p it is required.
+- The NVENC HEVC configuration "3 B-frames, no temporal AQ" is removed. It won on none of 55 test files.
+  Thorough now compares four configurations.
+- A picture 3840 wide counts as 2160p whatever its height (3840x1600 was grouped with 1080p). This affects
+  Statistics, the learned starting point and Test bench groups.
+- Every setting value is checked for type and range before it is saved, from the Settings page and from
+  an import alike.
+- The log is kept in files of 5 MB, a new one each day, under the size and age limits. It used to be
+  capped at 10 MB in total.
+- The log export includes at most the newest 25 MB of log and says when older files were left out.
+- The container health check uses `/api/health`, which needs no session.
+- The Dolby Vision and HDR10+ setting is replaced by a note that HDR sources are skipped.
+
+### Security
+Before this release the new sign-in code was reviewed and a local copy was tested: every route without
+a session and with each role, session handling, cross-site requests, paths outside the media folders,
+hostile file names through conversion, test and health check, the settings import, oversized requests and
+password guessing. Changes that came out of it, all in this release:
+- Access is decided from the path the router matches.
+- A job or test can override only codec, search depth, content type and audio mode, and each value is
+  checked like a setting.
+- The log export is Admin only.
+- Wrong guesses in the password change form are slowed like wrong sign-ins.
+- A sign-in name containing a control character matches no account.
+- At most four password checks run at once.
+- Request bodies over 1 MB, or without a stated length, are refused unread.
+- Every response carries a content security policy, `X-Frame-Options: DENY`, `nosniff` and no referrer.
+- A link inside the library that points outside the media folders is not listed, queued or converted,
+  and a broken link no longer breaks the folder listing.
+- A path with a NUL character or an id too large to exist gets a plain refusal instead of a server error.
+- Watch folder intervals (1 minute to 30 days) and options are checked like settings.
+- A password may not be the words `password` or `username`.
+
+### Removed
+- "Show as a table" under the System panel timeline. The Statistics page keeps its tables.
+- The Test bench "Files read to choose from" pool: every file in the chosen folders is now considered.
+
+### Fixed
+- Cutting samples from MPEG-4 AVI files failed with "Can't write packet with unknown timestamp". Samples
+  are now cut with generated timestamps.
+- A wrong stated bitrate could predict a 100% saving.
+
+### Not yet tested on real hardware
+- The search speed-up on a GPU. On a CPU-only machine the same file's search fell from 208 to 82 seconds
+  with the same result; overlapping encode and scoring needs a GPU encoder to show a gain.
+- The held-frame and grain measures on real content. Their limits are provisional.
+
 ## [0.4.1] - 2026-12-21
 
 ### Highlights

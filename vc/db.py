@@ -97,6 +97,13 @@ CREATE TABLE IF NOT EXISTS watch (
     options TEXT NOT NULL DEFAULT '{}',
     last_scan REAL
 );
+CREATE TABLE IF NOT EXISTS catalog (     -- what a Test bench scan read from each file's header
+    path TEXT PRIMARY KEY,
+    size INTEGER NOT NULL,
+    mtime REAL NOT NULL,
+    traits TEXT NOT NULL DEFAULT '{}',   -- empty when the file could not be read
+    facts TEXT NOT NULL DEFAULT '{}'     -- the fields the support check needs
+);
 """
 
 
@@ -131,16 +138,14 @@ class Database:
         return values
 
     def update_settings(self, changes: dict) -> dict:
-        for key, value in changes.items():
+        if not isinstance(changes, dict):
+            raise ValueError("settings must be given as names and values")
+        cleaned = {}
+        for key, value in changes.items():  # check everything before anything is saved
             if key not in config.DEFAULTS:
                 raise KeyError(key)
-            default = config.DEFAULTS[key]
-            if isinstance(default, bool):
-                value = bool(value)
-            elif isinstance(default, (int, float)):
-                value = type(default)(value)
-            else:
-                value = str(value)
+            cleaned[key] = config.clean_setting(key, value)
+        for key, value in cleaned.items():
             self._exec("INSERT INTO settings(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
                        (key, json.dumps(value)))
         return self.settings()
@@ -340,7 +345,29 @@ class Database:
         cur = self._exec("DELETE FROM ledger WHERE outcome=?", (outcome,)) if outcome else self._exec("DELETE FROM ledger")
         return cur.rowcount
 
-    # watch folders ----------------------------------------------------------
+    # Test bench catalog ----------------------------------------------------
+    def catalog(self, folders: list[str]) -> list[dict]:
+        """What a Test bench scan found for the files under the folders, in path order."""
+        rows: dict[str, dict] = {}
+        for folder in folders:
+            base = folder.rstrip("/")
+            # Everything from "base/" up to, not including, "base0": "0" is the character after "/".
+            found = self._exec("SELECT * FROM catalog WHERE path=? OR (path>=? AND path<?)", (base, base + "/", base + "0")).fetchall()
+            for r in found:
+                rows[r["path"]] = {"path": r["path"], "size": r["size"], "mtime": r["mtime"],
+                                   "traits": json.loads(r["traits"]), "facts": json.loads(r["facts"])}
+        return [rows[path] for path in sorted(rows)]
+
+    def catalog_put(self, rows: list[dict]) -> None:
+        with self._lock:
+            self._conn.executemany("INSERT OR REPLACE INTO catalog(path,size,mtime,traits,facts) VALUES(?,?,?,?,?)",
+                                   [(r["path"], r["size"], r["mtime"], json.dumps(r["traits"]), json.dumps(r["facts"])) for r in rows])
+
+    def catalog_forget(self, paths: list[str]) -> None:
+        with self._lock:
+            self._conn.executemany("DELETE FROM catalog WHERE path=?", [(p,) for p in paths])
+
+    # watch folders --------------------------------------------------------
     def watches(self) -> list[dict]:
         return [dict(r) | {"options": json.loads(r["options"]), "enabled": bool(r["enabled"])} for r in self._exec("SELECT * FROM watch ORDER BY path")]
 

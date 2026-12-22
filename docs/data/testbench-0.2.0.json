@@ -1,0 +1,6088 @@
+{
+ "version": "0.2.0",
+ "redacted": true,
+ "settings": {
+  "codec": "hevc",
+  "hardware": "auto",
+  "cpu_fallback": false,
+  "vmaf_target": 96.0,
+  "vmaf_floor": 92.0,
+  "sample_margin": 0.5,
+  "search_depth": "extended",
+  "sample_seconds": 6,
+  "min_savings_pct": 10.0,
+  "verify_subsample": 3,
+  "max_attempts": 3,
+  "output_mode": "directory",
+  "output_dir": "/[875980df]",
+  "backup_dir": "",
+  "concurrency": 2,
+  "audio_mode": "auto",
+  "audio_offer_pct": 5.0,
+  "content_override": "auto",
+  "skip_same_codec": false,
+  "skip_transcoded": false,
+  "same_codec_min_bpp": 0.0,
+  "schedule_enabled": false,
+  "schedule_start": "00:00",
+  "schedule_end": "23:59",
+  "paused": false,
+  "theme": "system"
+ },
+ "encoders": {
+  "hevc_nvenc": {
+   "available": true,
+   "error": "",
+   "codec": "hevc",
+   "vendor": "nvidia",
+   "label": "NVIDIA NVENC"
+  },
+  "av1_nvenc": {
+   "available": false,
+   "error": "[out#0/null @ 0x560f1cb95840] Nothing was written into output file, because at least one of its streams received no packets.",
+   "codec": "av1",
+   "vendor": "nvidia",
+   "label": "NVIDIA NVENC"
+  },
+  "hevc_qsv": {
+   "available": false,
+   "error": "[out#0/null @ 0x55cf8d1bd900] Nothing was written into output file, because at least one of its streams received no packets.",
+   "codec": "hevc",
+   "vendor": "intel",
+   "label": "Intel Quick Sync"
+  },
+  "av1_qsv": {
+   "available": false,
+   "error": "[out#0/null @ 0x55fd5702d7c0] Nothing was written into output file, because at least one of its streams received no packets.",
+   "codec": "av1",
+   "vendor": "intel",
+   "label": "Intel Quick Sync"
+  },
+  "hevc_vaapi": {
+   "available": false,
+   "error": "Error parsing global options: Input/output error",
+   "codec": "hevc",
+   "vendor": "vaapi",
+   "label": "VAAPI (AMD/Intel)"
+  },
+  "av1_vaapi": {
+   "available": false,
+   "error": "Error parsing global options: Input/output error",
+   "codec": "av1",
+   "vendor": "vaapi",
+   "label": "VAAPI (AMD/Intel)"
+  },
+  "libx265": {
+   "available": true,
+   "error": "",
+   "codec": "hevc",
+   "vendor": "cpu",
+   "label": "CPU x265"
+  },
+  "libsvtav1": {
+   "available": true,
+   "error": "",
+   "codec": "av1",
+   "vendor": "cpu",
+   "label": "CPU SVT-AV1"
+  }
+ },
+ "tests": [
+  {
+   "id": 9700,
+   "path": "/[0d44b637]/[778cd1cd]/[6f239ee1]/[7e0f6fc3].mkv",
+   "root": "/[0d44b637]/[778cd1cd]",
+   "status": "sampling",
+   "progress": 0.0059,
+   "message": "NVIDIA NVENC: 5 B-frames, middle reference, q 26, encoding sample 2 of 10",
+   "options": {
+    "search_depth": "thorough",
+    "codec": "hevc",
+    "test_depth": "samples",
+    "test_group": "hevc · 2160p · SDR · high bitrate · original"
+   },
+   "detail": {
+    "test": {
+     "depth": "samples"
+    },
+    "source": {
+     "codec": "hevc",
+     "width": 3840,
+     "height": 2160,
+     "bit_depth": 10,
+     "fps": 23.976,
+     "duration": 6336.0,
+     "video_bitrate": 48648000,
+     "hdr": "sdr",
+     "encoder_tag": "",
+     "audio_tracks": 1,
+     "subtitle_tracks": 1,
+     "attachments": 0,
+     "chapters": 8
+    },
+    "classification": {
+     "content": "animation",
+     "flat_ratio": 0.372,
+     "path_hint": false
+    },
+    "content": "animation",
+    "audio_note": "Automatic: lossless tracks re-encoded, saving about 6.3% of the file (threshold 5%)",
+    "audio_plan": [
+     {
+      "position": 0,
+      "codec": "dts",
+      "title": "",
+      "action": "opus",
+      "reason": "lossless to Opus 384 kb/s",
+      "saved_bytes": 2409381239
+     }
+    ],
+    "audio_estimate": {
+     "lossless": {
+      "saved_bytes": 0,
+      "saved_pct": 0.0
+     },
+     "transparent": {
+      "saved_bytes": 2409381239,
+      "saved_pct": 6.3
+     }
+    },
+    "audio_offer": false,
+    "search": [],
+    "attempts": []
+   },
+   "source_size": 38531000000,
+   "output_size": 0,
+   "output_path": "",
+   "created": 1797835468.275945,
+   "started": 1797859069.7909913,
+   "finished": null,
+   "kind": "test",
+   "content_label": "live action"
+  },
+  {
+   "id": 9698,
+   "path": "/[0d44b637]/[62cf59b9]/[05863a07]/[fc933cc7]/[fff130a6].mkv",
+   "root": "/[0d44b637]/[62cf59b9]",
+   "status": "sampling",
+   "progress": 0.4765,
+   "message": "NVIDIA NVENC: 4 B-frames, each as reference, q 31, encoding sample 2 of 10",
+   "options": {
+    "search_depth": "thorough",
+    "codec": "hevc",
+    "test_depth": "samples",
+    "test_group": "hevc · 2160p · SDR · medium bitrate · transcode"
+   },
+   "detail": {
+    "test": {
+     "depth": "samples"
+    },
+    "source": {
+     "codec": "hevc",
+     "width": 3840,
+     "height": 2160,
+     "bit_depth": 8,
+     "fps": 23.976,
+     "duration": 1783.0,
+     "video_bitrate": 16833000,
+     "hdr": "sdr",
+     "encoder_tag": "Lavc60.3.100 hevc_nvenc",
+     "audio_tracks": 1,
+     "subtitle_tracks": 23,
+     "attachments": 0,
+     "chapters": 0
+    },
+    "classification": {
+     "content": "live_action",
+     "flat_ratio": 0.29,
+     "path_hint": false
+    },
+    "content": "live_action",
+    "audio_note": "Automatic: audio copied, the possible saving of 0.0% is below the 5% threshold",
+    "audio_plan": [
+     {
+      "position": 0,
+      "codec": "eac3",
+      "title": "",
+      "action": "copy",
+      "reason": "already lossy",
+      "saved_bytes": 0
+     }
+    ],
+    "audio_estimate": {
+     "lossless": {
+      "saved_bytes": 0,
+      "saved_pct": 0.0
+     },
+     "transparent": {
+      "saved_bytes": 0,
+      "saved_pct": 0.0
+     }
+    },
+    "audio_offer": false,
+    "search": [
+     {
+      "encoder": "hevc_nvenc",
+      "config": "3 B-frames, middle reference",
+      "q": 31,
+      "reached_target": true,
+      "no_saving": false,
+      "score": {
+       "mean": 96.62,
+       "p1": 93.45,
+       "minimum": 91.58,
+       "frames": 2622
+      },
+      "sample_bytes": 86078704,
+      "trials": [
+       {
+        "q": 26,
+        "vmaf": 98.76,
+        "p1": 96.73,
+        "bytes": 186576677,
+        "passed": true
+       },
+       {
+        "q": 32,
+        "vmaf": 96.1,
+        "p1": 92.55,
+        "bytes": 73916264,
+        "passed": false
+       },
+       {
+        "q": 29,
+        "vmaf": 97.57,
+        "p1": 94.79,
+        "bytes": 118854880,
+        "passed": true
+       },
+       {
+        "q": 30,
+        "vmaf": 97.12,
+        "p1": 94.16,
+        "bytes": 101354306,
+        "passed": true
+       },
+       {
+        "q": 31,
+        "vmaf": 96.62,
+        "p1": 93.45,
+        "bytes": 86078704,
+        "passed": true
+       }
+      ]
+     },
+     {
+      "encoder": "hevc_nvenc",
+      "config": "5 B-frames, middle reference",
+      "q": 30,
+      "reached_target": true,
+      "no_saving": false,
+      "score": {
+       "mean": 96.88,
+       "p1": 93.87,
+       "minimum": 92.83,
+       "frames": 2622
+      },
+      "sample_bytes": 96562057,
+      "trials": [
+       {
+        "q": 31,
+        "vmaf": 96.36,
+        "p1": 93.27,
+        "bytes": 82004440,
+        "passed": false
+       },
+       {
+        "q": 29,
+        "vmaf": 97.35,
+        "p1": 94.59,
+        "bytes": 113518543,
+        "passed": true
+       },
+       {
+        "q": 30,
+        "vmaf": 96.88,
+        "p1": 93.87,
+        "bytes": 96562057,
+        "passed": true
+       }
+      ]
+     }
+    ],
+    "attempts": []
+   },
+   "source_size": 3894000000,
+   "output_size": 0,
+   "output_path": "",
+   "created": 1797835468.2739236,
+   "started": 1797857145.444403,
+   "finished": null,
+   "kind": "test",
+   "content_label": "live action"
+  },
+  {
+   "id": 9701,
+   "path": "/[0d44b637]/[62cf59b9]/[e7e5e8c2]/[53be0f51]/[b4aaabdc].avi",
+   "root": "/[0d44b637]/[62cf59b9]",
+   "status": "queued",
+   "progress": 0.0,
+   "message": "",
+   "options": {
+    "search_depth": "thorough",
+    "codec": "hevc",
+    "test_depth": "samples",
+    "test_group": "mpeg4 · SD · SDR · medium bitrate · original"
+   },
+   "detail": {},
+   "source_size": 245000000,
+   "output_size": 0,
+   "output_path": "",
+   "created": 1797835468.2771573,
+   "started": null,
+   "finished": null,
+   "kind": "test",
+   "content_label": ""
+  },
+  {
+   "id": 9702,
+   "path": "/[0d44b637]/[62cf59b9]/[fb785a7c]/[e5f68e37]/[ae462ae3].mp4",
+   "root": "/[0d44b637]/[62cf59b9]",
+   "status": "queued",
+   "progress": 0.0,
+   "message": "",
+   "options": {
+    "search_depth": "thorough",
+    "codec": "hevc",
+    "test_depth": "samples",
+    "test_group": "h264 · SD · SDR · high bitrate · original"
+   },
+   "detail": {},
+   "source_size": 779000000,
+   "output_size": 0,
+   "output_path": "",
+   "created": 1797835468.2780638,
+   "started": null,
+   "finished": null,
+   "kind": "test",
+   "content_label": "live action"
+  },
+  {
+   "id": 9703,
+   "path": "/[0d44b637]/[62cf59b9]/[fb785a7c]/[064ae5e7]/[e9ee19b3].mkv",
+   "root": "/[0d44b637]/[62cf59b9]",
+   "status": "queued",
+   "progress": 0.0,
+   "message": "",
+   "options": {
+    "search_depth": "thorough",
+    "codec": "hevc",
+    "test_depth": "samples",
+    "test_group": "hevc · SD · SDR · high bitrate · transcode"
+   },
+   "detail": {},
+   "source_size": 691000000,
+   "output_size": 0,
+   "output_path": "",
+   "created": 1797835468.2794673,
+   "started": null,
+   "finished": null,
+   "kind": "test",
+   "content_label": "live action"
+  },
+  {
+   "id": 9704,
+   "path": "/[0d44b637]/[62cf59b9]/[d30e3d47]/[e5f68e37]/[b2b3a9e9].mkv",
+   "root": "/[0d44b637]/[62cf59b9]",
+   "status": "queued",
+   "progress": 0.0,
+   "message": "",
+   "options": {
+    "search_depth": "thorough",
+    "codec": "hevc",
+    "test_depth": "samples",
+    "test_group": "h264 · 1080p · SDR · low bitrate · original"
+   },
+   "detail": {},
+   "source_size": 1641000000,
+   "output_size": 0,
+   "output_path": "",
+   "created": 1797835468.2804883,
+   "started": null,
+   "finished": null,
+   "kind": "test",
+   "content_label": "animation"
+  },
+  {
+   "id": 9705,
+   "path": "/[0d44b637]/[62cf59b9]/[606dd341]/[53be0f51]/[d3e55da1].mkv",
+   "root": "/[0d44b637]/[62cf59b9]",
+   "status": "queued",
+   "progress": 0.0,
+   "message": "",
+   "options": {
+    "search_depth": "thorough",
+    "codec": "hevc",
+    "test_depth": "samples",
+    "test_group": "h264 · SD · SDR · medium bitrate · original"
+   },
+   "detail": {},
+   "source_size": 576000000,
+   "output_size": 0,
+   "output_path": "",
+   "created": 1797835468.2817662,
+   "started": null,
+   "finished": null,
+   "kind": "test",
+   "content_label": "live action"
+  },
+  {
+   "id": 9706,
+   "path": "/[0d44b637]/[62cf59b9]/[f0412a5a]/[9539813d].mkv",
+   "root": "/[0d44b637]/[62cf59b9]",
+   "status": "queued",
+   "progress": 0.0,
+   "message": "",
+   "options": {
+    "search_depth": "thorough",
+    "codec": "hevc",
+    "test_depth": "samples",
+    "test_group": "hevc · 720p · SDR · medium bitrate · transcode"
+   },
+   "detail": {},
+   "source_size": 513000000,
+   "output_size": 0,
+   "output_path": "",
+   "created": 1797835468.282814,
+   "started": null,
+   "finished": null,
+   "kind": "test",
+   "content_label": "animation"
+  },
+  {
+   "id": 9707,
+   "path": "/[0d44b637]/[778cd1cd]/[000021cc]/[9875a81f].mkv",
+   "root": "/[0d44b637]/[778cd1cd]",
+   "status": "queued",
+   "progress": 0.0,
+   "message": "",
+   "options": {
+    "search_depth": "thorough",
+    "codec": "hevc",
+    "test_depth": "samples",
+    "test_group": "hevc · 1080p · HDR10PLUS · high bitrate · original"
+   },
+   "detail": {},
+   "source_size": 24062000000,
+   "output_size": 0,
+   "output_path": "",
+   "created": 1797835468.2841065,
+   "started": null,
+   "finished": null,
+   "kind": "test",
+   "content_label": "live action"
+  },
+  {
+   "id": 9708,
+   "path": "/[0d44b637]/[62cf59b9]/[1d357a90]/[064ae5e7]/[4c30710d].mkv",
+   "root": "/[0d44b637]/[62cf59b9]",
+   "status": "queued",
+   "progress": 0.0,
+   "message": "",
+   "options": {
+    "search_depth": "thorough",
+    "codec": "hevc",
+    "test_depth": "samples",
+    "test_group": "hevc · 2160p · HLG · medium bitrate · original"
+   },
+   "detail": {},
+   "source_size": 7976000000,
+   "output_size": 0,
+   "output_path": "",
+   "created": 1797835468.2850862,
+   "started": null,
+   "finished": null,
+   "kind": "test",
+   "content_label": "live action"
+  },
+  {
+   "id": 9709,
+   "path": "/[0d44b637]/[778cd1cd]/[b3f27246]/[d1835ca7]/[2c48045c].avi",
+   "root": "/[0d44b637]/[778cd1cd]",
+   "status": "queued",
+   "progress": 0.0,
+   "message": "",
+   "options": {
+    "search_depth": "thorough",
+    "codec": "hevc",
+    "test_depth": "samples",
+    "test_group": "mpeg4 · SD · SDR · high bitrate · original"
+   },
+   "detail": {},
+   "source_size": 155000000,
+   "output_size": 0,
+   "output_path": "",
+   "created": 1797835468.2863593,
+   "started": null,
+   "finished": null,
+   "kind": "test",
+   "content_label": ""
+  },
+  {
+   "id": 9710,
+   "path": "/[0d44b637]/[62cf59b9]/[fb785a7c]/[fc933cc7]/[e32a7fe8].mkv",
+   "root": "/[0d44b637]/[62cf59b9]",
+   "status": "queued",
+   "progress": 0.0,
+   "message": "",
+   "options": {
+    "search_depth": "thorough",
+    "codec": "hevc",
+    "test_depth": "samples",
+    "test_group": "hevc · SD · SDR · medium bitrate · transcode"
+   },
+   "detail": {},
+   "source_size": 615000000,
+   "output_size": 0,
+   "output_path": "",
+   "created": 1797835468.28804,
+   "started": null,
+   "finished": null,
+   "kind": "test",
+   "content_label": "live action"
+  },
+  {
+   "id": 9711,
+   "path": "/[0d44b637]/[62cf59b9]/[606dd341]/[53be0f51]/[2be02557].mkv",
+   "root": "/[0d44b637]/[62cf59b9]",
+   "status": "queued",
+   "progress": 0.0,
+   "message": "",
+   "options": {
+    "search_depth": "thorough",
+    "codec": "hevc",
+    "test_depth": "samples",
+    "test_group": "h264 · SD · SDR · low bitrate · original"
+   },
+   "detail": {},
+   "source_size": 700000000,
+   "output_size": 0,
+   "output_path": "",
+   "created": 1797835468.2890875,
+   "started": null,
+   "finished": null,
+   "kind": "test",
+   "content_label": "live action"
+  },
+  {
+   "id": 9712,
+   "path": "/[0d44b637]/[62cf59b9]/[9fe7339b]/[c4131000]/[4d3c2ef8].mkv",
+   "root": "/[0d44b637]/[62cf59b9]",
+   "status": "queued",
+   "progress": 0.0,
+   "message": "",
+   "options": {
+    "search_depth": "thorough",
+    "codec": "hevc",
+    "test_depth": "samples",
+    "test_group": "h264 · 720p · SDR · medium bitrate · original"
+   },
+   "detail": {},
+   "source_size": 2182000000,
+   "output_size": 0,
+   "output_path": "",
+   "created": 1797835468.2903528,
+   "started": null,
+   "finished": null,
+   "kind": "test",
+   "content_label": "live action"
+  },
+  {
+   "id": 9713,
+   "path": "/[0d44b637]/[62cf59b9]/[05863a07]/[fc933cc7]/[09f3d1bd].mkv",
+   "root": "/[0d44b637]/[62cf59b9]",
+   "status": "queued",
+   "progress": 0.0,
+   "message": "",
+   "options": {
+    "search_depth": "thorough",
+    "codec": "hevc",
+    "test_depth": "samples",
+    "test_group": "hevc · 2160p · SDR · low bitrate · transcode"
+   },
+   "detail": {},
+   "source_size": 3715000000,
+   "output_size": 0,
+   "output_path": "",
+   "created": 1797835468.291915,
+   "started": null,
+   "finished": null,
+   "kind": "test",
+   "content_label": "live action"
+  },
+  {
+   "id": 9714,
+   "path": "/[0d44b637]/[62cf59b9]/[f0412a5a]/[4fec9e4a].mkv",
+   "root": "/[0d44b637]/[62cf59b9]",
+   "status": "queued",
+   "progress": 0.0,
+   "message": "",
+   "options": {
+    "search_depth": "thorough",
+    "codec": "hevc",
+    "test_depth": "samples",
+    "test_group": "hevc · 720p · SDR · low bitrate · transcode"
+   },
+   "detail": {},
+   "source_size": 524000000,
+   "output_size": 0,
+   "output_path": "",
+   "created": 1797835468.2929044,
+   "started": null,
+   "finished": null,
+   "kind": "test",
+   "content_label": "animation"
+  },
+  {
+   "id": 9715,
+   "path": "/[0d44b637]/[62cf59b9]/[3779fab2]/[96d60d60]/[7ba965e8].mkv",
+   "root": "/[0d44b637]/[62cf59b9]",
+   "status": "queued",
+   "progress": 0.0,
+   "message": "",
+   "options": {
+    "search_depth": "thorough",
+    "codec": "hevc",
+    "test_depth": "samples",
+    "test_group": "h264 · 720p · SDR · high bitrate · original"
+   },
+   "detail": {},
+   "source_size": 1953000000,
+   "output_size": 0,
+   "output_path": "",
+   "created": 1797835468.294217,
+   "started": null,
+   "finished": null,
+   "kind": "test",
+   "content_label": "live action"
+  },
+  {
+   "id": 9716,
+   "path": "/[0d44b637]/[62cf59b9]/[cf5fd4a9]/[e5f68e37]/[683963b1].mkv",
+   "root": "/[0d44b637]/[62cf59b9]",
+   "status": "queued",
+   "progress": 0.0,
+   "message": "",
+   "options": {
+    "search_depth": "thorough",
+    "codec": "hevc",
+    "test_depth": "samples",
+    "test_group": "av1 · 1080p · SDR · low bitrate · original"
+   },
+   "detail": {},
+   "source_size": 135000000,
+   "output_size": 0,
+   "output_path": "",
+   "created": 1797835468.295431,
+   "started": null,
+   "finished": null,
+   "kind": "test",
+   "content_label": "animation"
+  },
+  {
+   "id": 9717,
+   "path": "/[0d44b637]/[62cf59b9]/[606dd341]/[064ae5e7]/[6ad6caf3].mkv",
+   "root": "/[0d44b637]/[62cf59b9]",
+   "status": "queued",
+   "progress": 0.0,
+   "message": "",
+   "options": {
+    "search_depth": "thorough",
+    "codec": "hevc",
+    "test_depth": "samples",
+    "test_group": "hevc · 720p · SDR · low bitrate · original"
+   },
+   "detail": {},
+   "source_size": 259000000,
+   "output_size": 0,
+   "output_path": "",
+   "created": 1797835468.2967865,
+   "started": null,
+   "finished": null,
+   "kind": "test",
+   "content_label": "live action"
+  },
+  {
+   "id": 9718,
+   "path": "/[0d44b637]/[62cf59b9]/[c953787e]/[f972d4b3].avi",
+   "root": "/[0d44b637]/[62cf59b9]",
+   "status": "queued",
+   "progress": 0.0,
+   "message": "",
+   "options": {
+    "search_depth": "thorough",
+    "codec": "hevc",
+    "test_depth": "samples",
+    "test_group": "mpeg4 · SD · SDR · low bitrate · original"
+   },
+   "detail": {},
+   "source_size": 103000000,
+   "output_size": 0,
+   "output_path": "",
+   "created": 1797835468.2978554,
+   "started": null,
+   "finished": null,
+   "kind": "test",
+   "content_label": "animation"
+  },
+  {
+   "id": 9719,
+   "path": "/[0d44b637]/[62cf59b9]/[8a92e767]/[9bc414d1]/[099b74c9].mkv",
+   "root": "/[0d44b637]/[62cf59b9]",
+   "status": "queued",
+   "progress": 0.0,
+   "message": "",
+   "options": {
+    "search_depth": "thorough",
+    "codec": "hevc",
+    "test_depth": "samples",
+    "test_group": "hevc · 1080p · SDR · high bitrate · transcode"
+   },
+   "detail": {},
+   "source_size": 3741000000,
+   "output_size": 0,
+   "output_path": "",
+   "created": 1797835468.2992914,
+   "started": null,
+   "finished": null,
+   "kind": "test",
+   "content_label": "live action"
+  },
+  {
+   "id": 9720,
+   "path": "/[0d44b637]/[62cf59b9]/[96084d6a]/[064ae5e7]/[dd2dec89].mp4",
+   "root": "/[0d44b637]/[62cf59b9]",
+   "status": "queued",
+   "progress": 0.0,
+   "message": "",
+   "options": {
+    "search_depth": "thorough",
+    "codec": "hevc",
+    "test_depth": "samples",
+    "test_group": "hevc · 2160p · HDR10 · high bitrate · original"
+   },
+   "detail": {},
+   "source_size": 22472000000,
+   "output_size": 0,
+   "output_path": "",
+   "created": 1797835468.3003376,
+   "started": null,
+   "finished": null,
+   "kind": "test",
+   "content_label": "live action"
+  },
+  {
+   "id": 9721,
+   "path": "/[0d44b637]/[778cd1cd]/[bd6f3213]/[3a0c70cf].mkv",
+   "root": "/[0d44b637]/[778cd1cd]",
+   "status": "queued",
+   "progress": 0.0,
+   "message": "",
+   "options": {
+    "search_depth": "thorough",
+    "codec": "hevc",
+    "test_depth": "samples",
+    "test_group": "hevc · 2160p · DV · high bitrate · original"
+   },
+   "detail": {},
+   "source_size": 83113000000,
+   "output_size": 0,
+   "output_path": "",
+   "created": 1797835468.3016806,
+   "started": null,
+   "finished": null,
+   "kind": "test",
+   "content_label": "live action"
+  },
+  {
+   "id": 9722,
+   "path": "/[0d44b637]/[62cf59b9]/[e11547c7]/[fc933cc7]/[16f3e054].mkv",
+   "root": "/[0d44b637]/[62cf59b9]",
+   "status": "queued",
+   "progress": 0.0,
+   "message": "",
+   "options": {
+    "search_depth": "thorough",
+    "codec": "hevc",
+    "test_depth": "samples",
+    "test_group": "hevc · 2160p · DV · medium bitrate · original"
+   },
+   "detail": {},
+   "source_size": 9631000000,
+   "output_size": 0,
+   "output_path": "",
+   "created": 1797835468.3033085,
+   "started": null,
+   "finished": null,
+   "kind": "test",
+   "content_label": "live action"
+  },
+  {
+   "id": 9699,
+   "path": "/[0d44b637]/[62cf59b9]/[a96e1a02]/[fc933cc7]/[af881baa].mkv",
+   "root": "/[0d44b637]/[62cf59b9]",
+   "status": "done",
+   "progress": 1.0,
+   "message": "Test (samples): predicted -18% saving at q 29, VMAF 96.9",
+   "options": {
+    "search_depth": "thorough",
+    "codec": "hevc",
+    "test_depth": "samples",
+    "test_group": "hevc · 1080p · SDR · low bitrate · original"
+   },
+   "detail": {
+    "test": {
+     "depth": "samples"
+    },
+    "source": {
+     "codec": "hevc",
+     "width": 1920,
+     "height": 1080,
+     "bit_depth": 8,
+     "fps": 23.976,
+     "duration": 1270.0,
+     "video_bitrate": 2865000,
+     "hdr": "sdr",
+     "encoder_tag": "",
+     "audio_tracks": 1,
+     "subtitle_tracks": 0,
+     "attachments": 0,
+     "chapters": 0
+    },
+    "classification": {
+     "content": "live_action",
+     "flat_ratio": 0.204,
+     "path_hint": false
+    },
+    "content": "live_action",
+    "audio_note": "Automatic: audio copied, the possible saving of 0.0% is below the 5% threshold",
+    "audio_plan": [
+     {
+      "position": 0,
+      "codec": "ac3",
+      "title": "",
+      "action": "copy",
+      "reason": "already lossy",
+      "saved_bytes": 0
+     }
+    ],
+    "audio_estimate": {
+     "lossless": {
+      "saved_bytes": 0,
+      "saved_pct": 0.0
+     },
+     "transparent": {
+      "saved_bytes": 0,
+      "saved_pct": 0.0
+     }
+    },
+    "audio_offer": false,
+    "search": [
+     {
+      "encoder": "hevc_nvenc",
+      "config": "3 B-frames, middle reference",
+      "q": 26,
+      "reached_target": true,
+      "no_saving": false,
+      "score": {
+       "mean": 96.7,
+       "p1": 93.26,
+       "minimum": 92.85,
+       "frames": 1563
+      },
+      "sample_bytes": 36353923,
+      "trials": [
+       {
+        "q": 26,
+        "vmaf": 96.7,
+        "p1": 93.26,
+        "bytes": 36353923,
+        "passed": true
+       },
+       {
+        "q": 32,
+        "vmaf": 93.32,
+        "p1": 88.47,
+        "bytes": 15462064,
+        "passed": false
+       },
+       {
+        "q": 29,
+        "vmaf": 95.32,
+        "p1": 91.34,
+        "bytes": 23752211,
+        "passed": false
+       },
+       {
+        "q": 27,
+        "vmaf": 96.29,
+        "p1": 92.65,
+        "bytes": 31450077,
+        "passed": false
+       }
+      ]
+     },
+     {
+      "encoder": "hevc_nvenc",
+      "config": "5 B-frames, middle reference",
+      "q": 25,
+      "reached_target": true,
+      "no_saving": false,
+      "score": {
+       "mean": 96.73,
+       "p1": 93.44,
+       "minimum": 92.61,
+       "frames": 1563
+      },
+      "sample_bytes": 39125925,
+      "trials": [
+       {
+        "q": 26,
+        "vmaf": 96.34,
+        "p1": 92.87,
+        "bytes": 33973249,
+        "passed": false
+       },
+       {
+        "q": 24,
+        "vmaf": 97.06,
+        "p1": 93.9,
+        "bytes": 44624715,
+        "passed": true
+       },
+       {
+        "q": 25,
+        "vmaf": 96.73,
+        "p1": 93.44,
+        "bytes": 39125925,
+        "passed": true
+       }
+      ]
+     },
+     {
+      "encoder": "hevc_nvenc",
+      "config": "4 B-frames, each as reference",
+      "q": 26,
+      "reached_target": true,
+      "no_saving": false,
+      "score": {
+       "mean": 96.62,
+       "p1": 93.17,
+       "minimum": 92.62,
+       "frames": 1563
+      },
+      "sample_bytes": 34562386,
+      "trials": [
+       {
+        "q": 26,
+        "vmaf": 96.62,
+        "p1": 93.17,
+        "bytes": 34562386,
+        "passed": true
+       },
+       {
+        "q": 28,
+        "vmaf": 95.67,
+        "p1": 91.73,
+        "bytes": 25805835,
+        "passed": false
+       },
+       {
+        "q": 27,
+        "vmaf": 96.17,
+        "p1": 92.49,
+        "bytes": 29882405,
+        "passed": false
+       }
+      ]
+     },
+     {
+      "encoder": "hevc_nvenc",
+      "config": "3 B-frames, no temporal AQ",
+      "q": 26,
+      "reached_target": true,
+      "no_saving": false,
+      "score": {
+       "mean": 96.7,
+       "p1": 93.5,
+       "minimum": 92.93,
+       "frames": 1563
+      },
+      "sample_bytes": 36575510,
+      "trials": [
+       {
+        "q": 26,
+        "vmaf": 96.7,
+        "p1": 93.5,
+        "bytes": 36575510,
+        "passed": true
+       },
+       {
+        "q": 28,
+        "vmaf": 95.82,
+        "p1": 92.15,
+        "bytes": 27606103,
+        "passed": false
+       },
+       {
+        "q": 27,
+        "vmaf": 96.27,
+        "p1": 92.82,
+        "bytes": 31683077,
+        "passed": false
+       }
+      ]
+     },
+     {
+      "encoder": "hevc_nvenc",
+      "config": "no B-frames",
+      "q": 29,
+      "reached_target": true,
+      "no_saving": false,
+      "score": {
+       "mean": 96.86,
+       "p1": 93.53,
+       "minimum": 91.6,
+       "frames": 1563
+      },
+      "sample_bytes": 29139767,
+      "trials": [
+       {
+        "q": 26,
+        "vmaf": 97.76,
+        "p1": 94.93,
+        "bytes": 41992600,
+        "passed": true
+       },
+       {
+        "q": 28,
+        "vmaf": 97.21,
+        "p1": 94.0,
+        "bytes": 32793175,
+        "passed": true
+       },
+       {
+        "q": 29,
+        "vmaf": 96.86,
+        "p1": 93.53,
+        "bytes": 29139767,
+        "passed": true
+       },
+       {
+        "q": 30,
+        "vmaf": 96.41,
+        "p1": 92.88,
+        "bytes": 25710086,
+        "passed": false
+       }
+      ]
+     }
+    ],
+    "attempts": [],
+    "prediction": {
+     "encoder": "hevc_nvenc",
+     "config": "no B-frames",
+     "q": 29,
+     "predicted_size": 621045880,
+     "predicted_saving_pct": -18.1,
+     "sample_vmaf": 96.86
+    },
+    "timing": {
+     "search_seconds": 1105.3
+    }
+   },
+   "source_size": 526000000,
+   "output_size": 0,
+   "output_path": "",
+   "created": 1797835468.2750597,
+   "started": 1797857957.0545762,
+   "finished": 1797859069.5934374,
+   "kind": "test",
+   "content_label": "live action"
+  },
+  {
+   "id": 9696,
+   "path": "/[0d44b637]/[778cd1cd]/[7dd4bffe]/[067b6f1d].mkv",
+   "root": "/[0d44b637]/[778cd1cd]",
+   "status": "done",
+   "progress": 1.0,
+   "message": "Test (samples): predicted 83% saving at q 32, VMAF 96.6",
+   "options": {
+    "search_depth": "thorough",
+    "codec": "hevc",
+    "test_depth": "samples",
+    "test_group": "hevc · 1080p · SDR · medium bitrate · original"
+   },
+   "detail": {
+    "test": {
+     "depth": "samples"
+    },
+    "source": {
+     "codec": "hevc",
+     "width": 3840,
+     "height": 1600,
+     "bit_depth": 10,
+     "fps": 24.0,
+     "duration": 6523.0,
+     "video_bitrate": 19690000,
+     "hdr": "sdr",
+     "encoder_tag": "",
+     "audio_tracks": 1,
+     "subtitle_tracks": 34,
+     "attachments": 0,
+     "chapters": 0
+    },
+    "classification": {
+     "content": "live_action",
+     "flat_ratio": 0.302,
+     "path_hint": false
+    },
+    "content": "live_action",
+    "audio_note": "Automatic: audio copied, the possible saving of 0.0% is below the 5% threshold",
+    "audio_plan": [
+     {
+      "position": 0,
+      "codec": "eac3",
+      "title": "",
+      "action": "copy",
+      "reason": "object audio (Atmos or DTS:X) is always copied",
+      "saved_bytes": 0
+     }
+    ],
+    "audio_estimate": {
+     "lossless": {
+      "saved_bytes": 0,
+      "saved_pct": 0.0
+     },
+     "transparent": {
+      "saved_bytes": 0,
+      "saved_pct": 0.0
+     }
+    },
+    "audio_offer": false,
+    "search": [
+     {
+      "encoder": "hevc_nvenc",
+      "config": "3 B-frames, middle reference",
+      "q": 32,
+      "reached_target": true,
+      "no_saving": false,
+      "score": {
+       "mean": 96.55,
+       "p1": 93.27,
+       "minimum": 92.24,
+       "frames": 2292
+      },
+      "sample_bytes": 33306050,
+      "trials": [
+       {
+        "q": 26,
+        "vmaf": 98.61,
+        "p1": 96.37,
+        "bytes": 96613021,
+        "passed": true
+       },
+       {
+        "q": 32,
+        "vmaf": 96.55,
+        "p1": 93.27,
+        "bytes": 33306050,
+        "passed": true
+       },
+       {
+        "q": 35,
+        "vmaf": 94.77,
+        "p1": 90.66,
+        "bytes": 21739218,
+        "passed": false
+       },
+       {
+        "q": 33,
+        "vmaf": 96.03,
+        "p1": 92.43,
+        "bytes": 28660367,
+        "passed": false
+       }
+      ]
+     },
+     {
+      "encoder": "hevc_nvenc",
+      "config": "5 B-frames, middle reference",
+      "q": 31,
+      "reached_target": true,
+      "no_saving": false,
+      "score": {
+       "mean": 96.82,
+       "p1": 93.78,
+       "minimum": 92.22,
+       "frames": 2292
+      },
+      "sample_bytes": 37094633,
+      "trials": [
+       {
+        "q": 32,
+        "vmaf": 96.36,
+        "p1": 92.95,
+        "bytes": 32042269,
+        "passed": false
+       },
+       {
+        "q": 30,
+        "vmaf": 97.27,
+        "p1": 94.4,
+        "bytes": 44338908,
+        "passed": true
+       },
+       {
+        "q": 31,
+        "vmaf": 96.82,
+        "p1": 93.78,
+        "bytes": 37094633,
+        "passed": true
+       }
+      ]
+     },
+     {
+      "encoder": "hevc_nvenc",
+      "config": "4 B-frames, each as reference",
+      "q": 31,
+      "reached_target": true,
+      "no_saving": false,
+      "score": {
+       "mean": 96.92,
+       "p1": 93.92,
+       "minimum": 92.35,
+       "frames": 2292
+      },
+      "sample_bytes": 37752112,
+      "trials": [
+       {
+        "q": 32,
+        "vmaf": 96.45,
+        "p1": 93.18,
+        "bytes": 32558170,
+        "passed": false
+       },
+       {
+        "q": 30,
+        "vmaf": 97.33,
+        "p1": 94.56,
+        "bytes": 44921574,
+        "passed": true
+       },
+       {
+        "q": 31,
+        "vmaf": 96.92,
+        "p1": 93.92,
+        "bytes": 37752112,
+        "passed": true
+       }
+      ]
+     },
+     {
+      "encoder": "hevc_nvenc",
+      "config": "3 B-frames, no temporal AQ",
+      "q": 31,
+      "reached_target": true,
+      "no_saving": false,
+      "score": {
+       "mean": 96.83,
+       "p1": 93.92,
+       "minimum": 92.73,
+       "frames": 2292
+      },
+      "sample_bytes": 39264673,
+      "trials": [
+       {
+        "q": 32,
+        "vmaf": 96.36,
+        "p1": 93.21,
+        "bytes": 33553805,
+        "passed": false
+       },
+       {
+        "q": 30,
+        "vmaf": 97.29,
+        "p1": 94.51,
+        "bytes": 46831214,
+        "passed": true
+       },
+       {
+        "q": 31,
+        "vmaf": 96.83,
+        "p1": 93.92,
+        "bytes": 39264673,
+        "passed": true
+       }
+      ]
+     },
+     {
+      "encoder": "hevc_nvenc",
+      "config": "no B-frames",
+      "q": 33,
+      "reached_target": true,
+      "no_saving": false,
+      "score": {
+       "mean": 96.86,
+       "p1": 93.64,
+       "minimum": 91.9,
+       "frames": 2292
+      },
+      "sample_bytes": 36834685,
+      "trials": [
+       {
+        "q": 32,
+        "vmaf": 97.3,
+        "p1": 94.13,
+        "bytes": 43442394,
+        "passed": true
+       },
+       {
+        "q": 34,
+        "vmaf": 96.37,
+        "p1": 92.96,
+        "bytes": 31568898,
+        "passed": false
+       },
+       {
+        "q": 33,
+        "vmaf": 96.86,
+        "p1": 93.64,
+        "bytes": 36834685,
+        "passed": true
+       }
+      ]
+     }
+    ],
+    "attempts": [],
+    "prediction": {
+     "encoder": "hevc_nvenc",
+     "config": "3 B-frames, middle reference",
+     "q": 32,
+     "predicted_size": 2753299380,
+     "predicted_saving_pct": 83.5,
+     "sample_vmaf": 96.55
+    },
+    "timing": {
+     "search_seconds": 3010.7
+    }
+   },
+   "source_size": 16685000000,
+   "output_size": 0,
+   "output_path": "",
+   "created": 1797835468.2715251,
+   "started": 1797854911.9246085,
+   "finished": 1797857956.9058838,
+   "kind": "test",
+   "content_label": "live action"
+  },
+  {
+   "id": 9697,
+   "path": "/[0d44b637]/[62cf59b9]/[f618ce3b]/[7fa0f44f].mkv",
+   "root": "/[0d44b637]/[62cf59b9]",
+   "status": "done",
+   "progress": 1.0,
+   "message": "Test (samples): predicted 58% saving at q 29, VMAF 96.5",
+   "options": {
+    "search_depth": "thorough",
+    "codec": "hevc",
+    "test_depth": "samples",
+    "test_group": "hevc · 720p · SDR · high bitrate · transcode"
+   },
+   "detail": {
+    "test": {
+     "depth": "samples"
+    },
+    "source": {
+     "codec": "hevc",
+     "width": 960,
+     "height": 720,
+     "bit_depth": 8,
+     "fps": 23.976,
+     "duration": 1440.0,
+     "video_bitrate": 3017000,
+     "hdr": "sdr",
+     "encoder_tag": "Lavc58.54.100 hevc_nvenc",
+     "audio_tracks": 2,
+     "subtitle_tracks": 2,
+     "attachments": 5,
+     "chapters": 5
+    },
+    "classification": {
+     "content": "animation",
+     "flat_ratio": 0.395,
+     "path_hint": false
+    },
+    "content": "animation",
+    "audio_note": "Automatic: audio copied, the possible saving of 0.0% is below the 5% threshold",
+    "audio_plan": [
+     {
+      "position": 0,
+      "codec": "aac",
+      "title": "(redacted)",
+      "action": "copy",
+      "reason": "already lossy",
+      "saved_bytes": 0
+     },
+     {
+      "position": 1,
+      "codec": "aac",
+      "title": "(redacted)",
+      "action": "copy",
+      "reason": "already lossy",
+      "saved_bytes": 0
+     }
+    ],
+    "audio_estimate": {
+     "lossless": {
+      "saved_bytes": 0,
+      "saved_pct": 0.0
+     },
+     "transparent": {
+      "saved_bytes": 0,
+      "saved_pct": 0.0
+     }
+    },
+    "audio_offer": false,
+    "search": [
+     {
+      "encoder": "hevc_nvenc",
+      "config": "5 B-frames, middle reference",
+      "q": 25,
+      "reached_target": true,
+      "no_saving": false,
+      "score": {
+       "mean": 96.52,
+       "p1": 93.27,
+       "minimum": 90.96,
+       "frames": 2726
+      },
+      "sample_bytes": 16748483,
+      "trials": [
+       {
+        "q": 26,
+        "vmaf": 96.23,
+        "p1": 92.62,
+        "bytes": 14265279,
+        "passed": false
+       },
+       {
+        "q": 19,
+        "vmaf": 97.76,
+        "p1": 95.7,
+        "bytes": 39015198,
+        "passed": true
+       },
+       {
+        "q": 22,
+        "vmaf": 97.26,
+        "p1": 94.69,
+        "bytes": 26226024,
+        "passed": true
+       },
+       {
+        "q": 24,
+        "vmaf": 96.78,
+        "p1": 93.79,
+        "bytes": 19479620,
+        "passed": true
+       },
+       {
+        "q": 25,
+        "vmaf": 96.52,
+        "p1": 93.27,
+        "bytes": 16748483,
+        "passed": true
+       }
+      ]
+     },
+     {
+      "encoder": "hevc_nvenc",
+      "config": "3 B-frames, middle reference",
+      "q": 26,
+      "reached_target": true,
+      "no_saving": false,
+      "score": {
+       "mean": 96.57,
+       "p1": 92.93,
+       "minimum": 90.33,
+       "frames": 2726
+      },
+      "sample_bytes": 15636771,
+      "trials": [
+       {
+        "q": 25,
+        "vmaf": 96.83,
+        "p1": 93.43,
+        "bytes": 18291424,
+        "passed": true
+       },
+       {
+        "q": 27,
+        "vmaf": 96.24,
+        "p1": 92.2,
+        "bytes": 13171786,
+        "passed": false
+       },
+       {
+        "q": 26,
+        "vmaf": 96.57,
+        "p1": 92.93,
+        "bytes": 15636771,
+        "passed": true
+       }
+      ]
+     },
+     {
+      "encoder": "hevc_nvenc",
+      "config": "4 B-frames, each as reference",
+      "q": 25,
+      "reached_target": true,
+      "no_saving": false,
+      "score": {
+       "mean": 96.64,
+       "p1": 93.51,
+       "minimum": 90.87,
+       "frames": 2726
+      },
+      "sample_bytes": 17083313,
+      "trials": [
+       {
+        "q": 25,
+        "vmaf": 96.64,
+        "p1": 93.51,
+        "bytes": 17083313,
+        "passed": true
+       },
+       {
+        "q": 27,
+        "vmaf": 96.05,
+        "p1": 92.23,
+        "bytes": 12370880,
+        "passed": false
+       },
+       {
+        "q": 26,
+        "vmaf": 96.37,
+        "p1": 92.9,
+        "bytes": 14629051,
+        "passed": false
+       }
+      ]
+     },
+     {
+      "encoder": "hevc_nvenc",
+      "config": "3 B-frames, no temporal AQ",
+      "q": 25,
+      "reached_target": true,
+      "no_saving": false,
+      "score": {
+       "mean": 96.79,
+       "p1": 93.74,
+       "minimum": 91.37,
+       "frames": 2726
+      },
+      "sample_bytes": 19215641,
+      "trials": [
+       {
+        "q": 25,
+        "vmaf": 96.79,
+        "p1": 93.74,
+        "bytes": 19215641,
+        "passed": true
+       },
+       {
+        "q": 27,
+        "vmaf": 96.11,
+        "p1": 92.37,
+        "bytes": 13952820,
+        "passed": false
+       },
+       {
+        "q": 26,
+        "vmaf": 96.46,
+        "p1": 93.12,
+        "bytes": 16442162,
+        "passed": false
+       }
+      ]
+     },
+     {
+      "encoder": "hevc_nvenc",
+      "config": "no B-frames",
+      "q": 29,
+      "reached_target": true,
+      "no_saving": false,
+      "score": {
+       "mean": 96.5,
+       "p1": 92.84,
+       "minimum": 89.09,
+       "frames": 2726
+      },
+      "sample_bytes": 14669326,
+      "trials": [
+       {
+        "q": 25,
+        "vmaf": 97.46,
+        "p1": 94.92,
+        "bytes": 27150294,
+        "passed": true
+       },
+       {
+        "q": 27,
+        "vmaf": 97.03,
+        "p1": 93.93,
+        "bytes": 20083777,
+        "passed": true
+       },
+       {
+        "q": 28,
+        "vmaf": 96.78,
+        "p1": 93.41,
+        "bytes": 17100820,
+        "passed": true
+       },
+       {
+        "q": 29,
+        "vmaf": 96.5,
+        "p1": 92.84,
+        "bytes": 14669326,
+        "passed": true
+       }
+      ]
+     }
+    ],
+    "attempts": [],
+    "prediction": {
+     "encoder": "hevc_nvenc",
+     "config": "no B-frames",
+     "q": 29,
+     "predicted_size": 227743523,
+     "predicted_saving_pct": 58.1,
+     "sample_vmaf": 96.5
+    },
+    "timing": {
+     "search_seconds": 732.0
+    }
+   },
+   "source_size": 543000000,
+   "output_size": 0,
+   "output_path": "",
+   "created": 1797835468.2725327,
+   "started": 1797856406.984575,
+   "finished": 1797857145.3607433,
+   "kind": "test",
+   "content_label": "animation"
+  },
+  {
+   "id": 9695,
+   "path": "/[0d44b637]/[778cd1cd]/[4f3fdced]/[8cb5c9a7].mkv",
+   "root": "/[0d44b637]/[778cd1cd]",
+   "status": "done",
+   "progress": 1.0,
+   "message": "Test (samples): predicted 50% saving at q 27, VMAF 97.2",
+   "options": {
+    "search_depth": "thorough",
+    "codec": "hevc",
+    "test_depth": "samples",
+    "test_group": "hevc · 1080p · HDR10 · high bitrate · original"
+   },
+   "detail": {
+    "test": {
+     "depth": "samples"
+    },
+    "source": {
+     "codec": "hevc",
+     "width": 3840,
+     "height": 1608,
+     "bit_depth": 10,
+     "fps": 23.976,
+     "duration": 7485.0,
+     "video_bitrate": 33642000,
+     "hdr": "hdr10",
+     "encoder_tag": "",
+     "audio_tracks": 4,
+     "subtitle_tracks": 23,
+     "attachments": 1,
+     "chapters": 50
+    },
+    "classification": {
+     "content": "live_action",
+     "flat_ratio": 0.272,
+     "path_hint": false
+    },
+    "content": "live_action",
+    "audio_note": "Automatic: audio copied, the possible saving of 0.0% is below the 5% threshold",
+    "audio_plan": [
+     {
+      "position": 0,
+      "codec": "truehd",
+      "title": "",
+      "action": "copy",
+      "reason": "object audio (Atmos or DTS:X) is always copied",
+      "saved_bytes": 0
+     },
+     {
+      "position": 1,
+      "codec": "ac3",
+      "title": "(redacted)",
+      "action": "copy",
+      "reason": "already lossy",
+      "saved_bytes": 0
+     },
+     {
+      "position": 2,
+      "codec": "ac3",
+      "title": "(redacted)",
+      "action": "copy",
+      "reason": "already lossy",
+      "saved_bytes": 0
+     },
+     {
+      "position": 3,
+      "codec": "ac3",
+      "title": "(redacted)",
+      "action": "copy",
+      "reason": "already lossy",
+      "saved_bytes": 0
+     }
+    ],
+    "audio_estimate": {
+     "lossless": {
+      "saved_bytes": 0,
+      "saved_pct": 0.0
+     },
+     "transparent": {
+      "saved_bytes": 0,
+      "saved_pct": 0.0
+     }
+    },
+    "audio_offer": false,
+    "search": [
+     {
+      "encoder": "hevc_nvenc",
+      "config": "3 B-frames, middle reference",
+      "q": null,
+      "reached_target": false,
+      "no_saving": false,
+      "score": null,
+      "sample_bytes": 0,
+      "trials": [
+       {
+        "q": 26,
+        "vmaf": 96.87,
+        "p1": 90.72,
+        "bytes": 158154141,
+        "passed": false
+       },
+       {
+        "q": 19,
+        "vmaf": 97.81,
+        "p1": 91.19,
+        "bytes": 242457956,
+        "passed": false
+       },
+       {
+        "q": 16,
+        "vmaf": 97.83,
+        "p1": 91.19,
+        "bytes": 243508352,
+        "passed": false
+       },
+       {
+        "q": 14,
+        "vmaf": 97.83,
+        "p1": 91.19,
+        "bytes": 243542250,
+        "passed": false
+       }
+      ]
+     },
+     {
+      "encoder": "hevc_nvenc",
+      "config": "5 B-frames, middle reference",
+      "q": null,
+      "reached_target": false,
+      "no_saving": false,
+      "score": null,
+      "sample_bytes": 0,
+      "trials": [
+       {
+        "q": 26,
+        "vmaf": 96.66,
+        "p1": 90.48,
+        "bytes": 144859156,
+        "passed": false
+       },
+       {
+        "q": 19,
+        "vmaf": 97.75,
+        "p1": 90.97,
+        "bytes": 237166275,
+        "passed": false
+       },
+       {
+        "q": 16,
+        "vmaf": 97.76,
+        "p1": 90.97,
+        "bytes": 237705901,
+        "passed": false
+       },
+       {
+        "q": 14,
+        "vmaf": 97.76,
+        "p1": 90.97,
+        "bytes": 237693778,
+        "passed": false
+       }
+      ]
+     },
+     {
+      "encoder": "hevc_nvenc",
+      "config": "4 B-frames, each as reference",
+      "q": null,
+      "reached_target": false,
+      "no_saving": false,
+      "score": null,
+      "sample_bytes": 0,
+      "trials": [
+       {
+        "q": 26,
+        "vmaf": 96.8,
+        "p1": 90.75,
+        "bytes": 151159873,
+        "passed": false
+       },
+       {
+        "q": 19,
+        "vmaf": 97.88,
+        "p1": 91.95,
+        "bytes": 242538128,
+        "passed": false
+       },
+       {
+        "q": 16,
+        "vmaf": 97.89,
+        "p1": 91.95,
+        "bytes": 243054732,
+        "passed": false
+       },
+       {
+        "q": 14,
+        "vmaf": 97.89,
+        "p1": 91.95,
+        "bytes": 242984772,
+        "passed": false
+       }
+      ]
+     },
+     {
+      "encoder": "hevc_nvenc",
+      "config": "3 B-frames, no temporal AQ",
+      "q": null,
+      "reached_target": false,
+      "no_saving": false,
+      "score": null,
+      "sample_bytes": 0,
+      "trials": [
+       {
+        "q": 26,
+        "vmaf": 96.87,
+        "p1": 90.62,
+        "bytes": 160053805,
+        "passed": false
+       },
+       {
+        "q": 19,
+        "vmaf": 97.8,
+        "p1": 91.03,
+        "bytes": 242414261,
+        "passed": false
+       },
+       {
+        "q": 16,
+        "vmaf": 97.82,
+        "p1": 91.03,
+        "bytes": 243639892,
+        "passed": false
+       },
+       {
+        "q": 14,
+        "vmaf": 97.82,
+        "p1": 91.03,
+        "bytes": 243659880,
+        "passed": false
+       }
+      ]
+     },
+     {
+      "encoder": "hevc_nvenc",
+      "config": "no B-frames",
+      "q": 27,
+      "reached_target": true,
+      "no_saving": false,
+      "score": {
+       "mean": 97.16,
+       "p1": 92.18,
+       "minimum": 90.04,
+       "frames": 2248
+      },
+      "sample_bytes": 169948521,
+      "trials": [
+       {
+        "q": 26,
+        "vmaf": 97.5,
+        "p1": 92.86,
+        "bytes": 206126211,
+        "passed": true
+       },
+       {
+        "q": 32,
+        "vmaf": 95.31,
+        "p1": 87.64,
+        "bytes": 62076785,
+        "passed": false
+       },
+       {
+        "q": 29,
+        "vmaf": 96.53,
+        "p1": 90.71,
+        "bytes": 113651554,
+        "passed": false
+       },
+       {
+        "q": 27,
+        "vmaf": 97.16,
+        "p1": 92.18,
+        "bytes": 169948521,
+        "passed": true
+       },
+       {
+        "q": 28,
+        "vmaf": 96.84,
+        "p1": 91.32,
+        "bytes": 138612360,
+        "passed": false
+       }
+      ]
+     }
+    ],
+    "attempts": [],
+    "prediction": {
+     "encoder": "hevc_nvenc",
+     "config": "no B-frames",
+     "q": 27,
+     "predicted_size": 16240242152,
+     "predicted_saving_pct": 49.9,
+     "sample_vmaf": 97.16
+    },
+    "timing": {
+     "search_seconds": 3990.0
+    }
+   },
+   "source_size": 32436000000,
+   "output_size": 0,
+   "output_path": "",
+   "created": 1797835468.2703896,
+   "started": 1797852345.1418967,
+   "finished": 1797856406.927047,
+   "kind": "test",
+   "content_label": "live action"
+  },
+  {
+   "id": 9693,
+   "path": "/[0d44b637]/[778cd1cd]/[8c20a6b7]/[6b6cfaee].mkv",
+   "root": "/[0d44b637]/[778cd1cd]",
+   "status": "failed",
+   "progress": 0.98,
+   "message": "Original kept: no encoder configuration reached the quality target on the samples",
+   "options": {
+    "search_depth": "thorough",
+    "codec": "hevc",
+    "test_depth": "samples",
+    "test_group": "hevc · 2160p · SDR · medium bitrate · original"
+   },
+   "detail": {
+    "test": {
+     "depth": "samples"
+    },
+    "source": {
+     "codec": "hevc",
+     "width": 3840,
+     "height": 1920,
+     "bit_depth": 8,
+     "fps": 24.0,
+     "duration": 8380.0,
+     "video_bitrate": 14900000,
+     "hdr": "sdr",
+     "encoder_tag": "",
+     "audio_tracks": 1,
+     "subtitle_tracks": 3,
+     "attachments": 0,
+     "chapters": 2
+    },
+    "classification": {
+     "content": "live_action",
+     "flat_ratio": 0.236,
+     "path_hint": false
+    },
+    "content": "live_action",
+    "audio_note": "Automatic: audio copied, the possible saving of 0.0% is below the 5% threshold",
+    "audio_plan": [
+     {
+      "position": 0,
+      "codec": "eac3",
+      "title": "",
+      "action": "copy",
+      "reason": "object audio (Atmos or DTS:X) is always copied",
+      "saved_bytes": 0
+     }
+    ],
+    "audio_estimate": {
+     "lossless": {
+      "saved_bytes": 0,
+      "saved_pct": 0.0
+     },
+     "transparent": {
+      "saved_bytes": 0,
+      "saved_pct": 0.0
+     }
+    },
+    "audio_offer": false,
+    "search": [
+     {
+      "encoder": "hevc_nvenc",
+      "config": "3 B-frames, middle reference",
+      "q": null,
+      "reached_target": false,
+      "no_saving": false,
+      "score": null,
+      "sample_bytes": 0,
+      "trials": [
+       {
+        "q": 26,
+        "vmaf": 97.07,
+        "p1": 90.94,
+        "bytes": 150414533,
+        "passed": false
+       },
+       {
+        "q": 19,
+        "vmaf": 97.54,
+        "p1": 90.64,
+        "bytes": 192940925,
+        "passed": false
+       },
+       {
+        "q": 16,
+        "vmaf": 97.54,
+        "p1": 90.64,
+        "bytes": 192941173,
+        "passed": false
+       },
+       {
+        "q": 14,
+        "vmaf": 97.54,
+        "p1": 90.64,
+        "bytes": 192941173,
+        "passed": false
+       }
+      ]
+     },
+     {
+      "encoder": "hevc_nvenc",
+      "config": "5 B-frames, middle reference",
+      "q": null,
+      "reached_target": false,
+      "no_saving": false,
+      "score": null,
+      "sample_bytes": 0,
+      "trials": [
+       {
+        "q": 26,
+        "vmaf": 96.91,
+        "p1": 90.72,
+        "bytes": 143614873,
+        "passed": false
+       },
+       {
+        "q": 19,
+        "vmaf": 97.45,
+        "p1": 90.57,
+        "bytes": 189831106,
+        "passed": false
+       },
+       {
+        "q": 16,
+        "vmaf": 97.45,
+        "p1": 90.57,
+        "bytes": 189987088,
+        "passed": false
+       },
+       {
+        "q": 14,
+        "vmaf": 97.45,
+        "p1": 90.57,
+        "bytes": 189987088,
+        "passed": false
+       }
+      ]
+     },
+     {
+      "encoder": "hevc_nvenc",
+      "config": "4 B-frames, each as reference",
+      "q": null,
+      "reached_target": false,
+      "no_saving": false,
+      "score": null,
+      "sample_bytes": 0,
+      "trials": [
+       {
+        "q": 26,
+        "vmaf": 97.04,
+        "p1": 91.08,
+        "bytes": 146968370,
+        "passed": false
+       },
+       {
+        "q": 19,
+        "vmaf": 97.65,
+        "p1": 90.73,
+        "bytes": 193512505,
+        "passed": false
+       },
+       {
+        "q": 16,
+        "vmaf": 97.65,
+        "p1": 90.73,
+        "bytes": 193517906,
+        "passed": false
+       },
+       {
+        "q": 14,
+        "vmaf": 97.65,
+        "p1": 90.73,
+        "bytes": 193517906,
+        "passed": false
+       }
+      ]
+     },
+     {
+      "encoder": "hevc_nvenc",
+      "config": "3 B-frames, no temporal AQ",
+      "q": null,
+      "reached_target": false,
+      "no_saving": false,
+      "score": null,
+      "sample_bytes": 0,
+      "trials": [
+       {
+        "q": 26,
+        "vmaf": 97.09,
+        "p1": 91.03,
+        "bytes": 152932919,
+        "passed": false
+       },
+       {
+        "q": 19,
+        "vmaf": 97.54,
+        "p1": 90.72,
+        "bytes": 193197786,
+        "passed": false
+       },
+       {
+        "q": 16,
+        "vmaf": 97.54,
+        "p1": 90.72,
+        "bytes": 193197786,
+        "passed": false
+       },
+       {
+        "q": 14,
+        "vmaf": 97.54,
+        "p1": 90.72,
+        "bytes": 193197786,
+        "passed": false
+       }
+      ]
+     },
+     {
+      "encoder": "hevc_nvenc",
+      "config": "no B-frames",
+      "q": null,
+      "reached_target": false,
+      "no_saving": false,
+      "score": null,
+      "sample_bytes": 0,
+      "trials": [
+       {
+        "q": 26,
+        "vmaf": 97.63,
+        "p1": 90.9,
+        "bytes": 174672074,
+        "passed": false
+       },
+       {
+        "q": 19,
+        "vmaf": 97.76,
+        "p1": 90.9,
+        "bytes": 189861074,
+        "passed": false
+       },
+       {
+        "q": 16,
+        "vmaf": 97.76,
+        "p1": 90.9,
+        "bytes": 189861074,
+        "passed": false
+       },
+       {
+        "q": 14,
+        "vmaf": 97.76,
+        "p1": 90.9,
+        "bytes": 189861074,
+        "passed": false
+       }
+      ]
+     }
+    ],
+    "attempts": []
+   },
+   "source_size": 16405000000,
+   "output_size": 0,
+   "output_path": "",
+   "created": 1797835468.2681353,
+   "started": 1797851297.4104202,
+   "finished": 1797854911.5926085,
+   "kind": "test",
+   "content_label": "live action"
+  },
+  {
+   "id": 9694,
+   "path": "/[0d44b637]/[778cd1cd]/[0ea8981f]/[322dcbd5].mkv",
+   "root": "/[0d44b637]/[778cd1cd]",
+   "status": "skipped",
+   "progress": 1.0,
+   "message": "HDR10+ is not supported yet; original kept so the dynamic metadata is not lost",
+   "options": {
+    "search_depth": "thorough",
+    "codec": "hevc",
+    "test_depth": "samples",
+    "test_group": "hevc · 2160p · HDR10PLUS · high bitrate · original"
+   },
+   "detail": {
+    "test": {
+     "depth": "samples"
+    },
+    "source": {
+     "codec": "hevc",
+     "width": 3840,
+     "height": 2160,
+     "bit_depth": 10,
+     "fps": 23.976,
+     "duration": 6836.0,
+     "video_bitrate": 55085000,
+     "hdr": "hdr10plus",
+     "encoder_tag": "",
+     "audio_tracks": 3,
+     "subtitle_tracks": 44,
+     "attachments": 0,
+     "chapters": 24
+    }
+   },
+   "source_size": 47809000000,
+   "output_size": 0,
+   "output_path": "",
+   "created": 1797835468.2694724,
+   "started": 1797852344.139681,
+   "finished": 1797852344.2798998,
+   "kind": "test",
+   "content_label": "live action"
+  },
+  {
+   "id": 9692,
+   "path": "/[0d44b637]/[778cd1cd]/[d64bc127]/[48786e65].mkv",
+   "root": "/[0d44b637]/[778cd1cd]",
+   "status": "done",
+   "progress": 1.0,
+   "message": "Test (samples): predicted 64% saving at q 27, VMAF 97.5",
+   "options": {
+    "search_depth": "thorough",
+    "codec": "hevc",
+    "test_depth": "samples",
+    "test_group": "hevc · 1080p · HDR10 · medium bitrate · original"
+   },
+   "detail": {
+    "test": {
+     "depth": "samples"
+    },
+    "source": {
+     "codec": "hevc",
+     "width": 3840,
+     "height": 1608,
+     "bit_depth": 10,
+     "fps": 23.976,
+     "duration": 6899.0,
+     "video_bitrate": 23551000,
+     "hdr": "hdr10",
+     "encoder_tag": "",
+     "audio_tracks": 3,
+     "subtitle_tracks": 19,
+     "attachments": 0,
+     "chapters": 24
+    },
+    "classification": {
+     "content": "animation",
+     "flat_ratio": 0.4,
+     "path_hint": false
+    },
+    "content": "animation",
+    "audio_note": "Automatic: audio copied, the possible saving of 0.0% is below the 5% threshold",
+    "audio_plan": [
+     {
+      "position": 0,
+      "codec": "truehd",
+      "title": "(redacted)",
+      "action": "copy",
+      "reason": "object audio (Atmos or DTS:X) is always copied",
+      "saved_bytes": 0
+     },
+     {
+      "position": 1,
+      "codec": "ac3",
+      "title": "(redacted)",
+      "action": "copy",
+      "reason": "already lossy",
+      "saved_bytes": 0
+     },
+     {
+      "position": 2,
+      "codec": "aac",
+      "title": "(redacted)",
+      "action": "copy",
+      "reason": "already lossy",
+      "saved_bytes": 0
+     }
+    ],
+    "audio_estimate": {
+     "lossless": {
+      "saved_bytes": 0,
+      "saved_pct": 0.0
+     },
+     "transparent": {
+      "saved_bytes": 0,
+      "saved_pct": 0.0
+     }
+    },
+    "audio_offer": false,
+    "search": [
+     {
+      "encoder": "hevc_nvenc",
+      "config": "5 B-frames, middle reference",
+      "q": 26,
+      "reached_target": true,
+      "no_saving": false,
+      "score": {
+       "mean": 97.7,
+       "p1": 93.13,
+       "minimum": 89.6,
+       "frames": 2211
+      },
+      "sample_bytes": 76280858,
+      "trials": [
+       {
+        "q": 26,
+        "vmaf": 97.7,
+        "p1": 93.13,
+        "bytes": 76280858,
+        "passed": true
+       },
+       {
+        "q": 32,
+        "vmaf": 95.21,
+        "p1": 84.48,
+        "bytes": 25460134,
+        "passed": false
+       },
+       {
+        "q": 29,
+        "vmaf": 96.65,
+        "p1": 89.27,
+        "bytes": 41457178,
+        "passed": false
+       },
+       {
+        "q": 27,
+        "vmaf": 97.35,
+        "p1": 91.85,
+        "bytes": 60978822,
+        "passed": false
+       }
+      ]
+     },
+     {
+      "encoder": "hevc_nvenc",
+      "config": "3 B-frames, middle reference",
+      "q": 27,
+      "reached_target": true,
+      "no_saving": false,
+      "score": {
+       "mean": 97.51,
+       "p1": 92.76,
+       "minimum": 89.42,
+       "frames": 2211
+      },
+      "sample_bytes": 66319257,
+      "trials": [
+       {
+        "q": 26,
+        "vmaf": 97.85,
+        "p1": 93.91,
+        "bytes": 83257183,
+        "passed": true
+       },
+       {
+        "q": 28,
+        "vmaf": 97.15,
+        "p1": 91.8,
+        "bytes": 54681592,
+        "passed": false
+       },
+       {
+        "q": 27,
+        "vmaf": 97.51,
+        "p1": 92.76,
+        "bytes": 66319257,
+        "passed": true
+       }
+      ]
+     },
+     {
+      "encoder": "hevc_nvenc",
+      "config": "4 B-frames, each as reference",
+      "q": 27,
+      "reached_target": true,
+      "no_saving": false,
+      "score": {
+       "mean": 97.46,
+       "p1": 92.6,
+       "minimum": 88.87,
+       "frames": 2211
+      },
+      "sample_bytes": 63891749,
+      "trials": [
+       {
+        "q": 26,
+        "vmaf": 97.82,
+        "p1": 93.96,
+        "bytes": 80825907,
+        "passed": true
+       },
+       {
+        "q": 28,
+        "vmaf": 97.12,
+        "p1": 91.5,
+        "bytes": 52648351,
+        "passed": false
+       },
+       {
+        "q": 27,
+        "vmaf": 97.46,
+        "p1": 92.6,
+        "bytes": 63891749,
+        "passed": true
+       }
+      ]
+     },
+     {
+      "encoder": "hevc_nvenc",
+      "config": "3 B-frames, no temporal AQ",
+      "q": 28,
+      "reached_target": true,
+      "no_saving": false,
+      "score": {
+       "mean": 97.22,
+       "p1": 92.03,
+       "minimum": 87.57,
+       "frames": 2211
+      },
+      "sample_bytes": 67767982,
+      "trials": [
+       {
+        "q": 26,
+        "vmaf": 97.92,
+        "p1": 93.83,
+        "bytes": 100699746,
+        "passed": true
+       },
+       {
+        "q": 28,
+        "vmaf": 97.22,
+        "p1": 92.03,
+        "bytes": 67767982,
+        "passed": true
+       },
+       {
+        "q": 29,
+        "vmaf": 96.91,
+        "p1": 90.79,
+        "bytes": 56702126,
+        "passed": false
+       }
+      ]
+     },
+     {
+      "encoder": "hevc_nvenc",
+      "config": "no B-frames",
+      "q": 29,
+      "reached_target": true,
+      "no_saving": false,
+      "score": {
+       "mean": 97.62,
+       "p1": 93.01,
+       "minimum": 88.69,
+       "frames": 2211
+      },
+      "sample_bytes": 63949178,
+      "trials": [
+       {
+        "q": 26,
+        "vmaf": 98.51,
+        "p1": 95.64,
+        "bytes": 129027539,
+        "passed": true
+       },
+       {
+        "q": 28,
+        "vmaf": 97.92,
+        "p1": 93.91,
+        "bytes": 81824175,
+        "passed": true
+       },
+       {
+        "q": 29,
+        "vmaf": 97.62,
+        "p1": 93.01,
+        "bytes": 63949178,
+        "passed": true
+       },
+       {
+        "q": 30,
+        "vmaf": 97.27,
+        "p1": 91.85,
+        "bytes": 50108440,
+        "passed": false
+       }
+      ]
+     }
+    ],
+    "attempts": [],
+    "prediction": {
+     "encoder": "hevc_nvenc",
+     "config": "4 B-frames, each as reference",
+     "q": 27,
+     "predicted_size": 7534398853,
+     "predicted_saving_pct": 63.9,
+     "sample_vmaf": 97.46
+    },
+    "timing": {
+     "search_seconds": 3344.4
+    }
+   },
+   "source_size": 20861000000,
+   "output_size": 0,
+   "output_path": "",
+   "created": 1797835468.2671733,
+   "started": 1797848952.6125753,
+   "finished": 1797852344.0475106,
+   "kind": "test",
+   "content_label": "live action"
+  },
+  {
+   "id": 9690,
+   "path": "/[0d44b637]/[62cf59b9]/[c4db9369]/[e5f68e37]/[10fcf906].mkv",
+   "root": "/[0d44b637]/[62cf59b9]",
+   "status": "done",
+   "progress": 1.0,
+   "message": "Test (samples): predicted 62% saving at q 27, VMAF 97.5",
+   "options": {
+    "search_depth": "thorough",
+    "codec": "hevc",
+    "test_depth": "samples",
+    "test_group": "hevc · 2160p · SDR · high bitrate · transcode"
+   },
+   "detail": {
+    "test": {
+     "depth": "samples"
+    },
+    "source": {
+     "codec": "hevc",
+     "width": 3840,
+     "height": 2160,
+     "bit_depth": 8,
+     "fps": 23.976,
+     "duration": 2833.0,
+     "video_bitrate": 70196000,
+     "hdr": "sdr",
+     "encoder_tag": "Lavc60.3.100 hevc_nvenc",
+     "audio_tracks": 4,
+     "subtitle_tracks": 4,
+     "attachments": 0,
+     "chapters": 0
+    },
+    "classification": {
+     "content": "animation",
+     "flat_ratio": 0.368,
+     "path_hint": false
+    },
+    "content": "animation",
+    "audio_note": "Automatic: lossless tracks re-encoded, saving about 27.2% of the file (threshold 5%)",
+    "audio_plan": [
+     {
+      "position": 0,
+      "codec": "dts",
+      "title": "(redacted)",
+      "action": "opus",
+      "reason": "lossless to Opus 384 kb/s",
+      "saved_bytes": 702100801
+     },
+     {
+      "position": 1,
+      "codec": "dts",
+      "title": "(redacted)",
+      "action": "opus",
+      "reason": "lossless to Opus 384 kb/s",
+      "saved_bytes": 703273265
+     },
+     {
+      "position": 2,
+      "codec": "dts",
+      "title": "(redacted)",
+      "action": "opus",
+      "reason": "lossless to Opus 384 kb/s",
+      "saved_bytes": 697611371
+     },
+     {
+      "position": 3,
+      "codec": "dts",
+      "title": "(redacted)",
+      "action": "opus",
+      "reason": "lossless to Opus 384 kb/s",
+      "saved_bytes": 703506979
+     }
+    ],
+    "audio_estimate": {
+     "lossless": {
+      "saved_bytes": 0,
+      "saved_pct": 0.0
+     },
+     "transparent": {
+      "saved_bytes": 2806492416,
+      "saved_pct": 27.2
+     }
+    },
+    "audio_offer": false,
+    "search": [
+     {
+      "encoder": "hevc_nvenc",
+      "config": "5 B-frames, middle reference",
+      "q": 26,
+      "reached_target": true,
+      "no_saving": false,
+      "score": {
+       "mean": 97.43,
+       "p1": 92.14,
+       "minimum": 87.92,
+       "frames": 2764
+      },
+      "sample_bytes": 256384649,
+      "trials": [
+       {
+        "q": 26,
+        "vmaf": 97.43,
+        "p1": 92.14,
+        "bytes": 256384649,
+        "passed": true
+       },
+       {
+        "q": 32,
+        "vmaf": 94.23,
+        "p1": 85.4,
+        "bytes": 105411856,
+        "passed": false
+       },
+       {
+        "q": 29,
+        "vmaf": 95.96,
+        "p1": 89.2,
+        "bytes": 170688873,
+        "passed": false
+       },
+       {
+        "q": 27,
+        "vmaf": 97.0,
+        "p1": 91.27,
+        "bytes": 226045247,
+        "passed": false
+       }
+      ]
+     },
+     {
+      "encoder": "hevc_nvenc",
+      "config": "3 B-frames, middle reference",
+      "q": 27,
+      "reached_target": true,
+      "no_saving": false,
+      "score": {
+       "mean": 97.49,
+       "p1": 92.22,
+       "minimum": 89.65,
+       "frames": 2764
+      },
+      "sample_bytes": 239886986,
+      "trials": [
+       {
+        "q": 26,
+        "vmaf": 97.9,
+        "p1": 92.82,
+        "bytes": 266954458,
+        "passed": true
+       },
+       {
+        "q": 28,
+        "vmaf": 96.97,
+        "p1": 90.97,
+        "bytes": 212544129,
+        "passed": false
+       },
+       {
+        "q": 27,
+        "vmaf": 97.49,
+        "p1": 92.22,
+        "bytes": 239886986,
+        "passed": true
+       }
+      ]
+     },
+     {
+      "encoder": "hevc_nvenc",
+      "config": "4 B-frames, each as reference",
+      "q": 26,
+      "reached_target": true,
+      "no_saving": false,
+      "score": {
+       "mean": 97.62,
+       "p1": 92.88,
+       "minimum": 89.55,
+       "frames": 2764
+      },
+      "sample_bytes": 264238437,
+      "trials": [
+       {
+        "q": 26,
+        "vmaf": 97.62,
+        "p1": 92.88,
+        "bytes": 264238437,
+        "passed": true
+       },
+       {
+        "q": 28,
+        "vmaf": 96.7,
+        "p1": 90.67,
+        "bytes": 203381364,
+        "passed": false
+       },
+       {
+        "q": 27,
+        "vmaf": 97.19,
+        "p1": 91.95,
+        "bytes": 232664408,
+        "passed": false
+       }
+      ]
+     },
+     {
+      "encoder": "hevc_nvenc",
+      "config": "3 B-frames, no temporal AQ",
+      "q": 26,
+      "reached_target": true,
+      "no_saving": false,
+      "score": {
+       "mean": 97.77,
+       "p1": 92.18,
+       "minimum": 86.81,
+       "frames": 2764
+      },
+      "sample_bytes": 275594153,
+      "trials": [
+       {
+        "q": 26,
+        "vmaf": 97.77,
+        "p1": 92.18,
+        "bytes": 275594153,
+        "passed": true
+       },
+       {
+        "q": 28,
+        "vmaf": 96.86,
+        "p1": 91.03,
+        "bytes": 223972542,
+        "passed": false
+       },
+       {
+        "q": 27,
+        "vmaf": 97.39,
+        "p1": 91.9,
+        "bytes": 251772972,
+        "passed": false
+       }
+      ]
+     },
+     {
+      "encoder": "hevc_nvenc",
+      "config": "no B-frames",
+      "q": 29,
+      "reached_target": true,
+      "no_saving": false,
+      "score": {
+       "mean": 97.27,
+       "p1": 92.68,
+       "minimum": 91.08,
+       "frames": 2764
+      },
+      "sample_bytes": 242018146,
+      "trials": [
+       {
+        "q": 26,
+        "vmaf": 97.8,
+        "p1": 92.9,
+        "bytes": 289007148,
+        "passed": true
+       },
+       {
+        "q": 28,
+        "vmaf": 97.67,
+        "p1": 93.4,
+        "bytes": 272963888,
+        "passed": true
+       },
+       {
+        "q": 29,
+        "vmaf": 97.27,
+        "p1": 92.68,
+        "bytes": 242018146,
+        "passed": true
+       },
+       {
+        "q": 30,
+        "vmaf": 96.82,
+        "p1": 91.64,
+        "bytes": 212430021,
+        "passed": false
+       }
+      ]
+     }
+    ],
+    "attempts": [],
+    "prediction": {
+     "encoder": "hevc_nvenc",
+     "config": "3 B-frames, middle reference",
+     "q": 27,
+     "predicted_size": 3898227786,
+     "predicted_saving_pct": 62.2,
+     "sample_vmaf": 97.49
+    },
+    "timing": {
+     "search_seconds": 4616.7
+    }
+   },
+   "source_size": 10302000000,
+   "output_size": 0,
+   "output_path": "",
+   "created": 1797835468.264724,
+   "started": 1797846647.1648839,
+   "finished": 1797851296.8045988,
+   "kind": "test",
+   "content_label": "live action"
+  },
+  {
+   "id": 9691,
+   "path": "/[0d44b637]/[62cf59b9]/[cf5fd4a9]/[fc933cc7]/[ed611a67].mkv",
+   "root": "/[0d44b637]/[62cf59b9]",
+   "status": "done",
+   "progress": 1.0,
+   "message": "Test (samples): predicted 82% saving at q 25, VMAF 96.7",
+   "options": {
+    "search_depth": "thorough",
+    "codec": "hevc",
+    "test_depth": "samples",
+    "test_group": "hevc · 1080p · SDR · high bitrate · original"
+   },
+   "detail": {
+    "test": {
+     "depth": "samples"
+    },
+    "source": {
+     "codec": "hevc",
+     "width": 1920,
+     "height": 1080,
+     "bit_depth": 10,
+     "fps": 23.976,
+     "duration": 1500.0,
+     "video_bitrate": 13174000,
+     "hdr": "sdr",
+     "encoder_tag": "",
+     "audio_tracks": 3,
+     "subtitle_tracks": 2,
+     "attachments": 7,
+     "chapters": 6
+    },
+    "classification": {
+     "content": "animation",
+     "flat_ratio": 0.436,
+     "path_hint": false
+    },
+    "content": "animation",
+    "audio_note": "Automatic: lossless tracks re-encoded, saving about 8.8% of the file (threshold 5%)",
+    "audio_plan": [
+     {
+      "position": 0,
+      "codec": "flac",
+      "title": "(redacted)",
+      "action": "copy",
+      "reason": "no exact representation in the target codec",
+      "saved_bytes": 0
+     },
+     {
+      "position": 1,
+      "codec": "flac",
+      "title": "(redacted)",
+      "action": "opus",
+      "reason": "lossless to Opus 160 kb/s",
+      "saved_bytes": 75719516
+     },
+     {
+      "position": 2,
+      "codec": "flac",
+      "title": "(redacted)",
+      "action": "opus",
+      "reason": "lossless to Opus 384 kb/s",
+      "saved_bytes": 187139135
+     }
+    ],
+    "audio_estimate": {
+     "lossless": {
+      "saved_bytes": 0,
+      "saved_pct": 0.0
+     },
+     "transparent": {
+      "saved_bytes": 262858651,
+      "saved_pct": 8.8
+     }
+    },
+    "audio_offer": false,
+    "search": [
+     {
+      "encoder": "hevc_nvenc",
+      "config": "5 B-frames, middle reference",
+      "q": 24,
+      "reached_target": true,
+      "no_saving": false,
+      "score": {
+       "mean": 96.7,
+       "p1": 92.24,
+       "minimum": 91.3,
+       "frames": 2033
+      },
+      "sample_bytes": 18287617,
+      "trials": [
+       {
+        "q": 26,
+        "vmaf": 96.18,
+        "p1": 91.67,
+        "bytes": 13245063,
+        "passed": false
+       },
+       {
+        "q": 19,
+        "vmaf": 97.48,
+        "p1": 93.74,
+        "bytes": 45037007,
+        "passed": true
+       },
+       {
+        "q": 22,
+        "vmaf": 97.1,
+        "p1": 92.61,
+        "bytes": 26069909,
+        "passed": true
+       },
+       {
+        "q": 24,
+        "vmaf": 96.7,
+        "p1": 92.24,
+        "bytes": 18287617,
+        "passed": true
+       },
+       {
+        "q": 25,
+        "vmaf": 96.46,
+        "p1": 91.94,
+        "bytes": 15653991,
+        "passed": false
+       }
+      ]
+     },
+     {
+      "encoder": "hevc_nvenc",
+      "config": "3 B-frames, middle reference",
+      "q": 25,
+      "reached_target": true,
+      "no_saving": false,
+      "score": {
+       "mean": 96.68,
+       "p1": 92.02,
+       "minimum": 90.86,
+       "frames": 2033
+      },
+      "sample_bytes": 16804282,
+      "trials": [
+       {
+        "q": 24,
+        "vmaf": 96.89,
+        "p1": 92.31,
+        "bytes": 19887800,
+        "passed": true
+       },
+       {
+        "q": 26,
+        "vmaf": 96.44,
+        "p1": 91.69,
+        "bytes": 14111047,
+        "passed": false
+       },
+       {
+        "q": 25,
+        "vmaf": 96.68,
+        "p1": 92.02,
+        "bytes": 16804282,
+        "passed": true
+       }
+      ]
+     },
+     {
+      "encoder": "hevc_nvenc",
+      "config": "4 B-frames, each as reference",
+      "q": 24,
+      "reached_target": true,
+      "no_saving": false,
+      "score": {
+       "mean": 96.77,
+       "p1": 92.28,
+       "minimum": 91.26,
+       "frames": 2033
+      },
+      "sample_bytes": 19038781,
+      "trials": [
+       {
+        "q": 24,
+        "vmaf": 96.77,
+        "p1": 92.28,
+        "bytes": 19038781,
+        "passed": true
+       },
+       {
+        "q": 26,
+        "vmaf": 96.28,
+        "p1": 91.69,
+        "bytes": 13520788,
+        "passed": false
+       },
+       {
+        "q": 25,
+        "vmaf": 96.55,
+        "p1": 91.95,
+        "bytes": 16131971,
+        "passed": false
+       }
+      ]
+     },
+     {
+      "encoder": "hevc_nvenc",
+      "config": "3 B-frames, no temporal AQ",
+      "q": 24,
+      "reached_target": true,
+      "no_saving": false,
+      "score": {
+       "mean": 96.68,
+       "p1": 92.42,
+       "minimum": 91.43,
+       "frames": 2033
+      },
+      "sample_bytes": 21716262,
+      "trials": [
+       {
+        "q": 24,
+        "vmaf": 96.68,
+        "p1": 92.42,
+        "bytes": 21716262,
+        "passed": true
+       },
+       {
+        "q": 26,
+        "vmaf": 96.16,
+        "p1": 92.01,
+        "bytes": 15361226,
+        "passed": false
+       },
+       {
+        "q": 25,
+        "vmaf": 96.43,
+        "p1": 92.33,
+        "bytes": 18232613,
+        "passed": false
+       }
+      ]
+     },
+     {
+      "encoder": "hevc_nvenc",
+      "config": "no B-frames",
+      "q": 26,
+      "reached_target": true,
+      "no_saving": false,
+      "score": {
+       "mean": 96.66,
+       "p1": 92.59,
+       "minimum": 90.93,
+       "frames": 2033
+      },
+      "sample_bytes": 19383996,
+      "trials": [
+       {
+        "q": 24,
+        "vmaf": 97.15,
+        "p1": 93.53,
+        "bytes": 33257506,
+        "passed": true
+       },
+       {
+        "q": 26,
+        "vmaf": 96.66,
+        "p1": 92.59,
+        "bytes": 19383996,
+        "passed": true
+       },
+       {
+        "q": 27,
+        "vmaf": 96.35,
+        "p1": 91.79,
+        "bytes": 15581188,
+        "passed": false
+       }
+      ]
+     }
+    ],
+    "attempts": [],
+    "prediction": {
+     "encoder": "hevc_nvenc",
+     "config": "3 B-frames, middle reference",
+     "q": 25,
+     "predicted_size": 541109931,
+     "predicted_saving_pct": 81.9,
+     "sample_vmaf": 96.68
+    },
+    "timing": {
+     "search_seconds": 1416.8
+    }
+   },
+   "source_size": 2986000000,
+   "output_size": 0,
+   "output_path": "",
+   "created": 1797835468.2657588,
+   "started": 1797847513.7590427,
+   "finished": 1797848951.8809593,
+   "kind": "test",
+   "content_label": "animation"
+  },
+  {
+   "id": 9689,
+   "path": "/[0d44b637]/[62cf59b9]/[e5a89466]/[53be0f51]/[e595cc40].mkv",
+   "root": "/[0d44b637]/[62cf59b9]",
+   "status": "done",
+   "progress": 1.0,
+   "message": "Test (samples): predicted 43% saving at q 26, VMAF 96.6",
+   "options": {
+    "search_depth": "thorough",
+    "codec": "hevc",
+    "test_depth": "samples",
+    "test_group": "hevc · 1080p · SDR · low bitrate · transcode"
+   },
+   "detail": {
+    "test": {
+     "depth": "samples"
+    },
+    "source": {
+     "codec": "hevc",
+     "width": 1920,
+     "height": 1080,
+     "bit_depth": 8,
+     "fps": 23.976,
+     "duration": 1390.0,
+     "video_bitrate": 3076000,
+     "hdr": "sdr",
+     "encoder_tag": "Lavc58.54.100 hevc_nvenc",
+     "audio_tracks": 1,
+     "subtitle_tracks": 1,
+     "attachments": 0,
+     "chapters": 4
+    },
+    "classification": {
+     "content": "animation",
+     "flat_ratio": 0.368,
+     "path_hint": false
+    },
+    "content": "animation",
+    "audio_note": "Automatic: audio copied, the possible saving of 0.0% is below the 5% threshold",
+    "audio_plan": [
+     {
+      "position": 0,
+      "codec": "ac3",
+      "title": "(redacted)",
+      "action": "copy",
+      "reason": "already lossy",
+      "saved_bytes": 0
+     }
+    ],
+    "audio_estimate": {
+     "lossless": {
+      "saved_bytes": 0,
+      "saved_pct": 0.0
+     },
+     "transparent": {
+      "saved_bytes": 0,
+      "saved_pct": 0.0
+     }
+    },
+    "audio_offer": false,
+    "search": [
+     {
+      "encoder": "hevc_nvenc",
+      "config": "5 B-frames, middle reference",
+      "q": 26,
+      "reached_target": true,
+      "no_saving": false,
+      "score": {
+       "mean": 96.56,
+       "p1": 93.85,
+       "minimum": 92.1,
+       "frames": 2419
+      },
+      "sample_bytes": 23323744,
+      "trials": [
+       {
+        "q": 26,
+        "vmaf": 96.56,
+        "p1": 93.85,
+        "bytes": 23323744,
+        "passed": true
+       },
+       {
+        "q": 32,
+        "vmaf": 94.36,
+        "p1": 89.56,
+        "bytes": 10231445,
+        "passed": false
+       },
+       {
+        "q": 29,
+        "vmaf": 95.7,
+        "p1": 92.22,
+        "bytes": 15253787,
+        "passed": false
+       },
+       {
+        "q": 27,
+        "vmaf": 96.28,
+        "p1": 93.44,
+        "bytes": 19953424,
+        "passed": false
+       }
+      ]
+     },
+     {
+      "encoder": "hevc_nvenc",
+      "config": "3 B-frames, middle reference",
+      "q": 26,
+      "reached_target": true,
+      "no_saving": false,
+      "score": {
+       "mean": 96.72,
+       "p1": 94.41,
+       "minimum": 92.54,
+       "frames": 2419
+      },
+      "sample_bytes": 24929999,
+      "trials": [
+       {
+        "q": 26,
+        "vmaf": 96.72,
+        "p1": 94.41,
+        "bytes": 24929999,
+        "passed": true
+       },
+       {
+        "q": 28,
+        "vmaf": 96.18,
+        "p1": 93.44,
+        "bytes": 18354814,
+        "passed": false
+       },
+       {
+        "q": 27,
+        "vmaf": 96.45,
+        "p1": 93.87,
+        "bytes": 21247487,
+        "passed": false
+       }
+      ]
+     },
+     {
+      "encoder": "hevc_nvenc",
+      "config": "4 B-frames, each as reference",
+      "q": 26,
+      "reached_target": true,
+      "no_saving": false,
+      "score": {
+       "mean": 96.61,
+       "p1": 93.95,
+       "minimum": 92.23,
+       "frames": 2419
+      },
+      "sample_bytes": 23692823,
+      "trials": [
+       {
+        "q": 26,
+        "vmaf": 96.61,
+        "p1": 93.95,
+        "bytes": 23692823,
+        "passed": true
+       },
+       {
+        "q": 28,
+        "vmaf": 96.06,
+        "p1": 93.01,
+        "bytes": 17491390,
+        "passed": false
+       },
+       {
+        "q": 27,
+        "vmaf": 96.34,
+        "p1": 93.5,
+        "bytes": 20250048,
+        "passed": false
+       }
+      ]
+     },
+     {
+      "encoder": "hevc_nvenc",
+      "config": "3 B-frames, no temporal AQ",
+      "q": 25,
+      "reached_target": true,
+      "no_saving": false,
+      "score": {
+       "mean": 96.6,
+       "p1": 94.71,
+       "minimum": 92.55,
+       "frames": 2419
+      },
+      "sample_bytes": 30189302,
+      "trials": [
+       {
+        "q": 26,
+        "vmaf": 96.36,
+        "p1": 94.24,
+        "bytes": 26306130,
+        "passed": false
+       },
+       {
+        "q": 24,
+        "vmaf": 96.82,
+        "p1": 95.03,
+        "bytes": 34710393,
+        "passed": true
+       },
+       {
+        "q": 25,
+        "vmaf": 96.6,
+        "p1": 94.71,
+        "bytes": 30189302,
+        "passed": true
+       }
+      ]
+     },
+     {
+      "encoder": "hevc_nvenc",
+      "config": "no B-frames",
+      "q": 27,
+      "reached_target": true,
+      "no_saving": false,
+      "score": {
+       "mean": 96.58,
+       "p1": 94.48,
+       "minimum": 93.09,
+       "frames": 2419
+      },
+      "sample_bytes": 27620987,
+      "trials": [
+       {
+        "q": 26,
+        "vmaf": 96.83,
+        "p1": 94.8,
+        "bytes": 33188877,
+        "passed": true
+       },
+       {
+        "q": 28,
+        "vmaf": 96.32,
+        "p1": 93.99,
+        "bytes": 23413781,
+        "passed": false
+       },
+       {
+        "q": 27,
+        "vmaf": 96.58,
+        "p1": 94.48,
+        "bytes": 27620987,
+        "passed": true
+       }
+      ]
+     }
+    ],
+    "attempts": [],
+    "prediction": {
+     "encoder": "hevc_nvenc",
+     "config": "5 B-frames, middle reference",
+     "q": 26,
+     "predicted_size": 323366726,
+     "predicted_saving_pct": 43.0,
+     "sample_vmaf": 96.56
+    },
+    "timing": {
+     "search_seconds": 1228.0
+    }
+   },
+   "source_size": 568000000,
+   "output_size": 0,
+   "output_path": "",
+   "created": 1797835468.2635214,
+   "started": 1797846277.904608,
+   "finished": 1797847513.308952,
+   "kind": "test",
+   "content_label": "animation"
+  },
+  {
+   "id": 9687,
+   "path": "/[0d44b637]/[778cd1cd]/[89ab37d5]/[405d9154].mkv",
+   "root": "/[0d44b637]/[778cd1cd]",
+   "status": "done",
+   "progress": 1.0,
+   "message": "Test (samples): predicted -30% saving at q 33, VMAF 96.7",
+   "options": {
+    "search_depth": "thorough",
+    "codec": "hevc",
+    "test_depth": "samples",
+    "test_group": "hevc · 2160p · HDR10 · low bitrate · original"
+   },
+   "detail": {
+    "test": {
+     "depth": "samples"
+    },
+    "source": {
+     "codec": "hevc",
+     "width": 3840,
+     "height": 2080,
+     "bit_depth": 10,
+     "fps": 23.976,
+     "duration": 7309.0,
+     "video_bitrate": 6933000,
+     "hdr": "hdr10",
+     "encoder_tag": "",
+     "audio_tracks": 2,
+     "subtitle_tracks": 2,
+     "attachments": 0,
+     "chapters": 13
+    },
+    "classification": {
+     "content": "live_action",
+     "flat_ratio": 0.341,
+     "path_hint": false
+    },
+    "content": "live_action",
+    "audio_note": "Automatic: audio copied, the possible saving of 0.0% is below the 5% threshold",
+    "audio_plan": [
+     {
+      "position": 0,
+      "codec": "aac",
+      "title": "",
+      "action": "copy",
+      "reason": "already lossy",
+      "saved_bytes": 0
+     },
+     {
+      "position": 1,
+      "codec": "truehd",
+      "title": "",
+      "action": "copy",
+      "reason": "object audio (Atmos or DTS:X) is always copied",
+      "saved_bytes": 0
+     }
+    ],
+    "audio_estimate": {
+     "lossless": {
+      "saved_bytes": 0,
+      "saved_pct": 0.0
+     },
+     "transparent": {
+      "saved_bytes": 0,
+      "saved_pct": 0.0
+     }
+    },
+    "audio_offer": false,
+    "search": [
+     {
+      "encoder": "hevc_nvenc",
+      "config": "3 B-frames, middle reference",
+      "q": 31,
+      "reached_target": true,
+      "no_saving": false,
+      "score": {
+       "mean": 96.96,
+       "p1": 93.52,
+       "minimum": 92.74,
+       "frames": 2418
+      },
+      "sample_bytes": 44566560,
+      "trials": [
+       {
+        "q": 26,
+        "vmaf": 98.83,
+        "p1": 96.79,
+        "bytes": 82013672,
+        "passed": true
+       },
+       {
+        "q": 32,
+        "vmaf": 96.45,
+        "p1": 92.79,
+        "bytes": 39748584,
+        "passed": false
+       },
+       {
+        "q": 29,
+        "vmaf": 97.87,
+        "p1": 95.13,
+        "bytes": 57538290,
+        "passed": true
+       },
+       {
+        "q": 30,
+        "vmaf": 97.46,
+        "p1": 94.45,
+        "bytes": 51000859,
+        "passed": true
+       },
+       {
+        "q": 31,
+        "vmaf": 96.96,
+        "p1": 93.52,
+        "bytes": 44566560,
+        "passed": true
+       }
+      ]
+     },
+     {
+      "encoder": "hevc_nvenc",
+      "config": "5 B-frames, middle reference",
+      "q": 31,
+      "reached_target": true,
+      "no_saving": false,
+      "score": {
+       "mean": 96.81,
+       "p1": 93.29,
+       "minimum": 92.26,
+       "frames": 2418
+      },
+      "sample_bytes": 44042858,
+      "trials": [
+       {
+        "q": 31,
+        "vmaf": 96.81,
+        "p1": 93.29,
+        "bytes": 44042858,
+        "passed": true
+       },
+       {
+        "q": 33,
+        "vmaf": 95.72,
+        "p1": 91.28,
+        "bytes": 34862676,
+        "passed": false
+       },
+       {
+        "q": 32,
+        "vmaf": 96.31,
+        "p1": 92.37,
+        "bytes": 39304433,
+        "passed": false
+       }
+      ]
+     },
+     {
+      "encoder": "hevc_nvenc",
+      "config": "4 B-frames, each as reference",
+      "q": 31,
+      "reached_target": true,
+      "no_saving": false,
+      "score": {
+       "mean": 96.95,
+       "p1": 93.48,
+       "minimum": 92.06,
+       "frames": 2418
+      },
+      "sample_bytes": 44749149,
+      "trials": [
+       {
+        "q": 31,
+        "vmaf": 96.95,
+        "p1": 93.48,
+        "bytes": 44749149,
+        "passed": true
+       },
+       {
+        "q": 33,
+        "vmaf": 95.81,
+        "p1": 91.45,
+        "bytes": 35307791,
+        "passed": false
+       },
+       {
+        "q": 32,
+        "vmaf": 96.42,
+        "p1": 92.56,
+        "bytes": 39832540,
+        "passed": false
+       }
+      ]
+     },
+     {
+      "encoder": "hevc_nvenc",
+      "config": "3 B-frames, no temporal AQ",
+      "q": 31,
+      "reached_target": true,
+      "no_saving": false,
+      "score": {
+       "mean": 96.94,
+       "p1": 93.56,
+       "minimum": 92.75,
+       "frames": 2418
+      },
+      "sample_bytes": 46557630,
+      "trials": [
+       {
+        "q": 31,
+        "vmaf": 96.94,
+        "p1": 93.56,
+        "bytes": 46557630,
+        "passed": true
+       },
+       {
+        "q": 33,
+        "vmaf": 95.83,
+        "p1": 91.77,
+        "bytes": 36649610,
+        "passed": false
+       },
+       {
+        "q": 32,
+        "vmaf": 96.41,
+        "p1": 92.8,
+        "bytes": 41470736,
+        "passed": false
+       }
+      ]
+     },
+     {
+      "encoder": "hevc_nvenc",
+      "config": "no B-frames",
+      "q": 33,
+      "reached_target": true,
+      "no_saving": false,
+      "score": {
+       "mean": 96.74,
+       "p1": 93.41,
+       "minimum": 91.72,
+       "frames": 2418
+      },
+      "sample_bytes": 43088595,
+      "trials": [
+       {
+        "q": 31,
+        "vmaf": 97.64,
+        "p1": 94.96,
+        "bytes": 54483400,
+        "passed": true
+       },
+       {
+        "q": 33,
+        "vmaf": 96.74,
+        "p1": 93.41,
+        "bytes": 43088595,
+        "passed": true
+       },
+       {
+        "q": 34,
+        "vmaf": 96.22,
+        "p1": 92.64,
+        "bytes": 38549265,
+        "passed": false
+       }
+      ]
+     }
+    ],
+    "attempts": [],
+    "prediction": {
+     "encoder": "hevc_nvenc",
+     "config": "no B-frames",
+     "q": 33,
+     "predicted_size": 8243980525,
+     "predicted_saving_pct": -30.1,
+     "sample_vmaf": 96.74
+    },
+    "timing": {
+     "search_seconds": 3931.9
+    }
+   },
+   "source_size": 6335000000,
+   "output_size": 0,
+   "output_path": "",
+   "created": 1797835468.2613468,
+   "started": 1797842671.2801712,
+   "finished": 1797846646.3628378,
+   "kind": "test",
+   "content_label": "live action"
+  },
+  {
+   "id": 9688,
+   "path": "/[0d44b637]/[62cf59b9]/[5a5ee966]/[53be0f51]/[6e3f7d84].mkv",
+   "root": "/[0d44b637]/[62cf59b9]",
+   "status": "skipped",
+   "progress": 1.0,
+   "message": "Dolby Vision is not supported yet; original kept so the dynamic metadata is not lost",
+   "options": {
+    "search_depth": "thorough",
+    "codec": "hevc",
+    "test_depth": "samples",
+    "test_group": "hevc · 1080p · DV · medium bitrate · original"
+   },
+   "detail": {
+    "test": {
+     "depth": "samples"
+    },
+    "source": {
+     "codec": "hevc",
+     "width": 3840,
+     "height": 1740,
+     "bit_depth": 10,
+     "fps": 23.976,
+     "duration": 4629.0,
+     "video_bitrate": 13301000,
+     "hdr": "dv",
+     "encoder_tag": "",
+     "audio_tracks": 1,
+     "subtitle_tracks": 40,
+     "attachments": 0,
+     "chapters": 9
+    }
+   },
+   "source_size": 8070000000,
+   "output_size": 0,
+   "output_path": "",
+   "created": 1797835468.26268,
+   "started": 1797846276.9018493,
+   "finished": 1797846276.9900482,
+   "kind": "test",
+   "content_label": "live action"
+  },
+  {
+   "id": 9681,
+   "path": "/[0d44b637]/[62cf59b9]/[9978b72c]/[064ae5e7]/[4ddfd17b].mkv",
+   "root": "/[0d44b637]/[62cf59b9]",
+   "status": "failed",
+   "progress": 0.98,
+   "message": "Original kept: no encoder configuration reached the quality target on the samples",
+   "options": {
+    "search_depth": "thorough",
+    "codec": "hevc",
+    "test_depth": "samples",
+    "test_group": "hevc · 2160p · SDR · low bitrate · original"
+   },
+   "detail": {
+    "test": {
+     "depth": "samples"
+    },
+    "source": {
+     "codec": "hevc",
+     "width": 3840,
+     "height": 2160,
+     "bit_depth": 8,
+     "fps": 23.976,
+     "duration": 1730.0,
+     "video_bitrate": 14457000,
+     "hdr": "sdr",
+     "encoder_tag": "",
+     "audio_tracks": 1,
+     "subtitle_tracks": 37,
+     "attachments": 0,
+     "chapters": 10
+    },
+    "classification": {
+     "content": "live_action",
+     "flat_ratio": 0.238,
+     "path_hint": false
+    },
+    "content": "live_action",
+    "audio_note": "Automatic: audio copied, the possible saving of 0.0% is below the 5% threshold",
+    "audio_plan": [
+     {
+      "position": 0,
+      "codec": "eac3",
+      "title": "",
+      "action": "copy",
+      "reason": "already lossy",
+      "saved_bytes": 0
+     }
+    ],
+    "audio_estimate": {
+     "lossless": {
+      "saved_bytes": 0,
+      "saved_pct": 0.0
+     },
+     "transparent": {
+      "saved_bytes": 0,
+      "saved_pct": 0.0
+     }
+    },
+    "audio_offer": false,
+    "search": [
+     {
+      "encoder": "hevc_nvenc",
+      "config": "3 B-frames, middle reference",
+      "q": null,
+      "reached_target": false,
+      "no_saving": false,
+      "score": null,
+      "sample_bytes": 0,
+      "trials": [
+       {
+        "q": 26,
+        "vmaf": 97.22,
+        "p1": 90.41,
+        "bytes": 152924400,
+        "passed": false
+       },
+       {
+        "q": 19,
+        "vmaf": 97.56,
+        "p1": 89.63,
+        "bytes": 193729090,
+        "passed": false
+       },
+       {
+        "q": 16,
+        "vmaf": 97.56,
+        "p1": 89.63,
+        "bytes": 193729090,
+        "passed": false
+       },
+       {
+        "q": 14,
+        "vmaf": 97.56,
+        "p1": 89.63,
+        "bytes": 193729090,
+        "passed": false
+       }
+      ]
+     },
+     {
+      "encoder": "hevc_nvenc",
+      "config": "5 B-frames, middle reference",
+      "q": null,
+      "reached_target": false,
+      "no_saving": false,
+      "score": null,
+      "sample_bytes": 0,
+      "trials": [
+       {
+        "q": 26,
+        "vmaf": 96.94,
+        "p1": 89.2,
+        "bytes": 141638773,
+        "passed": false
+       },
+       {
+        "q": 19,
+        "vmaf": 97.39,
+        "p1": 88.39,
+        "bytes": 188160489,
+        "passed": false
+       },
+       {
+        "q": 16,
+        "vmaf": 97.39,
+        "p1": 88.39,
+        "bytes": 188195613,
+        "passed": false
+       },
+       {
+        "q": 14,
+        "vmaf": 97.39,
+        "p1": 88.39,
+        "bytes": 188195613,
+        "passed": false
+       }
+      ]
+     },
+     {
+      "encoder": "hevc_nvenc",
+      "config": "4 B-frames, each as reference",
+      "q": null,
+      "reached_target": false,
+      "no_saving": false,
+      "score": null,
+      "sample_bytes": 0,
+      "trials": [
+       {
+        "q": 26,
+        "vmaf": 97.16,
+        "p1": 90.36,
+        "bytes": 145558517,
+        "passed": false
+       },
+       {
+        "q": 19,
+        "vmaf": 97.7,
+        "p1": 90.17,
+        "bytes": 194365137,
+        "passed": false
+       },
+       {
+        "q": 16,
+        "vmaf": 97.7,
+        "p1": 90.17,
+        "bytes": 194365137,
+        "passed": false
+       },
+       {
+        "q": 14,
+        "vmaf": 97.7,
+        "p1": 90.17,
+        "bytes": 194365137,
+        "passed": false
+       }
+      ]
+     },
+     {
+      "encoder": "hevc_nvenc",
+      "config": "3 B-frames, no temporal AQ",
+      "q": null,
+      "reached_target": false,
+      "no_saving": false,
+      "score": null,
+      "sample_bytes": 0,
+      "trials": [
+       {
+        "q": 26,
+        "vmaf": 97.22,
+        "p1": 90.03,
+        "bytes": 154892568,
+        "passed": false
+       },
+       {
+        "q": 19,
+        "vmaf": 97.57,
+        "p1": 89.34,
+        "bytes": 194817238,
+        "passed": false
+       },
+       {
+        "q": 16,
+        "vmaf": 97.57,
+        "p1": 89.34,
+        "bytes": 194817238,
+        "passed": false
+       },
+       {
+        "q": 14,
+        "vmaf": 97.57,
+        "p1": 89.34,
+        "bytes": 194817238,
+        "passed": false
+       }
+      ]
+     },
+     {
+      "encoder": "hevc_nvenc",
+      "config": "no B-frames",
+      "q": null,
+      "reached_target": false,
+      "no_saving": false,
+      "score": null,
+      "sample_bytes": 0,
+      "trials": [
+       {
+        "q": 26,
+        "vmaf": 97.79,
+        "p1": 90.88,
+        "bytes": 184454261,
+        "passed": false
+       },
+       {
+        "q": 19,
+        "vmaf": 97.82,
+        "p1": 90.74,
+        "bytes": 190158419,
+        "passed": false
+       },
+       {
+        "q": 16,
+        "vmaf": 97.82,
+        "p1": 90.74,
+        "bytes": 190158419,
+        "passed": false
+       },
+       {
+        "q": 14,
+        "vmaf": 97.82,
+        "p1": 90.74,
+        "bytes": 190158419,
+        "passed": false
+       }
+      ]
+     }
+    ],
+    "attempts": []
+   },
+   "source_size": 3266000000,
+   "output_size": 0,
+   "output_path": "",
+   "created": 1797835468.2514226,
+   "started": 1797842019.8317604,
+   "finished": 1797846275.8964217,
+   "kind": "test",
+   "content_label": "live action"
+  },
+  {
+   "id": 9686,
+   "path": "/[0d44b637]/[62cf59b9]/[85dd3265]/[064ae5e7]/[75a2b24a].mkv",
+   "root": "/[0d44b637]/[62cf59b9]",
+   "status": "skipped",
+   "progress": 1.0,
+   "message": "HDR10+ is not supported yet; original kept so the dynamic metadata is not lost",
+   "options": {
+    "search_depth": "thorough",
+    "codec": "hevc",
+    "test_depth": "samples",
+    "test_group": "hevc · 2160p · HDR10PLUS · low bitrate · original"
+   },
+   "detail": {
+    "test": {
+     "depth": "samples"
+    },
+    "source": {
+     "codec": "hevc",
+     "width": 3840,
+     "height": 2160,
+     "bit_depth": 10,
+     "fps": 23.976,
+     "duration": 3298.0,
+     "video_bitrate": 14420000,
+     "hdr": "hdr10plus",
+     "encoder_tag": "",
+     "audio_tracks": 1,
+     "subtitle_tracks": 26,
+     "attachments": 0,
+     "chapters": 16
+    }
+   },
+   "source_size": 6209000000,
+   "output_size": 0,
+   "output_path": "",
+   "created": 1797835468.2596152,
+   "started": 1797842670.2772887,
+   "finished": 1797842670.4533513,
+   "kind": "test",
+   "content_label": "live action"
+  },
+  {
+   "id": 9685,
+   "path": "/[0d44b637]/[62cf59b9]/[3dc4a396]/[fc933cc7]/[8e1a9c42].mkv",
+   "root": "/[0d44b637]/[62cf59b9]",
+   "status": "skipped",
+   "progress": 1.0,
+   "message": "Dolby Vision is not supported yet; original kept so the dynamic metadata is not lost",
+   "options": {
+    "search_depth": "thorough",
+    "codec": "hevc",
+    "test_depth": "samples",
+    "test_group": "hevc · 2160p · DV · low bitrate · original"
+   },
+   "detail": {
+    "test": {
+     "depth": "samples"
+    },
+    "source": {
+     "codec": "hevc",
+     "width": 3840,
+     "height": 2160,
+     "bit_depth": 10,
+     "fps": 24.0,
+     "duration": 1903.0,
+     "video_bitrate": 14002000,
+     "hdr": "dv",
+     "encoder_tag": "",
+     "audio_tracks": 1,
+     "subtitle_tracks": 26,
+     "attachments": 0,
+     "chapters": 9
+    }
+   },
+   "source_size": 3515000000,
+   "output_size": 0,
+   "output_path": "",
+   "created": 1797835468.2559347,
+   "started": 1797842669.2742827,
+   "finished": 1797842669.4462857,
+   "kind": "test",
+   "content_label": "animation"
+  },
+  {
+   "id": 9684,
+   "path": "/[0d44b637]/[62cf59b9]/[c729e1a4]/[064ae5e7]/[78e308be].mkv",
+   "root": "/[0d44b637]/[62cf59b9]",
+   "status": "skipped",
+   "progress": 1.0,
+   "message": "HDR10+ is not supported yet; original kept so the dynamic metadata is not lost",
+   "options": {
+    "search_depth": "thorough",
+    "codec": "hevc",
+    "test_depth": "samples",
+    "test_group": "hevc · 2160p · HDR10PLUS · medium bitrate · original"
+   },
+   "detail": {
+    "test": {
+     "depth": "samples"
+    },
+    "source": {
+     "codec": "hevc",
+     "width": 3840,
+     "height": 1920,
+     "bit_depth": 10,
+     "fps": 23.976,
+     "duration": 2706.0,
+     "video_bitrate": 24438000,
+     "hdr": "hdr10plus",
+     "encoder_tag": "",
+     "audio_tracks": 1,
+     "subtitle_tracks": 42,
+     "attachments": 0,
+     "chapters": 3
+    }
+   },
+   "source_size": 8529000000,
+   "output_size": 0,
+   "output_path": "",
+   "created": 1797835468.2549598,
+   "started": 1797842668.2717898,
+   "finished": 1797842668.37204,
+   "kind": "test",
+   "content_label": "live action"
+  },
+  {
+   "id": 9683,
+   "path": "/[0d44b637]/[62cf59b9]/[4600e1af]/[064ae5e7]/[f7c0e45f].mkv",
+   "root": "/[0d44b637]/[62cf59b9]",
+   "status": "skipped",
+   "progress": 1.0,
+   "message": "HDR10+ is not supported yet; original kept so the dynamic metadata is not lost",
+   "options": {
+    "search_depth": "thorough",
+    "codec": "hevc",
+    "test_depth": "samples",
+    "test_group": "hevc · 1080p · HDR10PLUS · medium bitrate · original"
+   },
+   "detail": {
+    "test": {
+     "depth": "samples"
+    },
+    "source": {
+     "codec": "hevc",
+     "width": 3840,
+     "height": 1600,
+     "bit_depth": 10,
+     "fps": 23.976,
+     "duration": 3160.0,
+     "video_bitrate": 18468000,
+     "hdr": "hdr10plus",
+     "encoder_tag": "",
+     "audio_tracks": 1,
+     "subtitle_tracks": 37,
+     "attachments": 0,
+     "chapters": 0
+    }
+   },
+   "source_size": 7475000000,
+   "output_size": 0,
+   "output_path": "",
+   "created": 1797835468.2536547,
+   "started": 1797842667.2693324,
+   "finished": 1797842667.3775623,
+   "kind": "test",
+   "content_label": "live action"
+  },
+  {
+   "id": 9682,
+   "path": "/[0d44b637]/[62cf59b9]/[19a3d384]/[53be0f51]/[895190d1].mkv",
+   "root": "/[0d44b637]/[62cf59b9]",
+   "status": "skipped",
+   "progress": 1.0,
+   "message": "Dolby Vision is not supported yet; original kept so the dynamic metadata is not lost",
+   "options": {
+    "search_depth": "thorough",
+    "codec": "hevc",
+    "test_depth": "samples",
+    "test_group": "hevc · 1080p · DV · high bitrate · original"
+   },
+   "detail": {
+    "test": {
+     "depth": "samples"
+    },
+    "source": {
+     "codec": "hevc",
+     "width": 3840,
+     "height": 1600,
+     "bit_depth": 10,
+     "fps": 23.976,
+     "duration": 3077.0,
+     "video_bitrate": 24298000,
+     "hdr": "dv",
+     "encoder_tag": "",
+     "audio_tracks": 1,
+     "subtitle_tracks": 42,
+     "attachments": 0,
+     "chapters": 2
+    }
+   },
+   "source_size": 9642000000,
+   "output_size": 0,
+   "output_path": "",
+   "created": 1797835468.2526536,
+   "started": 1797842666.2667239,
+   "finished": 1797842666.385411,
+   "kind": "test",
+   "content_label": "live action"
+  },
+  {
+   "id": 9678,
+   "path": "/[0d44b637]/[62cf59b9]/[53136a93]/[fc933cc7]/[bf621793].mkv",
+   "root": "/[0d44b637]/[62cf59b9]",
+   "status": "done",
+   "progress": 1.0,
+   "message": "Test (samples): predicted 47% saving at q 28, VMAF 98.3",
+   "options": {
+    "search_depth": "thorough",
+    "codec": "hevc",
+    "test_depth": "samples",
+    "test_group": "hevc · 2160p · HDR10 · medium bitrate · original"
+   },
+   "detail": {
+    "test": {
+     "depth": "samples"
+    },
+    "source": {
+     "codec": "hevc",
+     "width": 3840,
+     "height": 2160,
+     "bit_depth": 10,
+     "fps": 25.0,
+     "duration": 4029.0,
+     "video_bitrate": 25679000,
+     "hdr": "hdr10",
+     "encoder_tag": "",
+     "audio_tracks": 2,
+     "subtitle_tracks": 2,
+     "attachments": 0,
+     "chapters": 0
+    },
+    "classification": {
+     "content": "live_action",
+     "flat_ratio": 0.344,
+     "path_hint": false
+    },
+    "content": "live_action",
+    "audio_note": "Automatic: audio copied, the possible saving of 0.0% is below the 5% threshold",
+    "audio_plan": [
+     {
+      "position": 0,
+      "codec": "eac3",
+      "title": "",
+      "action": "copy",
+      "reason": "already lossy",
+      "saved_bytes": 0
+     },
+     {
+      "position": 1,
+      "codec": "aac",
+      "title": "",
+      "action": "copy",
+      "reason": "already lossy",
+      "saved_bytes": 0
+     }
+    ],
+    "audio_estimate": {
+     "lossless": {
+      "saved_bytes": 0,
+      "saved_pct": 0.0
+     },
+     "transparent": {
+      "saved_bytes": 0,
+      "saved_pct": 0.0
+     }
+    },
+    "audio_offer": false,
+    "search": [
+     {
+      "encoder": "hevc_nvenc",
+      "config": "3 B-frames, middle reference",
+      "q": null,
+      "reached_target": false,
+      "no_saving": false,
+      "score": null,
+      "sample_bytes": 0,
+      "trials": [
+       {
+        "q": 26,
+        "vmaf": 98.21,
+        "p1": 91.39,
+        "bytes": 134554410,
+        "passed": false
+       },
+       {
+        "q": 19,
+        "vmaf": 99.04,
+        "p1": 90.66,
+        "bytes": 207995799,
+        "passed": false
+       },
+       {
+        "q": 16,
+        "vmaf": 99.04,
+        "p1": 91.36,
+        "bytes": 210590587,
+        "passed": false
+       },
+       {
+        "q": 14,
+        "vmaf": 99.04,
+        "p1": 91.36,
+        "bytes": 211014024,
+        "passed": false
+       }
+      ]
+     },
+     {
+      "encoder": "hevc_nvenc",
+      "config": "5 B-frames, middle reference",
+      "q": null,
+      "reached_target": false,
+      "no_saving": false,
+      "score": null,
+      "sample_bytes": 0,
+      "trials": [
+       {
+        "q": 26,
+        "vmaf": 98.03,
+        "p1": 90.75,
+        "bytes": 131142734,
+        "passed": false
+       },
+       {
+        "q": 19,
+        "vmaf": 98.94,
+        "p1": 89.98,
+        "bytes": 202685750,
+        "passed": false
+       },
+       {
+        "q": 16,
+        "vmaf": 98.94,
+        "p1": 89.98,
+        "bytes": 204785256,
+        "passed": false
+       },
+       {
+        "q": 14,
+        "vmaf": 98.93,
+        "p1": 89.98,
+        "bytes": 205059499,
+        "passed": false
+       }
+      ]
+     },
+     {
+      "encoder": "hevc_nvenc",
+      "config": "4 B-frames, each as reference",
+      "q": null,
+      "reached_target": false,
+      "no_saving": false,
+      "score": null,
+      "sample_bytes": 0,
+      "trials": [
+       {
+        "q": 26,
+        "vmaf": 98.25,
+        "p1": 91.93,
+        "bytes": 133140263,
+        "passed": false
+       },
+       {
+        "q": 19,
+        "vmaf": 99.13,
+        "p1": 91.96,
+        "bytes": 209285008,
+        "passed": false
+       },
+       {
+        "q": 16,
+        "vmaf": 99.14,
+        "p1": 91.96,
+        "bytes": 211620064,
+        "passed": false
+       },
+       {
+        "q": 14,
+        "vmaf": 99.13,
+        "p1": 91.95,
+        "bytes": 212013287,
+        "passed": false
+       }
+      ]
+     },
+     {
+      "encoder": "hevc_nvenc",
+      "config": "3 B-frames, no temporal AQ",
+      "q": null,
+      "reached_target": false,
+      "no_saving": false,
+      "score": null,
+      "sample_bytes": 0,
+      "trials": [
+       {
+        "q": 26,
+        "vmaf": 98.18,
+        "p1": 91.46,
+        "bytes": 136576695,
+        "passed": false
+       },
+       {
+        "q": 19,
+        "vmaf": 99.01,
+        "p1": 90.33,
+        "bytes": 208848106,
+        "passed": false
+       },
+       {
+        "q": 16,
+        "vmaf": 99.01,
+        "p1": 90.33,
+        "bytes": 211115127,
+        "passed": false
+       },
+       {
+        "q": 14,
+        "vmaf": 99.0,
+        "p1": 90.33,
+        "bytes": 211531033,
+        "passed": false
+       }
+      ]
+     },
+     {
+      "encoder": "hevc_nvenc",
+      "config": "no B-frames",
+      "q": 28,
+      "reached_target": true,
+      "no_saving": false,
+      "score": {
+       "mean": 98.3,
+       "p1": 92.4,
+       "minimum": 88.51,
+       "frames": 2093
+      },
+      "sample_bytes": 137551320,
+      "trials": [
+       {
+        "q": 26,
+        "vmaf": 98.84,
+        "p1": 92.36,
+        "bytes": 177942686,
+        "passed": true
+       },
+       {
+        "q": 32,
+        "vmaf": 96.46,
+        "p1": 87.04,
+        "bytes": 76490649,
+        "passed": false
+       },
+       {
+        "q": 29,
+        "vmaf": 97.98,
+        "p1": 91.29,
+        "bytes": 121611398,
+        "passed": false
+       },
+       {
+        "q": 27,
+        "vmaf": 98.61,
+        "p1": 92.37,
+        "bytes": 157283190,
+        "passed": true
+       },
+       {
+        "q": 28,
+        "vmaf": 98.3,
+        "p1": 92.4,
+        "bytes": 137551320,
+        "passed": true
+       }
+      ]
+     }
+    ],
+    "attempts": [],
+    "prediction": {
+     "encoder": "hevc_nvenc",
+     "config": "no B-frames",
+     "q": 28,
+     "predicted_size": 7041001465,
+     "predicted_saving_pct": 47.2,
+     "sample_vmaf": 98.3
+    },
+    "timing": {
+     "search_seconds": 4668.2
+    }
+   },
+   "source_size": 13333000000,
+   "output_size": 0,
+   "output_path": "",
+   "created": 1797835468.2483757,
+   "started": 1797837958.1067555,
+   "finished": 1797842665.8831444,
+   "kind": "test",
+   "content_label": "live action"
+  },
+  {
+   "id": 9680,
+   "path": "/[0d44b637]/[62cf59b9]/[cf1a46f6]/[d24c971e]/[30d05375].mkv",
+   "root": "/[0d44b637]/[62cf59b9]",
+   "status": "done",
+   "progress": 1.0,
+   "message": "Test (samples): predicted 42% saving at q 27, VMAF 97.3",
+   "options": {
+    "search_depth": "thorough",
+    "codec": "hevc",
+    "test_depth": "samples",
+    "test_group": "h264 · 1080p · SDR · medium bitrate · original"
+   },
+   "detail": {
+    "test": {
+     "depth": "samples"
+    },
+    "source": {
+     "codec": "h264",
+     "width": 1920,
+     "height": 1080,
+     "bit_depth": 8,
+     "fps": 23.976,
+     "duration": 2463.0,
+     "video_bitrate": 7230000,
+     "hdr": "sdr",
+     "encoder_tag": "",
+     "audio_tracks": 1,
+     "subtitle_tracks": 3,
+     "attachments": 0,
+     "chapters": 0
+    },
+    "classification": {
+     "content": "live_action",
+     "flat_ratio": 0.333,
+     "path_hint": false
+    },
+    "content": "live_action",
+    "audio_note": "Automatic: audio copied, the possible saving of 0.0% is below the 5% threshold",
+    "audio_plan": [
+     {
+      "position": 0,
+      "codec": "eac3",
+      "title": "",
+      "action": "copy",
+      "reason": "already lossy",
+      "saved_bytes": 0
+     }
+    ],
+    "audio_estimate": {
+     "lossless": {
+      "saved_bytes": 0,
+      "saved_pct": 0.0
+     },
+     "transparent": {
+      "saved_bytes": 0,
+      "saved_pct": 0.0
+     }
+    },
+    "audio_offer": false,
+    "search": [
+     {
+      "encoder": "hevc_nvenc",
+      "config": "3 B-frames, middle reference",
+      "q": 23,
+      "reached_target": true,
+      "no_saving": false,
+      "score": {
+       "mean": 97.5,
+       "p1": 92.3,
+       "minimum": 91.27,
+       "frames": 1724
+      },
+      "sample_bytes": 41144120,
+      "trials": [
+       {
+        "q": 26,
+        "vmaf": 96.84,
+        "p1": 90.93,
+        "bytes": 24676892,
+        "passed": false
+       },
+       {
+        "q": 19,
+        "vmaf": 98.08,
+        "p1": 93.73,
+        "bytes": 73208478,
+        "passed": true
+       },
+       {
+        "q": 22,
+        "vmaf": 97.69,
+        "p1": 92.75,
+        "bytes": 48812850,
+        "passed": true
+       },
+       {
+        "q": 24,
+        "vmaf": 97.3,
+        "p1": 91.85,
+        "bytes": 34555729,
+        "passed": false
+       },
+       {
+        "q": 23,
+        "vmaf": 97.5,
+        "p1": 92.3,
+        "bytes": 41144120,
+        "passed": true
+       }
+      ]
+     },
+     {
+      "encoder": "hevc_nvenc",
+      "config": "5 B-frames, middle reference",
+      "q": 23,
+      "reached_target": true,
+      "no_saving": false,
+      "score": {
+       "mean": 97.38,
+       "p1": 92.24,
+       "minimum": 91.81,
+       "frames": 1724
+      },
+      "sample_bytes": 38905855,
+      "trials": [
+       {
+        "q": 23,
+        "vmaf": 97.38,
+        "p1": 92.24,
+        "bytes": 38905855,
+        "passed": true
+       },
+       {
+        "q": 25,
+        "vmaf": 96.94,
+        "p1": 91.28,
+        "bytes": 27416403,
+        "passed": false
+       },
+       {
+        "q": 24,
+        "vmaf": 97.17,
+        "p1": 91.77,
+        "bytes": 32587559,
+        "passed": false
+       }
+      ]
+     },
+     {
+      "encoder": "hevc_nvenc",
+      "config": "4 B-frames, each as reference",
+      "q": 23,
+      "reached_target": true,
+      "no_saving": false,
+      "score": {
+       "mean": 97.43,
+       "p1": 92.44,
+       "minimum": 91.86,
+       "frames": 1724
+      },
+      "sample_bytes": 39631224,
+      "trials": [
+       {
+        "q": 23,
+        "vmaf": 97.43,
+        "p1": 92.44,
+        "bytes": 39631224,
+        "passed": true
+       },
+       {
+        "q": 25,
+        "vmaf": 96.99,
+        "p1": 91.42,
+        "bytes": 27926215,
+        "passed": false
+       },
+       {
+        "q": 24,
+        "vmaf": 97.23,
+        "p1": 91.89,
+        "bytes": 33298363,
+        "passed": false
+       }
+      ]
+     },
+     {
+      "encoder": "hevc_nvenc",
+      "config": "3 B-frames, no temporal AQ",
+      "q": 23,
+      "reached_target": true,
+      "no_saving": false,
+      "score": {
+       "mean": 97.52,
+       "p1": 92.45,
+       "minimum": 91.46,
+       "frames": 1724
+      },
+      "sample_bytes": 42231361,
+      "trials": [
+       {
+        "q": 23,
+        "vmaf": 97.52,
+        "p1": 92.45,
+        "bytes": 42231361,
+        "passed": true
+       },
+       {
+        "q": 25,
+        "vmaf": 97.07,
+        "p1": 91.43,
+        "bytes": 29726761,
+        "passed": false
+       },
+       {
+        "q": 24,
+        "vmaf": 97.3,
+        "p1": 91.91,
+        "bytes": 35378675,
+        "passed": false
+       }
+      ]
+     },
+     {
+      "encoder": "hevc_nvenc",
+      "config": "no B-frames",
+      "q": 27,
+      "reached_target": true,
+      "no_saving": false,
+      "score": {
+       "mean": 97.31,
+       "p1": 92.32,
+       "minimum": 89.73,
+       "frames": 1724
+      },
+      "sample_bytes": 31904454,
+      "trials": [
+       {
+        "q": 23,
+        "vmaf": 98.01,
+        "p1": 93.83,
+        "bytes": 60209860,
+        "passed": true
+       },
+       {
+        "q": 25,
+        "vmaf": 97.7,
+        "p1": 93.05,
+        "bytes": 45109608,
+        "passed": true
+       },
+       {
+        "q": 26,
+        "vmaf": 97.52,
+        "p1": 92.77,
+        "bytes": 38399313,
+        "passed": true
+       },
+       {
+        "q": 27,
+        "vmaf": 97.31,
+        "p1": 92.32,
+        "bytes": 31904454,
+        "passed": true
+       }
+      ]
+     }
+    ],
+    "attempts": [],
+    "prediction": {
+     "encoder": "hevc_nvenc",
+     "config": "no B-frames",
+     "q": 27,
+     "predicted_size": 1416022401,
+     "predicted_saving_pct": 41.6,
+     "sample_vmaf": 97.31
+    },
+    "timing": {
+     "search_seconds": 1235.8
+    }
+   },
+   "source_size": 2424000000,
+   "output_size": 0,
+   "output_path": "",
+   "created": 1797835468.2504976,
+   "started": 1797840775.9972398,
+   "finished": 1797842019.687982,
+   "kind": "test",
+   "content_label": "live action"
+  },
+  {
+   "id": 9679,
+   "path": "/[0d44b637]/[62cf59b9]/[6a6d0995]/[fc933cc7]/[c205c716].mkv",
+   "root": "/[0d44b637]/[62cf59b9]",
+   "status": "done",
+   "progress": 1.0,
+   "message": "Test (samples): predicted 57% saving at q 26, VMAF 96.5",
+   "options": {
+    "search_depth": "thorough",
+    "codec": "hevc",
+    "test_depth": "samples",
+    "test_group": "h264 · 1080p · SDR · high bitrate · original"
+   },
+   "detail": {
+    "test": {
+     "depth": "samples"
+    },
+    "source": {
+     "codec": "h264",
+     "width": 1920,
+     "height": 1080,
+     "bit_depth": 8,
+     "fps": 23.976,
+     "duration": 2586.0,
+     "video_bitrate": 8503000,
+     "hdr": "sdr",
+     "encoder_tag": "",
+     "audio_tracks": 1,
+     "subtitle_tracks": 21,
+     "attachments": 0,
+     "chapters": 0
+    },
+    "classification": {
+     "content": "live_action",
+     "flat_ratio": 0.328,
+     "path_hint": false
+    },
+    "content": "live_action",
+    "audio_note": "Automatic: audio copied, the possible saving of 0.0% is below the 5% threshold",
+    "audio_plan": [
+     {
+      "position": 0,
+      "codec": "eac3",
+      "title": "",
+      "action": "copy",
+      "reason": "already lossy",
+      "saved_bytes": 0
+     }
+    ],
+    "audio_estimate": {
+     "lossless": {
+      "saved_bytes": 0,
+      "saved_pct": 0.0
+     },
+     "transparent": {
+      "saved_bytes": 0,
+      "saved_pct": 0.0
+     }
+    },
+    "audio_offer": false,
+    "search": [
+     {
+      "encoder": "hevc_nvenc",
+      "config": "3 B-frames, middle reference",
+      "q": 26,
+      "reached_target": true,
+      "no_saving": false,
+      "score": {
+       "mean": 96.61,
+       "p1": 92.4,
+       "minimum": 91.16,
+       "frames": 1718
+      },
+      "sample_bytes": 31827875,
+      "trials": [
+       {
+        "q": 26,
+        "vmaf": 96.61,
+        "p1": 92.4,
+        "bytes": 31827875,
+        "passed": true
+       },
+       {
+        "q": 32,
+        "vmaf": 93.5,
+        "p1": 87.31,
+        "bytes": 12100059,
+        "passed": false
+       },
+       {
+        "q": 29,
+        "vmaf": 95.36,
+        "p1": 90.36,
+        "bytes": 18745012,
+        "passed": false
+       },
+       {
+        "q": 27,
+        "vmaf": 96.21,
+        "p1": 91.65,
+        "bytes": 26055670,
+        "passed": false
+       }
+      ]
+     },
+     {
+      "encoder": "hevc_nvenc",
+      "config": "5 B-frames, middle reference",
+      "q": 25,
+      "reached_target": true,
+      "no_saving": false,
+      "score": {
+       "mean": 96.72,
+       "p1": 92.79,
+       "minimum": 91.02,
+       "frames": 1718
+      },
+      "sample_bytes": 34776445,
+      "trials": [
+       {
+        "q": 26,
+        "vmaf": 96.39,
+        "p1": 92.26,
+        "bytes": 29287899,
+        "passed": false
+       },
+       {
+        "q": 24,
+        "vmaf": 97.03,
+        "p1": 93.31,
+        "bytes": 41293000,
+        "passed": true
+       },
+       {
+        "q": 25,
+        "vmaf": 96.72,
+        "p1": 92.79,
+        "bytes": 34776445,
+        "passed": true
+       }
+      ]
+     },
+     {
+      "encoder": "hevc_nvenc",
+      "config": "4 B-frames, each as reference",
+      "q": 26,
+      "reached_target": true,
+      "no_saving": false,
+      "score": {
+       "mean": 96.51,
+       "p1": 92.33,
+       "minimum": 90.97,
+       "frames": 1718
+      },
+      "sample_bytes": 29875762,
+      "trials": [
+       {
+        "q": 26,
+        "vmaf": 96.51,
+        "p1": 92.33,
+        "bytes": 29875762,
+        "passed": true
+       },
+       {
+        "q": 28,
+        "vmaf": 95.67,
+        "p1": 90.8,
+        "bytes": 20982400,
+        "passed": false
+       },
+       {
+        "q": 27,
+        "vmaf": 96.1,
+        "p1": 91.59,
+        "bytes": 24877220,
+        "passed": false
+       }
+      ]
+     },
+     {
+      "encoder": "hevc_nvenc",
+      "config": "3 B-frames, no temporal AQ",
+      "q": 26,
+      "reached_target": true,
+      "no_saving": false,
+      "score": {
+       "mean": 96.61,
+       "p1": 92.4,
+       "minimum": 91.08,
+       "frames": 1718
+      },
+      "sample_bytes": 32323812,
+      "trials": [
+       {
+        "q": 26,
+        "vmaf": 96.61,
+        "p1": 92.4,
+        "bytes": 32323812,
+        "passed": true
+       },
+       {
+        "q": 28,
+        "vmaf": 95.78,
+        "p1": 91.01,
+        "bytes": 22246746,
+        "passed": false
+       },
+       {
+        "q": 27,
+        "vmaf": 96.2,
+        "p1": 91.73,
+        "bytes": 26490904,
+        "passed": false
+       }
+      ]
+     },
+     {
+      "encoder": "hevc_nvenc",
+      "config": "no B-frames",
+      "q": 28,
+      "reached_target": true,
+      "no_saving": false,
+      "score": {
+       "mean": 96.83,
+       "p1": 92.43,
+       "minimum": 90.48,
+       "frames": 1718
+      },
+      "sample_bytes": 31696020,
+      "trials": [
+       {
+        "q": 26,
+        "vmaf": 97.37,
+        "p1": 93.28,
+        "bytes": 46032410,
+        "passed": true
+       },
+       {
+        "q": 28,
+        "vmaf": 96.83,
+        "p1": 92.43,
+        "bytes": 31696020,
+        "passed": true
+       },
+       {
+        "q": 29,
+        "vmaf": 96.51,
+        "p1": 91.76,
+        "bytes": 26718408,
+        "passed": false
+       }
+      ]
+     }
+    ],
+    "attempts": [],
+    "prediction": {
+     "encoder": "hevc_nvenc",
+     "config": "4 B-frames, each as reference",
+     "q": 26,
+     "predicted_size": 1262216776,
+     "predicted_saving_pct": 57.3,
+     "sample_vmaf": 96.51
+    },
+    "timing": {
+     "search_seconds": 1076.5
+    }
+   },
+   "source_size": 2957000000,
+   "output_size": 0,
+   "output_path": "",
+   "created": 1797835468.2492645,
+   "started": 1797839690.2435443,
+   "finished": 1797840775.0215702,
+   "kind": "test",
+   "content_label": "live action"
+  },
+  {
+   "id": 9674,
+   "path": "/[0d44b637]/[62cf59b9]/[a8b542b9]/[064ae5e7]/[ac4d6c3e].mkv",
+   "root": "/[0d44b637]/[62cf59b9]",
+   "status": "failed",
+   "progress": 0.98,
+   "message": "Original kept: no encoder configuration reached the quality target on the samples",
+   "options": {
+    "search_depth": "thorough",
+    "codec": "hevc",
+    "test_depth": "samples",
+    "test_group": "hevc · 2160p · HDR10 · high bitrate · original"
+   },
+   "detail": {
+    "test": {
+     "depth": "samples"
+    },
+    "source": {
+     "codec": "hevc",
+     "width": 3840,
+     "height": 2160,
+     "bit_depth": 10,
+     "fps": 25.0,
+     "duration": 2905.0,
+     "video_bitrate": 66643000,
+     "hdr": "hdr10",
+     "encoder_tag": "",
+     "audio_tracks": 1,
+     "subtitle_tracks": 1,
+     "attachments": 0,
+     "chapters": 5
+    },
+    "classification": {
+     "content": "animation",
+     "flat_ratio": 0.371,
+     "path_hint": false
+    },
+    "content": "animation",
+    "audio_note": "Automatic: lossless tracks re-encoded, saving about 5.5% of the file (threshold 5%)",
+    "audio_plan": [
+     {
+      "position": 0,
+      "codec": "dts",
+      "title": "(redacted)",
+      "action": "opus",
+      "reason": "lossless to Opus 384 kb/s",
+      "saved_bytes": 1341424449
+     }
+    ],
+    "audio_estimate": {
+     "lossless": {
+      "saved_bytes": 0,
+      "saved_pct": 0.0
+     },
+     "transparent": {
+      "saved_bytes": 1341424449,
+      "saved_pct": 5.5
+     }
+    },
+    "audio_offer": false,
+    "search": [
+     {
+      "encoder": "hevc_nvenc",
+      "config": "5 B-frames, middle reference",
+      "q": null,
+      "reached_target": false,
+      "no_saving": false,
+      "score": null,
+      "sample_bytes": 0,
+      "trials": [
+       {
+        "q": 26,
+        "vmaf": 96.35,
+        "p1": 84.26,
+        "bytes": 107603325,
+        "passed": false
+       },
+       {
+        "q": 19,
+        "vmaf": 97.32,
+        "p1": 84.19,
+        "bytes": 161938319,
+        "passed": false
+       },
+       {
+        "q": 16,
+        "vmaf": 97.32,
+        "p1": 84.19,
+        "bytes": 165168839,
+        "passed": false
+       },
+       {
+        "q": 14,
+        "vmaf": 97.29,
+        "p1": 84.19,
+        "bytes": 166073827,
+        "passed": false
+       }
+      ]
+     },
+     {
+      "encoder": "hevc_nvenc",
+      "config": "3 B-frames, middle reference",
+      "q": null,
+      "reached_target": false,
+      "no_saving": false,
+      "score": null,
+      "sample_bytes": 0,
+      "trials": [
+       {
+        "q": 26,
+        "vmaf": 96.57,
+        "p1": 83.17,
+        "bytes": 111423586,
+        "passed": false
+       },
+       {
+        "q": 19,
+        "vmaf": 97.49,
+        "p1": 83.02,
+        "bytes": 167079512,
+        "passed": false
+       },
+       {
+        "q": 16,
+        "vmaf": 97.49,
+        "p1": 83.02,
+        "bytes": 170691582,
+        "passed": false
+       },
+       {
+        "q": 14,
+        "vmaf": 97.47,
+        "p1": 83.02,
+        "bytes": 171893220,
+        "passed": false
+       }
+      ]
+     },
+     {
+      "encoder": "hevc_nvenc",
+      "config": "4 B-frames, each as reference",
+      "q": null,
+      "reached_target": false,
+      "no_saving": false,
+      "score": null,
+      "sample_bytes": 0,
+      "trials": [
+       {
+        "q": 26,
+        "vmaf": 96.57,
+        "p1": 85.9,
+        "bytes": 109739031,
+        "passed": false
+       },
+       {
+        "q": 19,
+        "vmaf": 97.61,
+        "p1": 85.87,
+        "bytes": 168407808,
+        "passed": false
+       },
+       {
+        "q": 16,
+        "vmaf": 97.61,
+        "p1": 85.87,
+        "bytes": 171719736,
+        "passed": false
+       },
+       {
+        "q": 14,
+        "vmaf": 97.59,
+        "p1": 85.87,
+        "bytes": 172796452,
+        "passed": false
+       }
+      ]
+     },
+     {
+      "encoder": "hevc_nvenc",
+      "config": "3 B-frames, no temporal AQ",
+      "q": null,
+      "reached_target": false,
+      "no_saving": false,
+      "score": null,
+      "sample_bytes": 0,
+      "trials": [
+       {
+        "q": 26,
+        "vmaf": 96.57,
+        "p1": 83.43,
+        "bytes": 119405009,
+        "passed": false
+       },
+       {
+        "q": 19,
+        "vmaf": 97.4,
+        "p1": 83.45,
+        "bytes": 171734397,
+        "passed": false
+       },
+       {
+        "q": 16,
+        "vmaf": 97.39,
+        "p1": 83.45,
+        "bytes": 173823323,
+        "passed": false
+       },
+       {
+        "q": 14,
+        "vmaf": 97.39,
+        "p1": 83.45,
+        "bytes": 174248104,
+        "passed": false
+       }
+      ]
+     },
+     {
+      "encoder": "hevc_nvenc",
+      "config": "no B-frames",
+      "q": null,
+      "reached_target": false,
+      "no_saving": false,
+      "score": null,
+      "sample_bytes": 0,
+      "trials": [
+       {
+        "q": 26,
+        "vmaf": 97.38,
+        "p1": 87.18,
+        "bytes": 143423753,
+        "passed": false
+       },
+       {
+        "q": 19,
+        "vmaf": 97.66,
+        "p1": 87.18,
+        "bytes": 171374529,
+        "passed": false
+       },
+       {
+        "q": 16,
+        "vmaf": 97.66,
+        "p1": 87.18,
+        "bytes": 174779342,
+        "passed": false
+       },
+       {
+        "q": 14,
+        "vmaf": 97.64,
+        "p1": 87.18,
+        "bytes": 175215593,
+        "passed": false
+       }
+      ]
+     }
+    ],
+    "attempts": []
+   },
+   "source_size": 24199000000,
+   "output_size": 0,
+   "output_path": "",
+   "created": 1797835468.2442923,
+   "started": 1797835468.5260623,
+   "finished": 1797839689.4587789,
+   "kind": "test",
+   "content_label": "live action"
+  },
+  {
+   "id": 9677,
+   "path": "/[0d44b637]/[62cf59b9]/[3df02f36]/[40536092]/[417c5466].mkv",
+   "root": "/[0d44b637]/[62cf59b9]",
+   "status": "done",
+   "progress": 1.0,
+   "message": "Test (samples): predicted 22% saving at q 24, VMAF 96.9",
+   "options": {
+    "search_depth": "thorough",
+    "codec": "hevc",
+    "test_depth": "samples",
+    "test_group": "hevc · 1080p · SDR · medium bitrate · transcode"
+   },
+   "detail": {
+    "test": {
+     "depth": "samples"
+    },
+    "source": {
+     "codec": "hevc",
+     "width": 1920,
+     "height": 1080,
+     "bit_depth": 8,
+     "fps": 29.97,
+     "duration": 2572.0,
+     "video_bitrate": 9778000,
+     "hdr": "sdr",
+     "encoder_tag": "Lavc60.3.100 hevc_nvenc",
+     "audio_tracks": 1,
+     "subtitle_tracks": 1,
+     "attachments": 0,
+     "chapters": 0
+    },
+    "classification": {
+     "content": "live_action",
+     "flat_ratio": 0.197,
+     "path_hint": false
+    },
+    "content": "live_action",
+    "audio_note": "Automatic: audio copied, the possible saving of 0.0% is below the 5% threshold",
+    "audio_plan": [
+     {
+      "position": 0,
+      "codec": "aac",
+      "title": "",
+      "action": "copy",
+      "reason": "already lossy",
+      "saved_bytes": 0
+     }
+    ],
+    "audio_estimate": {
+     "lossless": {
+      "saved_bytes": 0,
+      "saved_pct": 0.0
+     },
+     "transparent": {
+      "saved_bytes": 0,
+      "saved_pct": 0.0
+     }
+    },
+    "audio_offer": false,
+    "search": [
+     {
+      "encoder": "hevc_nvenc",
+      "config": "3 B-frames, middle reference",
+      "q": 24,
+      "reached_target": true,
+      "no_saving": false,
+      "score": {
+       "mean": 96.89,
+       "p1": 92.58,
+       "minimum": 90.62,
+       "frames": 2287
+      },
+      "sample_bytes": 74364402,
+      "trials": [
+       {
+        "q": 26,
+        "vmaf": 96.0,
+        "p1": 90.38,
+        "bytes": 57711051,
+        "passed": false
+       },
+       {
+        "q": 19,
+        "vmaf": 97.58,
+        "p1": 92.91,
+        "bytes": 99012243,
+        "passed": true
+       },
+       {
+        "q": 22,
+        "vmaf": 97.5,
+        "p1": 93.6,
+        "bytes": 91149373,
+        "passed": true
+       },
+       {
+        "q": 24,
+        "vmaf": 96.89,
+        "p1": 92.58,
+        "bytes": 74364402,
+        "passed": true
+       },
+       {
+        "q": 25,
+        "vmaf": 96.47,
+        "p1": 91.66,
+        "bytes": 65820163,
+        "passed": false
+       }
+      ]
+     },
+     {
+      "encoder": "hevc_nvenc",
+      "config": "5 B-frames, middle reference",
+      "q": 22,
+      "reached_target": true,
+      "no_saving": false,
+      "score": {
+       "mean": 96.81,
+       "p1": 92.3,
+       "minimum": 90.14,
+       "frames": 2287
+      },
+      "sample_bytes": 85834857,
+      "trials": [
+       {
+        "q": 24,
+        "vmaf": 96.18,
+        "p1": 90.74,
+        "bytes": 68419311,
+        "passed": false
+       },
+       {
+        "q": 22,
+        "vmaf": 96.81,
+        "p1": 92.3,
+        "bytes": 85834857,
+        "passed": true
+       },
+       {
+        "q": 23,
+        "vmaf": 96.56,
+        "p1": 91.72,
+        "bytes": 77744608,
+        "passed": false
+       }
+      ]
+     },
+     {
+      "encoder": "hevc_nvenc",
+      "config": "4 B-frames, each as reference",
+      "q": 23,
+      "reached_target": true,
+      "no_saving": false,
+      "score": {
+       "mean": 96.79,
+       "p1": 92.5,
+       "minimum": 90.66,
+       "frames": 2287
+      },
+      "sample_bytes": 80396119,
+      "trials": [
+       {
+        "q": 24,
+        "vmaf": 96.41,
+        "p1": 91.61,
+        "bytes": 70218023,
+        "passed": false
+       },
+       {
+        "q": 22,
+        "vmaf": 97.07,
+        "p1": 93.16,
+        "bytes": 89976816,
+        "passed": true
+       },
+       {
+        "q": 23,
+        "vmaf": 96.79,
+        "p1": 92.5,
+        "bytes": 80396119,
+        "passed": true
+       }
+      ]
+     },
+     {
+      "encoder": "hevc_nvenc",
+      "config": "3 B-frames, no temporal AQ",
+      "q": 24,
+      "reached_target": true,
+      "no_saving": false,
+      "score": {
+       "mean": 96.87,
+       "p1": 92.53,
+       "minimum": 90.57,
+       "frames": 2287
+      },
+      "sample_bytes": 74546280,
+      "trials": [
+       {
+        "q": 24,
+        "vmaf": 96.87,
+        "p1": 92.53,
+        "bytes": 74546280,
+        "passed": true
+       },
+       {
+        "q": 26,
+        "vmaf": 95.93,
+        "p1": 90.37,
+        "bytes": 57726611,
+        "passed": false
+       },
+       {
+        "q": 25,
+        "vmaf": 96.42,
+        "p1": 91.46,
+        "bytes": 65670941,
+        "passed": false
+       }
+      ]
+     },
+     {
+      "encoder": "hevc_nvenc",
+      "config": "no B-frames",
+      "q": 25,
+      "reached_target": true,
+      "no_saving": false,
+      "score": {
+       "mean": 96.84,
+       "p1": 92.63,
+       "minimum": 90.56,
+       "frames": 2287
+      },
+      "sample_bytes": 84695859,
+      "trials": [
+       {
+        "q": 24,
+        "vmaf": 97.04,
+        "p1": 92.9,
+        "bytes": 91996100,
+        "passed": true
+       },
+       {
+        "q": 26,
+        "vmaf": 96.53,
+        "p1": 91.97,
+        "bytes": 75336827,
+        "passed": false
+       },
+       {
+        "q": 25,
+        "vmaf": 96.84,
+        "p1": 92.63,
+        "bytes": 84695859,
+        "passed": true
+       }
+      ]
+     }
+    ],
+    "attempts": [],
+    "prediction": {
+     "encoder": "hevc_nvenc",
+     "config": "3 B-frames, middle reference",
+     "q": 24,
+     "predicted_size": 2385942343,
+     "predicted_saving_pct": 21.7,
+     "sample_vmaf": 96.89
+    },
+    "timing": {
+     "search_seconds": 1240.9
+    }
+   },
+   "source_size": 3049000000,
+   "output_size": 0,
+   "output_path": "",
+   "created": 1797835468.247085,
+   "started": 1797836706.29828,
+   "finished": 1797837957.9206383,
+   "kind": "test",
+   "content_label": "live action"
+  },
+  {
+   "id": 9676,
+   "path": "/[0d44b637]/[62cf59b9]/[e11547c7]/[fc933cc7]/[32252c44].mkv",
+   "root": "/[0d44b637]/[62cf59b9]",
+   "status": "skipped",
+   "progress": 1.0,
+   "message": "Dolby Vision is not supported yet; original kept so the dynamic metadata is not lost",
+   "options": {
+    "search_depth": "thorough",
+    "codec": "hevc",
+    "test_depth": "samples",
+    "test_group": "hevc · 2160p · DV · medium bitrate · original"
+   },
+   "detail": {
+    "test": {
+     "depth": "samples"
+    },
+    "source": {
+     "codec": "hevc",
+     "width": 3840,
+     "height": 2160,
+     "bit_depth": 10,
+     "fps": 23.976,
+     "duration": 3602.0,
+     "video_bitrate": 21489000,
+     "hdr": "dv",
+     "encoder_tag": "",
+     "audio_tracks": 1,
+     "subtitle_tracks": 3,
+     "attachments": 0,
+     "chapters": 2
+    }
+   },
+   "source_size": 9964000000,
+   "output_size": 0,
+   "output_path": "",
+   "created": 1797835468.2462971,
+   "started": 1797836705.2849998,
+   "finished": 1797836705.5048606,
+   "kind": "test",
+   "content_label": "live action"
+  },
+  {
+   "id": 9675,
+   "path": "/[0d44b637]/[62cf59b9]/[fa5dab22]/[064ae5e7]/[6b4daf4b].mkv",
+   "root": "/[0d44b637]/[62cf59b9]",
+   "status": "skipped",
+   "progress": 1.0,
+   "message": "Dolby Vision is not supported yet; original kept so the dynamic metadata is not lost",
+   "options": {
+    "search_depth": "thorough",
+    "codec": "hevc",
+    "test_depth": "samples",
+    "test_group": "hevc · 2160p · DV · high bitrate · original"
+   },
+   "detail": {
+    "test": {
+     "depth": "samples"
+    },
+    "source": {
+     "codec": "hevc",
+     "width": 3840,
+     "height": 2160,
+     "bit_depth": 10,
+     "fps": 23.976,
+     "duration": 3035.0,
+     "video_bitrate": 49298000,
+     "hdr": "dv",
+     "encoder_tag": "",
+     "audio_tracks": 2,
+     "subtitle_tracks": 1,
+     "attachments": 0,
+     "chapters": 6
+    }
+   },
+   "source_size": 20528000000,
+   "output_size": 0,
+   "output_path": "",
+   "created": 1797835468.245163,
+   "started": 1797836704.282869,
+   "finished": 1797836704.493374,
+   "kind": "test",
+   "content_label": "live action"
+  },
+  {
+   "id": 9673,
+   "path": "/[0d44b637]/[62cf59b9]/[ff2dbcc7]/[064ae5e7]/[d14adafc].mkv",
+   "root": "/[0d44b637]/[62cf59b9]",
+   "status": "done",
+   "progress": 1.0,
+   "message": "Test (samples): predicted 11% saving at q 24, VMAF 97.2",
+   "options": {
+    "search_depth": "thorough",
+    "codec": "hevc",
+    "test_depth": "samples",
+    "test_group": "hevc · 1080p · SDR · high bitrate · transcode"
+   },
+   "detail": {
+    "test": {
+     "depth": "samples"
+    },
+    "source": {
+     "codec": "hevc",
+     "width": 1920,
+     "height": 1080,
+     "bit_depth": 8,
+     "fps": 23.976,
+     "duration": 3060.0,
+     "video_bitrate": 10740000,
+     "hdr": "sdr",
+     "encoder_tag": "Lavc60.3.100 hevc_nvenc",
+     "audio_tracks": 1,
+     "subtitle_tracks": 0,
+     "attachments": 0,
+     "chapters": 0
+    },
+    "classification": {
+     "content": "live_action",
+     "flat_ratio": 0.088,
+     "path_hint": false
+    },
+    "content": "live_action",
+    "audio_note": "Automatic: audio copied, the possible saving of 0.0% is below the 5% threshold",
+    "audio_plan": [
+     {
+      "position": 0,
+      "codec": "dts",
+      "title": "",
+      "action": "copy",
+      "reason": "already lossy",
+      "saved_bytes": 0
+     }
+    ],
+    "audio_estimate": {
+     "lossless": {
+      "saved_bytes": 0,
+      "saved_pct": 0.0
+     },
+     "transparent": {
+      "saved_bytes": 0,
+      "saved_pct": 0.0
+     }
+    },
+    "audio_offer": false,
+    "search": [
+     {
+      "encoder": "hevc_nvenc",
+      "config": "3 B-frames, middle reference",
+      "q": 22,
+      "reached_target": true,
+      "no_saving": false,
+      "score": {
+       "mean": 97.42,
+       "p1": 92.45,
+       "minimum": 88.87,
+       "frames": 2448
+      },
+      "sample_bytes": 84350796,
+      "trials": [
+       {
+        "q": 26,
+        "vmaf": 95.82,
+        "p1": 89.07,
+        "bytes": 51997007,
+        "passed": false
+       },
+       {
+        "q": 19,
+        "vmaf": 97.9,
+        "p1": 92.5,
+        "bytes": 107034055,
+        "passed": true
+       },
+       {
+        "q": 22,
+        "vmaf": 97.42,
+        "p1": 92.45,
+        "bytes": 84350796,
+        "passed": true
+       },
+       {
+        "q": 24,
+        "vmaf": 96.74,
+        "p1": 91.01,
+        "bytes": 66845380,
+        "passed": false
+       },
+       {
+        "q": 23,
+        "vmaf": 97.11,
+        "p1": 91.81,
+        "bytes": 75459950,
+        "passed": false
+       }
+      ]
+     },
+     {
+      "encoder": "hevc_nvenc",
+      "config": "5 B-frames, middle reference",
+      "q": 22,
+      "reached_target": true,
+      "no_saving": false,
+      "score": {
+       "mean": 97.15,
+       "p1": 92.18,
+       "minimum": 88.1,
+       "frames": 2448
+      },
+      "sample_bytes": 82387259,
+      "trials": [
+       {
+        "q": 22,
+        "vmaf": 97.15,
+        "p1": 92.18,
+        "bytes": 82387259,
+        "passed": true
+       },
+       {
+        "q": 24,
+        "vmaf": 96.46,
+        "p1": 90.64,
+        "bytes": 64882442,
+        "passed": false
+       },
+       {
+        "q": 23,
+        "vmaf": 96.84,
+        "p1": 91.39,
+        "bytes": 73401753,
+        "passed": false
+       }
+      ]
+     },
+     {
+      "encoder": "hevc_nvenc",
+      "config": "4 B-frames, each as reference",
+      "q": 22,
+      "reached_target": true,
+      "no_saving": false,
+      "score": {
+       "mean": 97.27,
+       "p1": 92.29,
+       "minimum": 90.43,
+       "frames": 2448
+      },
+      "sample_bytes": 83908424,
+      "trials": [
+       {
+        "q": 22,
+        "vmaf": 97.27,
+        "p1": 92.29,
+        "bytes": 83908424,
+        "passed": true
+       },
+       {
+        "q": 24,
+        "vmaf": 96.57,
+        "p1": 90.67,
+        "bytes": 65531968,
+        "passed": false
+       },
+       {
+        "q": 23,
+        "vmaf": 96.94,
+        "p1": 91.57,
+        "bytes": 74406548,
+        "passed": false
+       }
+      ]
+     },
+     {
+      "encoder": "hevc_nvenc",
+      "config": "3 B-frames, no temporal AQ",
+      "q": 22,
+      "reached_target": true,
+      "no_saving": false,
+      "score": {
+       "mean": 97.42,
+       "p1": 92.45,
+       "minimum": 89.0,
+       "frames": 2448
+      },
+      "sample_bytes": 85050499,
+      "trials": [
+       {
+        "q": 22,
+        "vmaf": 97.42,
+        "p1": 92.45,
+        "bytes": 85050499,
+        "passed": true
+       },
+       {
+        "q": 24,
+        "vmaf": 96.74,
+        "p1": 91.06,
+        "bytes": 67347387,
+        "passed": false
+       },
+       {
+        "q": 23,
+        "vmaf": 97.11,
+        "p1": 91.79,
+        "bytes": 76071110,
+        "passed": false
+       }
+      ]
+     },
+     {
+      "encoder": "hevc_nvenc",
+      "config": "no B-frames",
+      "q": 24,
+      "reached_target": true,
+      "no_saving": false,
+      "score": {
+       "mean": 97.18,
+       "p1": 92.42,
+       "minimum": 88.59,
+       "frames": 2448
+      },
+      "sample_bytes": 80108914,
+      "trials": [
+       {
+        "q": 22,
+        "vmaf": 97.61,
+        "p1": 93.01,
+        "bytes": 98605763,
+        "passed": true
+       },
+       {
+        "q": 24,
+        "vmaf": 97.18,
+        "p1": 92.42,
+        "bytes": 80108914,
+        "passed": true
+       },
+       {
+        "q": 25,
+        "vmaf": 96.86,
+        "p1": 91.51,
+        "bytes": 71142898,
+        "passed": false
+       }
+      ]
+     }
+    ],
+    "attempts": [],
+    "prediction": {
+     "encoder": "hevc_nvenc",
+     "config": "no B-frames",
+     "q": 24,
+     "predicted_size": 3021231505,
+     "predicted_saving_pct": 10.7,
+     "sample_vmaf": 97.18
+    },
+    "timing": {
+     "search_seconds": 1223.1
+    }
+   },
+   "source_size": 3383000000,
+   "output_size": 0,
+   "output_path": "",
+   "created": 1797835468.2424827,
+   "started": 1797835468.5238225,
+   "finished": 1797836704.1268141,
+   "kind": "test",
+   "content_label": "live action"
+  }
+ ]
+}

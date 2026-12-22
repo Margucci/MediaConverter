@@ -57,7 +57,7 @@ def categorize(status: str, message: str) -> str:
 
 
 def resolution(width: int, height: int) -> str:
-    tall = height if width <= height * 2.5 else round(width * 9 / 16)  # letterboxed scope titles
+    tall = max(height, round(width * 9 / 16))  # a wide picture counts as the 16:9 frame it was cut from: 3840x1600 is 2160p
     return "2160p" if tall >= 1800 else "1080p" if tall >= 900 else "720p" if tall >= 650 else "SD"
 
 

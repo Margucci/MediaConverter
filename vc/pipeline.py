@@ -30,11 +30,16 @@ class Failed(Exception):
     """The conversion could not be completed. The original is untouched."""
 
 
+HDR_NAMES = {"hdr10": "HDR10", "hdr10plus": "HDR10+", "hlg": "HLG", "dv": "Dolby Vision"}
+
+
 def check_supported(info: MediaInfo, s: dict, test: bool = False) -> None:
     """Raise Skip (or Failed) when this file is not converted under these settings. The file itself is not read."""
     codec = s["codec"]
     if info.converted_by and not test:
         raise Skip(f"Already converted by MediaConverter {info.converted_by}")
+    if info.hdr != "sdr" and s.get("hdr_sources", "skip") != "convert":
+        raise Skip(f"{HDR_NAMES.get(info.hdr, 'HDR')} source; HDR is not converted, because the quality measure is not proven for HDR. Original kept")
     if dynamic.present(info):
         kind = dynamic.describe(info)
         if s["dynamic_hdr"] != "carry":
@@ -116,6 +121,8 @@ def source_facts(info: MediaInfo) -> dict:
         "fps": round(info.fps, 3), "duration": round(info.duration, 2), "video_bitrate": info.video_bitrate,
         "hdr": info.hdr, "encoder_tag": info.video_encoder, "audio_tracks": len(info.audio), "subtitle_tracks": len(info.subtitles),
         "attachments": info.attachments, "chapters": info.chapters,
+        # Set when the file stated a bitrate its size cannot hold, and the size was used instead.
+        **({"video_bitrate_stated": info.video_bitrate_stated} if info.video_bitrate_derived else {}),
     }
 
 
@@ -248,7 +255,7 @@ class Pipeline:
         started = time.time()
         samples = quality.extract_samples(info, self.workdir, config.SEARCH_SAMPLES.get(s["search_depth"], 6),
                                           float(s["sample_seconds"]), cancel=self.cancel)
-        sample_bytes = sum(os.path.getsize(p) for p in samples)
+        sample_bytes = sum(x.bytes for x in samples)  # the source bytes of the spans that are scored
 
         encoders = hardware.pick_encoders(codec, s["hardware"])
         if not s["cpu_fallback"] and len(encoders) > 1:
@@ -310,13 +317,13 @@ class Pipeline:
     def _check_supported(self, info: MediaInfo, codec: str) -> None:
         check_supported(info, {**self.s, "codec": codec}, self.test)
 
-    def _search(self, encoder: str, samples: list[str], info: MediaInfo, animation: bool, budget: float | None = None,
+    def _search(self, encoder: str, samples: list[quality.Sample], info: MediaInfo, animation: bool, budget: float | None = None,
                 hint: int | None = None):
         s = self.s
         target, floor = s["vmaf_target"] + s["sample_margin"], s["vmaf_floor"]
         cands = candidates(encoder, s["search_depth"], animation)
         trials_done = [0]
-        expected = (3 if hint is not None else 5) + 3 * (len(cands) - 1)
+        expected = 3 * len(cands)  # the first trial predicts the answer, so most configurations take about three
 
         def on_trial(cand: Candidate, trial):
             trials_done[0] += 1
@@ -324,8 +331,8 @@ class Pipeline:
                         message=f"{SPECS[encoder].label}: {cand.label}, q {trial.q} scored VMAF {trial.score.mean:.1f}")
 
         def on_step(cand: Candidate, q: int, phase: str, index: int, count: int):
-            # Scoring runs on the CPU, so the GPU is idle for most of a trial. Say which
-            # half is running so an idle GPU is not mistaken for a stall.
+            # Scoring runs on the CPU and takes most of a trial; the next sample is encoded
+            # meanwhile. "encoding" shows only while scoring waits for the encoder.
             within = (index + (0.5 if phase == "score" else 0.0)) / count
             doing = "encoding" if phase == "encode" else "scoring (VMAF, CPU)"
             self.report(progress=min(0.98, (trials_done[0] + within) / expected),
