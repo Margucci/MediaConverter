@@ -97,6 +97,19 @@ CREATE TABLE IF NOT EXISTS watch (
     options TEXT NOT NULL DEFAULT '{}',
     last_scan REAL
 );
+CREATE TABLE IF NOT EXISTS issues (      -- files whose result points at something the program should handle better
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    path TEXT NOT NULL,
+    kind TEXT NOT NULL,                  -- a key of issues.KINDS
+    message TEXT NOT NULL,
+    data TEXT NOT NULL DEFAULT '{}',     -- the figures behind the message
+    job INTEGER,                         -- the job that found it
+    version TEXT NOT NULL DEFAULT '',
+    created REAL NOT NULL,
+    dismissed REAL,                      -- when someone dismissed it
+    resolved REAL,                       -- when a later run of the file passed
+    UNIQUE(path, kind)
+);
 CREATE TABLE IF NOT EXISTS catalog (     -- what a Test bench scan read from each file's header
     path TEXT PRIMARY KEY,
     size INTEGER NOT NULL,
@@ -292,6 +305,37 @@ class Database:
 
     def requeue_interrupted(self) -> None:
         self._exec(f"UPDATE jobs SET status='queued', progress=0, message='' WHERE status IN ({','.join('?' * len(ACTIVE))})", ACTIVE)
+
+    # issues ---------------------------------------------------------------
+    def add_issue(self, path: str, kind: str, message: str, data: dict | None = None, job: int | None = None, version: str = "") -> None:
+        """Record an issue for a file. One entry per file and kind: a repeat replaces it and shows it again."""
+        self._exec("INSERT INTO issues(path, kind, message, data, job, version, created) VALUES(?,?,?,?,?,?,?) "
+                   "ON CONFLICT(path, kind) DO UPDATE SET message=excluded.message, data=excluded.data, job=excluded.job, "
+                   "version=excluded.version, created=excluded.created, dismissed=NULL, resolved=NULL",
+                   (path, kind, message, json.dumps(data or {}), job, version, time.time()))
+
+    def issues(self, open_only: bool = True) -> list[dict]:
+        sql = "SELECT * FROM issues" + (" WHERE dismissed IS NULL AND resolved IS NULL" if open_only else "") + " ORDER BY created DESC, id DESC"
+        rows = [dict(r) for r in self._exec(sql)]
+        for row in rows:
+            row["data"] = json.loads(row["data"])
+        return rows
+
+    def issue_count(self) -> int:
+        return self._exec("SELECT COUNT(*) FROM issues WHERE dismissed IS NULL AND resolved IS NULL").fetchone()[0]
+
+    def dismiss_issues(self, ids: list[int] | None = None) -> int:
+        """Dismiss the given entries, or every open one."""
+        now = time.time()
+        if ids is None:
+            return self._exec("UPDATE issues SET dismissed=? WHERE dismissed IS NULL AND resolved IS NULL", (now,)).rowcount
+        marks = ",".join("?" * len(ids))
+        return self._exec(f"UPDATE issues SET dismissed=? WHERE dismissed IS NULL AND resolved IS NULL AND id IN ({marks})", (now, *ids)).rowcount if ids else 0
+
+    def resolve_issues(self, path: str, before_job: int) -> int:
+        """A run of this file passed: close what earlier runs recorded for it."""
+        return self._exec("UPDATE issues SET resolved=? WHERE path=? AND resolved IS NULL AND (job IS NULL OR job<?)",
+                          (time.time(), path, before_job)).rowcount
 
     def record_saving(self, path: str, root: str, source_size: int, output_size: int) -> None:
         """Permanent record of a completed conversion. Not affected by clearing history or the ledger."""

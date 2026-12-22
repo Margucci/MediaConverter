@@ -7,11 +7,11 @@ import statistics
 import math
 import time
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 
-from .encoders import GPU_DECODE, Candidate, video_args
+from .encoders import FRACTIONAL, GPU_DECODE, Candidate, video_args
 from .probe import MediaInfo
-from .tools import FFMPEG_VMAF, FFPROBE, run, run_ffmpeg
+from .tools import FFMPEG_VMAF, FFPROBE, Cancelled, ToolError, run, run_encode_into_score, run_ffmpeg
 
 THREADS = max(1, (os.cpu_count() or 2))
 
@@ -112,14 +112,15 @@ class Sample:
     path: str
     start: float = 0.0   # seconds into the excerpt where the asked span begins
     bytes: int = 0       # source bytes of the asked span, plus the keyframe it decodes from
+    frames: int = 0      # pictures in the asked span, counted from the excerpt's packets (0 = not counted)
 
 
 def trim_filter(start: float) -> str:
     return f"trim=start={start:.6f}"
 
 
-def _span(path: str, length: float) -> tuple[float, int]:
-    """Where the last `length` seconds of an excerpt begin, and the source bytes from there."""
+def _span(path: str, length: float) -> tuple[float, int, int]:
+    """Where the last `length` seconds of an excerpt begin, the source bytes from there and the pictures in it."""
     out = run([FFPROBE, "-v", "error", "-select_streams", "v:0", "-show_entries", "packet=pts_time,duration_time,size,flags",
                "-of", "csv=p=0", path], timeout=120).stdout
     packets = []
@@ -135,31 +136,33 @@ def _span(path: str, length: float) -> tuple[float, int]:
             dur = 0.0
         packets.append((pts, dur, size, "K" in (parts[3] if len(parts) > 3 else "")))
     if not packets:
-        return 0.0, os.path.getsize(path)
+        return 0.0, os.path.getsize(path), 0
     packets.sort()
     end = packets[-1][0] + packets[-1][1]
     start = max(0.0, end - length)
     if start <= packets[0][0] + 0.001:
-        return 0.0, sum(p[2] for p in packets)
-    kept = sum(p[2] for p in packets if p[0] >= start - 0.0005)
+        return 0.0, sum(p[2] for p in packets), len(packets)
+    span = [p for p in packets if p[0] >= start - 0.0005]
     key = packets[0][2] if packets[0][3] else 0  # the encoded span opens with a keyframe of its own
-    return start, kept + key
+    return start, sum(p[2] for p in span) + key, len(span)
 
 
-def extract_samples(info: MediaInfo, workdir: str, count: int, length: float, cancel=None) -> list[Sample]:
-    """Cut short stream-copied excerpts of the primary video stream."""
+def extract_samples(info: MediaInfo, workdir: str, count: int, length: float, cancel=None, on_sample=None) -> list[Sample]:
+    """Cut short stream-copied excerpts of the primary video stream. `on_sample(done, count)` follows the work."""
     if info.duration <= length * count * 1.5:
         count = max(1, int(info.duration // (length * 2)))
     samples = []
-    for i, start in enumerate(sample_points(info.duration, count, length)):
+    points = sample_points(info.duration, count, length)
+    for i, start in enumerate(points):
+        if on_sample:
+            on_sample(i, len(points))
         out = os.path.join(workdir, f"sample_{i:02d}.mkv")
         # +genpts: AVI and other sources without presentation timestamps cannot be written to
         # Matroska as they are ("Can't write packet with unknown timestamp").
         run_ffmpeg(["-fflags", "+genpts", "-ss", f"{start:.3f}", "-i", info.path, "-t", f"{length:.3f}",
                     "-map", f"0:{info.v_index}", "-c", "copy", "-an", "-sn", "-dn", out], cancel=cancel)
         if os.path.getsize(out) > 0:
-            begin, span_bytes = _span(out, length)
-            samples.append(Sample(out, begin, span_bytes))
+            samples.append(Sample(out, *_span(out, length)))
     if not samples:
         raise RuntimeError("could not extract any sample from the source")
     return samples
@@ -169,9 +172,9 @@ def _as_sample(s) -> Sample:
     return s if isinstance(s, Sample) else Sample(s, 0.0, 0)
 
 
-def encode_video_only(src: str, dst: str, cand: Candidate, q: int, info: MediaInfo, cancel=None,
-                      start: float = 0.0) -> int:
-    va = video_args(cand, q, info)
+def encode_video_only(src: str, dst: str, cand: Candidate, q: float, info: MediaInfo, cancel=None,
+                      start: float = 0.0, measuring: bool = False) -> int:
+    va = video_args(cand, q, info, measuring=measuring)
     cmd = [*va.pre_input, "-i", src, "-map", "0:v:0"]
     filters = ([trim_filter(start)] if start else []) + va.filters
     if filters:
@@ -193,7 +196,7 @@ MEAN_PER_Q = 0.31
 P1_PER_Q = 0.67
 
 
-def predict_q(q: int, score: Score, target: float, floor: float,
+def predict_q(q: float, score: Score, target: float, floor: float,
               mean_per_q: float = MEAN_PER_Q, p1_per_q: float = P1_PER_Q) -> int:
     """The highest q that a trial's scores suggest will still pass."""
     return q + math.floor(min((score.mean - target) / mean_per_q, (score.p1 - floor) / p1_per_q))
@@ -211,18 +214,67 @@ def _slopes(trials: list) -> tuple[float, float]:
     return (min(1.5, mean) if mean >= 0.1 else MEAN_PER_Q), (min(3.0, p1) if p1 >= 0.15 else P1_PER_Q)
 
 
+def whole(q):
+    """23 for 23.0, 23.5 unchanged: quality levels are shown and stored without a needless decimal."""
+    return int(q) if float(q).is_integer() else float(q)
+
+
+def bitrate_profile(path: str) -> dict:
+    """Average and highest one-second video bitrate of a file, in Mb/s, from its packets. Empty when unreadable."""
+    try:
+        out = run([FFPROBE, "-v", "error", "-select_streams", "v:0", "-show_entries", "packet=pts_time,size",
+                   "-of", "csv=p=0", path], timeout=1800).stdout
+    except Exception:
+        return {}
+    return _profile(_packet_rows(out))
+
+
+def _packet_rows(text: str):
+    for line in text.splitlines():
+        parts = line.split(",")
+        try:
+            yield float(parts[0]), int(parts[1])
+        except (ValueError, IndexError):
+            continue
+
+
+def _profile(rows) -> dict:
+    """Average and highest one-second bitrate from (time in seconds, bytes) pairs."""
+    seconds: dict[int, int] = {}
+    total, first, last = 0, None, None
+    for pts, size in rows:
+        seconds[int(pts)] = seconds.get(int(pts), 0) + size
+        total += size
+        first = pts if first is None else min(first, pts)
+        last = pts if last is None else max(last, pts)
+    if not seconds or last is None or last <= first:
+        return {}
+    span = last - first
+    # The first and last second are usually partial, so they only count when nothing else does.
+    full = [v for k, v in seconds.items() if int(first) < k < int(last)] or list(seconds.values())
+    return {"avg_mbps": round(total * 8 / span / 1e6, 2), "peak_mbps": round(max(full) * 8 / 1e6, 2), "seconds": round(span, 1)}
+
+
 @dataclass
 class Trial:
-    q: int
+    q: float
     score: Score
     bytes: int
     passed: bool
+    peak_mbps: float | None = None   # highest one-second bitrate of the sample output (Test bench only)
+    avg_mbps: float | None = None
+
+    def to_dict(self) -> dict:
+        d = {"q": whole(self.q), "vmaf": round(self.score.mean, 2), "p1": round(self.score.p1, 2), "bytes": self.bytes, "passed": self.passed}
+        if self.peak_mbps is not None:
+            d.update(peak_mbps=self.peak_mbps, avg_mbps=self.avg_mbps)
+        return d
 
 
 @dataclass
 class SearchResult:
     candidate: Candidate
-    q: int | None           # None when no value in range met the target
+    q: float | None         # None when no value in range met the target
     score: Score | None
     sample_bytes: int
     trials: list[Trial]
@@ -230,30 +282,34 @@ class SearchResult:
     ceiling: bool = False    # stopped early: the encoder no longer spends more bits when asked for more quality
     encode_seconds: float = 0.0  # time spent encoding samples
     score_seconds: float = 0.0   # time spent measuring them
+    seconds: float = 0.0         # time the search took on the clock
+    step: float = 1.0            # smallest change of q that was tried
+    method: str = ""             # how samples were encoded and scored: "combined" or "separate"
 
     @property
     def reached(self) -> bool:
         return self.q is not None
 
     def to_dict(self) -> dict:
-        return {"encoder": self.candidate.encoder, "config": self.candidate.label, "q": self.q,
+        return {"encoder": self.candidate.encoder, "config": self.candidate.label, "q": None if self.q is None else whole(self.q),
                 "reached_target": self.reached, "no_saving": self.no_saving, "ceiling": self.ceiling,
                 "encode_seconds": round(self.encode_seconds, 1), "score_seconds": round(self.score_seconds, 1),
+                "seconds": round(self.seconds, 1), "step": self.step, "method": self.method,
+                **({"preset": self.candidate.preset} if self.candidate.preset else {}),
                 "score": self.score.to_dict() if self.score else None, "sample_bytes": self.sample_bytes,
-                "trials": [{"q": t.q, "vmaf": round(t.score.mean, 2), "p1": round(t.score.p1, 2),
-                            "bytes": t.bytes, "passed": t.passed} for t in self.trials]}
+                "trials": [t.to_dict() for t in self.trials]}
 
 
 def search(samples: list[str], cand: Candidate, info: MediaInfo, workdir: str,
            target: float, floor: float, q_lo: int | None = None, q_hi: int | None = None,
            q_start: int | None = None, on_trial=None, on_step=None, cancel=None,
-           max_bytes: float | None = None, hint: int | None = None, predict: bool = True) -> SearchResult:
+           max_bytes: float | None = None, hint: int | None = None, predict: bool = True,
+           half_steps: bool = False, state: dict | None = None, measuring: bool = False) -> SearchResult:
     """Search for the highest q (smallest output) whose samples meet the target.
 
     The result has q None when even the best quality in range misses the target.
-    `on_step(cand, q, phase, index, count)` is called before each sample is encoded
-    ("encode") and before it is scored ("score"), so callers can show progress
-    inside a trial.
+    `on_step(cand, q, done, count)` is called as a trial advances (`done` of `count`
+    units: frames, or half-samples), so callers can show progress inside a trial.
 
     `max_bytes` is the largest sample output that would still be worth keeping. A trial
     that misses the target while already above it ends the search: every setting with
@@ -272,11 +328,17 @@ def search(samples: list[str], cand: Candidate, info: MediaInfo, workdir: str,
     (see predict_q), inside the range not yet ruled out; from the fourth trial on the rest
     is halved. Without it, the search halves or strides as described above.
 
-    Within a trial the next sample is encoded while the previous one is scored, so the
-    encoder (usually the GPU) and the measurement (the CPU) run at the same time.
+    With `half_steps` (and an encoder that takes a fraction), the whole-number search is
+    followed by one more trial half a step above its answer, but only when the passing
+    trial and the failing trial one step above it, read as a straight line, say the half
+    step passes. Half a step moves the mean by about 0.15, so anything finer is noise.
+
+    `state` is shared by the searches of one job: {"method": "combined" | "separate"} and
+    what happened ("fallback": why the combined method was given up). See run_trial.
     """
     samples = [_as_sample(x) for x in samples]
     spec = cand.spec
+    state = state if state is not None else {}
     low = spec.q_min if q_lo is None else max(spec.q_min, q_lo)
     high = spec.q_max if q_hi is None else min(spec.q_max, q_hi)
     q = min(high, max(low, hint if hint is not None else spec.q_start if q_start is None else q_start))
@@ -284,17 +346,25 @@ def search(samples: list[str], cand: Candidate, info: MediaInfo, workdir: str,
     trials: list[Trial] = []
     best: Trial | None = None
     spent = {"encode": 0.0, "score": 0.0}
+    began = time.monotonic()
+    fine = half_steps and cand.encoder in FRACTIONAL
 
     def result(q_found, score, size, **flags) -> SearchResult:
-        return SearchResult(cand, q_found, score, size, trials, encode_seconds=spent["encode"], score_seconds=spent["score"], **flags)
+        return SearchResult(cand, q_found, score, size, trials, encode_seconds=spent["encode"], score_seconds=spent["score"],
+                            seconds=time.monotonic() - began, step=0.5 if fine else 1.0, method=state.get("method", "separate"), **flags)
 
-    while low <= high:
-        frames, total = run_trial(samples, cand, q, info, workdir, spent, on_step, cancel)
+    def attempt(at) -> Trial:
+        frames, total, rates = run_trial(samples, cand, at, info, workdir, spent, on_step, cancel, state=state, measuring=measuring)
         score = pool(frames)
-        trial = Trial(q, score, total, score.passes(target, floor))
+        trial = Trial(at, score, total, score.passes(target, floor), rates.get("peak_mbps"), rates.get("avg_mbps"))
         trials.append(trial)
         if on_trial:
             on_trial(cand, trial)
+        return trial
+
+    while low <= high:
+        trial = attempt(q)
+        score, total = trial.score, trial.bytes
         if not trial.passed and max_bytes is not None and total > max_bytes:
             return result(None, None, 0, no_saving=True)
         if not trial.passed and any(t.q > q and t.bytes >= total * (1 - CEILING_TOLERANCE) for t in trials[:-1]):
@@ -320,41 +390,148 @@ def search(samples: list[str], cand: Candidate, info: MediaInfo, workdir: str,
             q = (low + high) // 2
     if best is None:
         return result(None, None, 0)
+    above = next((t for t in trials if t.q == best.q + 1 and not t.passed), None)
+    if fine and above is not None and half_step_likely(best, above, target, floor):
+        half = attempt(best.q + 0.5)
+        if half.passed and half.bytes < best.bytes:
+            best = half
     return result(best.q, best.score, best.bytes)
 
 
-def run_trial(samples: list[Sample], cand: Candidate, q: int, info: MediaInfo, workdir: str, spent: dict,
-              on_step=None, cancel=None) -> tuple[list[float], int]:
-    """Encode and score every sample at q. Returns the frame scores and the output bytes.
+def half_step_likely(passed: Trial, failed: Trial, target: float, floor: float) -> bool:
+    """Whether the setting midway between a passing and a failing trial should pass, reading the two as a straight line."""
+    return (passed.score.mean + failed.score.mean) / 2 >= target and (passed.score.p1 + failed.score.p1) / 2 >= floor
 
-    Sample i+1 is encoded while sample i is scored. `spent` collects the time each side
-    took; the two overlap, so together they exceed the time the trial took.
+
+class PairingError(RuntimeError):
+    """The pictures that were scored are not the pictures that were encoded, one for one."""
+
+
+def run_trial(samples: list[Sample], cand: Candidate, q: float, info: MediaInfo, workdir: str, spent: dict,
+              on_step=None, cancel=None, state: dict | None = None, measuring: bool = False) -> tuple[list[float], int, dict]:
+    """Encode and score every sample at q. Returns the frame scores, the output bytes and, when measuring, the bitrates.
+
+    Two methods give the same kind of answer:
+
+      combined  One encoder process takes every sample in turn and writes one stream, which one
+                scoring process reads while it is produced. Two process starts per trial.
+      separate  One encoder process and one scoring process per sample, the next sample encoded
+                while the previous one is scored. Two process starts per sample.
+
+    The combined method is used when `state["method"]` asks for it and every sample's picture
+    count is known. Its result is only accepted when the pictures encoded, the pictures scored and
+    the pictures expected are the same number; otherwise, and after any tool error or stall, the
+    job goes back to the separate method for good and `state["fallback"]` says why.
     """
+    state = state if state is not None else {}
+    if state.get("method") == "combined" and all(s.frames > 0 for s in samples):
+        try:
+            return _trial_combined(samples, cand, q, info, workdir, spent, on_step, cancel, measuring)
+        except Cancelled:
+            raise
+        except (PairingError, ToolError, OSError, ValueError) as exc:
+            detail = (getattr(exc, "stderr", "") or "").strip().splitlines()
+            state["method"] = "separate"
+            state["fallback"] = f"{exc}" + (f" ({detail[-1][:300]})" if detail else "")
+            if state.get("on_fallback"):
+                state["on_fallback"](state["fallback"])
+    else:
+        state["method"] = "separate"
+    return _trial_separate(samples, cand, q, info, workdir, spent, on_step, cancel, measuring)
+
+
+def _segments(first_input: int, samples: list[Sample]) -> str:
+    """Filter chains that cut each sample to its span and join them into one picture sequence, ending in an open pad."""
+    chains = [f"[{first_input + i}:v:0]{trim_filter(s.start) + ',' if s.start else ''}setpts=PTS-STARTPTS[s{i}]" for i, s in enumerate(samples)]
+    return ";".join(chains) + ";" + "".join(f"[s{i}]" for i in range(len(samples))) + f"concat=n={len(samples)}:v=1:a=0"
+
+
+def _trial_combined(samples: list[Sample], cand: Candidate, q: float, info: MediaInfo, workdir: str, spent: dict,
+                    on_step, cancel, measuring: bool) -> tuple[list[float], int, dict]:
+    expected = sum(s.frames for s in samples)
+    joins, at = [], 0
+    for s in samples[:-1]:
+        at += s.frames
+        joins.append(at)
+    # Every sample is an input of its own, decoded on the CPU: one GPU decoder per input would
+    # not fit in the video memory of a small card.
+    va = video_args(cand, q, replace(info, gpu_decode=False), measuring=measuring, keyframes=joins)
+    encode = list(va.pre_input)
+    for s in samples:
+        encode += ["-i", s.path]
+    encode += ["-filter_complex", _segments(0, samples) + "".join("," + f for f in va.filters) + "[v]", "-map", "[v]",
+               *va.codec, "-fps_mode", "passthrough", "-an", "-sn", "-f", "matroska", "pipe:1"]
+
+    log = os.path.join(workdir, f"vmaf_{os.getpid()}_{abs(hash((cand.label, q, samples[0].path))) % 10**8}.json")
+    model = ":model=version=vmaf_4k_v0.6.1" if info.height >= 1800 or info.width >= 3200 else ""
+    retime = "settb=AVTB,setpts=N*40000,format=yuv420p10le"
+    # shortest: scoring ends with the shorter side, so a missing picture on either side shows in the count
+    graph = (f"[0:v:0]{retime}[d];{_segments(1, samples)},{retime}[r];"
+             f"[d][r]libvmaf=log_fmt=json:log_path={_esc(log)}:n_threads={THREADS}:n_subsample=1{model}:shortest=1")
+    score = [*(GPU_DECODE if info.gpu_measure else []), "-f", "matroska", "-i", "pipe:0"]
+    for s in samples:
+        score += ["-i", s.path]
+    score += ["-lavfi", graph, "-f", "null", "-"]
+
+    keep = os.path.join(workdir, "trial_stream.mkv") if measuring else None
+    progress = (lambda fraction: on_step(cand, q, int(fraction * expected), expected)) if on_step else None
+    began = time.monotonic()
+    try:
+        if on_step:
+            on_step(cand, q, 0, expected)
+        ran = run_encode_into_score(encode, score, expected, progress, cancel, keep)
+        with open(log) as fh:
+            data = json.load(fh)
+        rates = bitrate_profile(keep) if keep else {}
+    finally:
+        for path in (log, keep):
+            if path and os.path.exists(path):
+                os.remove(path)
+    took = time.monotonic() - began
+    spent["encode"] += took   # the two run together, so each took the whole trial
+    spent["score"] += took
+    frames = [f["metrics"]["vmaf"] for f in data.get("frames", []) if "vmaf" in f.get("metrics", {})]
+    if not (ran["encoded"] == len(frames) == expected):
+        raise PairingError(f"{ran['encoded']} pictures were encoded and {len(frames)} scored where {expected} were expected")
+    return frames, ran["bytes"], rates
+
+
+def _trial_separate(samples: list[Sample], cand: Candidate, q: float, info: MediaInfo, workdir: str, spent: dict,
+                    on_step, cancel, measuring: bool) -> tuple[list[float], int, dict]:
+    """Sample i+1 is encoded while sample i is scored. `spent` collects the time each side
+    took; the two overlap, so together they exceed the time the trial took."""
     n = len(samples)
     outs = [os.path.join(workdir, f"trial_{i:02d}.mkv") for i in range(n)]
 
     def encode(i: int) -> tuple[int, float]:
         t0 = time.monotonic()
-        size = encode_video_only(samples[i].path, outs[i], cand, q, info, cancel=cancel, start=samples[i].start)
+        size = encode_video_only(samples[i].path, outs[i], cand, q, info, cancel=cancel, start=samples[i].start,
+                                 **({"measuring": True} if measuring else {}))
         return size, time.monotonic() - t0
 
     frames: list[float] = []
     total = 0
+    peaks, seconds = [], 0.0
     with ThreadPoolExecutor(max_workers=1) as ahead:
         pending = ahead.submit(encode, 0)
         try:
             for i in range(n):
                 if on_step and not pending.done():
-                    on_step(cand, q, "encode", i, n)
+                    on_step(cand, q, 2 * i, 2 * n)
                 size, took = pending.result()
                 total += size
                 spent["encode"] += took
                 pending = ahead.submit(encode, i + 1) if i + 1 < n else None
                 if on_step:
-                    on_step(cand, q, "score", i, n)
+                    on_step(cand, q, 2 * i + 1, 2 * n)
                 t1 = time.monotonic()
                 frames += vmaf_frames(outs[i], samples[i].path, info, workdir, cancel=cancel, ref_start=samples[i].start)
                 spent["score"] += time.monotonic() - t1
+                if measuring:
+                    rates = bitrate_profile(outs[i])
+                    if rates:
+                        peaks.append(rates["peak_mbps"])
+                        seconds += rates["seconds"]
                 os.remove(outs[i])
         finally:
             if pending is not None:
@@ -365,4 +542,5 @@ def run_trial(samples: list[Sample], cand: Candidate, q: int, info: MediaInfo, w
             for out in outs:
                 if os.path.exists(out):
                     os.remove(out)
-    return frames, total
+    rates = {"peak_mbps": max(peaks), "avg_mbps": round(total * 8 / seconds / 1e6, 2)} if peaks and seconds else {}
+    return frames, total, rates

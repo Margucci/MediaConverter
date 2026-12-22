@@ -54,13 +54,19 @@ VERSION, CHANGELOG.md
 ## Run and test
 
 ```
-pip install -r requirements.txt pytest httpx
+pip install --require-hashes -r requirements.txt -r requirements-dev.txt
 pytest -q                                   # needs an ffmpeg with libx265 and libvmaf first on PATH
 VC_DATA_DIR=./data VC_MEDIA_ROOTS=/path/to/videos uvicorn vc.api:app --port 7645
 ```
 
-A new installation creates the account `username` / `password` and demands a new password at first
-sign-in. Details, the fast subsets and the hardware-only gaps are in docs/testing.md.
+A new installation creates the account `username` / `password` and demands a user name and a password of
+the owner's choosing at first sign-in. Details, the fast subsets and the hardware-only gaps are in
+docs/testing.md.
+
+Python packages are pinned with checksums. Edit `requirements.in` or `requirements-dev.in`, then
+regenerate on Python 3.12 with `pip-compile --generate-hashes --strip-extras --allow-unsafe
+--output-file=requirements.txt requirements.in` (and the same for the dev file). Dependabot proposes
+updates weekly as pull requests; `tests/test_dependencies.py` checks the files stay exact.
 
 ## Branches and releases
 
@@ -96,3 +102,12 @@ Release checklist:
 - User-supplied paths are checked with `api.checked()` (inside the media folders, resolved through links)
   before anything touches them. Commands are run as argument lists, never through a shell.
 - Never subsample frames with a `select` filter when measuring VMAF: it breaks frame pairing.
+- A result that means the program should change is recorded with `issues.record()` or, for a job that
+  goes on, `Pipeline.warn()`. Every kind is named once in `vc/issues.py` (`KINDS`). A damaged file or a
+  "nothing saved" result is not an issue.
+- Quality levels are numbers that may carry a half (`26.5`). Show them with `encoders.fmt_q()`; give an
+  encoder a fraction only when it is in `encoders.FRACTIONAL` and `hardware.half_steps()` says it acts on one.
+- Every NVENC command gets its level and maximum bitrate from `encoders.rate_limit()`. Never run NVENC
+  in CQ mode without a stated maximum: the driver then applies a low one of its own (docs/tuning.md).
+- Long ffmpeg steps go through `tools.run_ffmpeg` or `tools.run_encode_into_score`, which carry the
+  stall guard and cancellation. Do not start ffmpeg another way for work that can take minutes.

@@ -4,6 +4,7 @@ from fastapi.testclient import TestClient
 
 from vc import auth, config, log
 
+ADMIN_NAME = "keeper"   # the name the built-in account takes at its first sign-in
 ADMIN_PASSWORD = "correct horse battery"
 
 
@@ -32,14 +33,18 @@ def fresh(tmp_path, monkeypatch):
         handler.close()
 
 
-def sign_in(c, username=auth.DEFAULT_USER, password=ADMIN_PASSWORD):
+def sign_in(c, username=None, password=ADMIN_PASSWORD):
+    """Sign in. With no name given: the built-in account for the default password, the admin otherwise."""
+    if username is None:
+        username = auth.DEFAULT_USER if password == auth.DEFAULT_PASSWORD else ADMIN_NAME
     return c.post("/api/auth/login", json={"username": username, "password": password})
 
 
 @pytest.fixture()
 def client(fresh):
-    """Signed in as the admin, with the default password already replaced."""
+    """Signed in as the admin: the built-in account has taken its own name and password."""
     c, media = fresh
     assert sign_in(c, password=auth.DEFAULT_PASSWORD).status_code == 200
-    assert c.post("/api/auth/password", json={"current": auth.DEFAULT_PASSWORD, "new": ADMIN_PASSWORD}).status_code == 200
+    done = c.post("/api/auth/password", json={"current": auth.DEFAULT_PASSWORD, "new": ADMIN_PASSWORD, "username": ADMIN_NAME})
+    assert done.status_code == 200, done.text
     return c, media

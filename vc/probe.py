@@ -74,6 +74,7 @@ class MediaInfo:
     video_bitrate_derived: bool = False  # worked out as file size minus the audio whose bitrate was known
     video_bitrate_stated: int = 0        # what the file claimed, when that was more than the file could hold
     frames: int = 0
+    frames_derived: bool = False         # no frame count in the header: worked out from duration and frame rate
     hdr: str = "sdr"  # sdr | hdr10 | hdr10plus | hlg | dv
     dv_profile: int = 0
     dv_compat: int = 0  # base layer compatibility: 1 HDR10, 2 SDR, 4 HLG, 0 none
@@ -197,16 +198,19 @@ def probe(path: str) -> MediaInfo:
         total = info.size * 8 / info.duration
         info.video_bitrate = max(0, int(total - known_audio_bits))
         info.video_bitrate_derived = True
-    elif info.duration > 0 and info.size > 0 and info.video_bitrate * info.duration / 8 > info.size * 0.95:
-        # The stated bitrate accounts for (nearly) the whole file or more than it. Statistics tags
-        # copied from another release do this: 536 of 9,572 files in one library, up to 3.3 times
-        # the file size. Size and savings estimates would be wrong, so work it out from the size.
+    elif info.duration > 0 and info.size > 0 and (info.video_bitrate + known_audio_bits) * info.duration / 8 > info.size * 1.01:
+        # The stated video bitrate, with the audio whose bitrate is known, is more than the file
+        # holds. Statistics tags copied from another release do this: 536 of 9,572 files in one
+        # library, up to 3.3 times the file size. Size and savings estimates would be wrong, so
+        # work it out from the size. (A file that really is almost all video is left alone: an
+        # earlier rule, "more than 95% of the file", fired on 9 files of 16 where nothing was wrong.)
         total = info.size * 8 / info.duration
         info.video_bitrate_stated = info.video_bitrate
         info.video_bitrate = max(1, int(total - known_audio_bits))
         info.video_bitrate_derived = True
     if not info.frames and info.duration and info.fps:
         info.frames = int(round(info.duration * info.fps))
+        info.frames_derived = True
 
     if info.hdr != "dv":
         if info.color_transfer == "arib-std-b67":

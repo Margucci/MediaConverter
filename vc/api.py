@@ -15,7 +15,7 @@ from pydantic import BaseModel
 
 import threading
 
-from . import __version__, about, audio, audiocheck, auth, classify, config, dynamic, hardware, learn, log, scanner, telemetry, testbench
+from . import __version__, about, audio, audiocheck, auth, classify, config, dynamic, hardware, issues, learn, log, scanner, telemetry, testbench
 from .db import ACTIVE, FINISHED, Database
 from .probe import probe
 from .worker import Manager
@@ -43,6 +43,10 @@ async def lifespan(app: FastAPI):
                         "This value will not reset it again.", auth.DEFAULT_USER)
     log.log.info("Media Converter %s started. Encoders available: %s", __version__,
                  ", ".join(name for name, e in hardware.detect().items() if e["available"]) or "none")
+    # Whether each hardware encoder acts on half a step of its quality level: tested now, so the answer is
+    # in the log from the start. (CPU encoders are tested when one is first used.)
+    threading.Thread(target=lambda: [hardware.half_steps(n) for n, e in hardware.detect().items()
+                                     if e["available"] and e["vendor"] != "cpu"], name="vc-half-steps", daemon=True).start()
     manager = Manager(db)
     manager.start()
     sampler.start()
@@ -56,6 +60,9 @@ async def lifespan(app: FastAPI):
 app = FastAPI(title="MediaConverter", version=__version__, lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 
 
+# Other names this installation is reached by, as "host" or "host:port", comma separated. Only needed
+# behind a proxy that replaces the Host header with its own.
+PUBLIC_HOSTS = {h.strip().lower() for h in os.environ.get("VC_PUBLIC_HOSTS", "").split(",") if h.strip()}
 MAX_BODY = 1024 * 1024  # bytes; the largest real request is a settings import of a few kilobytes
 # Sent with every response. The page loads only its own files, cannot be framed by another site,
 # and a file is never treated as something other than its stated type.
@@ -89,9 +96,11 @@ async def gate(request: Request, call_next):
             return _refuse(413, f"Request refused: larger than {MAX_BODY // 1024} KB.")
         # A page on another site must not be able to act with this browser's session. The cookie is
         # SameSite=Strict already; this also refuses a request whose stated origin is another host.
+        # The origin is held against the Host header only. A forwarding header is not used: whoever sends
+        # the request can set it. A proxy that rewrites Host is named in VC_PUBLIC_HOSTS instead.
         origin = request.headers.get("origin")
-        hosts = {request.headers.get("host"), request.headers.get("x-forwarded-host")}
-        if origin and urlsplit(origin).netloc not in hosts:
+        hosts = {(request.headers.get("host") or "").lower(), *PUBLIC_HOSTS}
+        if origin and urlsplit(origin).netloc.lower() not in hosts:
             return _refuse(403, "Request refused: it did not come from this application's own page.")
     if (method, path) in auth.OPEN:
         return await call_next(request)
@@ -100,8 +109,9 @@ async def gate(request: Request, call_next):
         return _refuse(401, "Sign in to continue.", "signed_out")
     request.state.user = user
     if (method, path) not in auth.OWN:
-        if user["must_change"]:
-            return _refuse(403, "Set a new password before doing anything else.", "password_change_required")
+        if user["must_change"] or user["needs_username"]:
+            return _refuse(403, "Choose your user name and password before doing anything else." if user["needs_username"]
+                           else "Set a new password before doing anything else.", "password_change_required")
         if not auth.allowed(user, method, path):
             return _refuse(403, f"Your role ({user['role']}) cannot do this.", "forbidden")
     response = await call_next(request)
@@ -137,7 +147,8 @@ class SignIn(BaseModel):
 
 class NewPassword(BaseModel):
     current: str = ""
-    new: str = ""
+    new: str | None = None        # may be left out by the default account when only its name is still to be chosen
+    username: str | None = None   # the default account's own choice of name
 
 
 class UserIn(BaseModel):
@@ -196,10 +207,13 @@ def me(request: Request):
 @app.post("/api/auth/password")
 def change_password(body: NewPassword, request: Request):
     user = request.state.user
-    accounts.change_own_password(user["id"], body.current, body.new, keep_token=request.cookies.get(auth.COOKIE, ""),
-                                 address=_address(request))
-    log.log.info("Password changed: %s", user["username"])
-    return {"ok": True}
+    now = accounts.change_own_password(user["id"], body.current, body.new, keep_token=request.cookies.get(auth.COOKIE, ""),
+                                       address=_address(request), username=body.username)
+    if now["username"] != user["username"]:
+        log.log.info('Account set up: "%s" is now %s (%s)', user["username"], now["username"], now["role"])
+    else:
+        log.log.info("Password changed: %s", user["username"])
+    return {"ok": True, "user": now}
 
 
 @app.get("/api/users")
@@ -282,7 +296,8 @@ class PathIn(BaseModel):
 def summary(job: dict) -> dict:
     """Job without the bulky parts of its detail, for list views."""
     d = job["detail"]
-    slim = {k: d[k] for k in ("source", "content", "prediction", "result", "live", "audio_offer", "timing", "test", "health") if k in d}
+    slim = {k: d[k] for k in ("source", "content", "prediction", "result", "live", "audio_offer", "timing", "test", "health",
+                              "warnings", "needs_program_change") if k in d}
     return {**{k: v for k, v in job.items() if k != "detail"}, "detail": slim}
 
 
@@ -302,6 +317,7 @@ def system(refresh: bool = False):
     encoders = hardware.detect(force=refresh)
     return {"version": __version__, "encoders": encoders, "search_depths": _depths(encoders), "libvmaf": hardware.has_libvmaf(), "audio_metric": audiocheck.available(),
             "dynamic_tools_missing": dynamic.missing_tools(), "gpu_decode": hardware.gpu_decode(force=refresh),
+            "half_steps": hardware.half_step_report(force=refresh),
             "gpus": hardware.gpu_stats(), "media_roots": config.MEDIA_ROOTS, "running": manager.running_ids()}
 
 
@@ -310,6 +326,7 @@ def status():
     """Everything the dashboard polls, in one call."""
     system = sampler.snapshot()
     return {"stats": db.stats(), "ledger": db.ledger_stats(), "gpus": system["gpus"], "system": system, "settings": db.settings(),
+            "issues": db.issue_count(),
             "active": [db.get_job(i) for i in manager.running_ids()], "time": time.time()}
 
 
@@ -411,6 +428,7 @@ class TestSelect(BaseModel):
     depth: str = "samples"          # older clients: "full" means a share of 100
     seed: int | None = None         # from a preview, so the same set is queued
     options: dict = {}
+    compare: bool = False           # also search each file with the other sample method and encoder presets
 
 
 def _test_folders(paths: list[str]) -> list[str]:
@@ -423,7 +441,7 @@ def _test_request(body: TestSelect) -> tuple:
     share = body.full_share if body.full_share is not None else (100 if body.depth == "full" else 0)
     if not 0 <= share <= 100:
         raise HTTPException(400, "full_share must be between 0 and 100")
-    options = {"search_depth": "thorough", **job_options(body.options)}
+    options = {"search_depth": "thorough", **job_options(body.options), **({"test_compare": True} if body.compare else {})}
     return _test_folders(body.paths), max(1, min(body.count, 500)), share, options, body.seed
 
 
@@ -474,6 +492,30 @@ def tests_export(redact: bool = False):
 @app.post("/api/tests/clear")
 def tests_clear():
     return {"deleted": db.delete_jobs(("queued", *FINISHED), kind="test")}
+
+
+class IssueIds(BaseModel):
+    ids: list[int] | None = None   # None dismisses every open entry
+
+
+@app.get("/api/issues")
+def issue_list():
+    """Files whose result points at something the program should handle better. Every role may read it."""
+    return {"issues": issues.listing(db), "kinds": issues.KINDS, "advice": issues.ADVICE}
+
+
+@app.post("/api/issues/dismiss")
+def issue_dismiss(body: IssueIds, request: Request):
+    count = db.dismiss_issues(body.ids)
+    log.log.info("Issues dismissed by %s: %d", request.state.user["username"], count)
+    return {"dismissed": count}
+
+
+@app.get("/api/issues/export")
+def issue_export():
+    """The open entries with file and folder names replaced by codes, as a file to hand over."""
+    body = json.dumps(issues.export(db), indent=2)
+    return Response(body, media_type="application/json", headers=_download(f"mediaconverter-issues-{about.stamp()}.json"))
 
 
 @app.get("/api/savings")
@@ -696,8 +738,25 @@ def export_logs(redact: bool = False):
 
 
 if os.path.isdir(WEB_DIR):
+    def _page() -> Response:
+        """The page, with this version in the address of its script and style sheet.
+
+        A browser or a cache in front of the app may keep those two files for a long time. With the
+        version in their address, an upgraded app asks for addresses nothing has stored yet, and the
+        page itself is marked to be checked every time, so it never points at the old ones.
+        """
+        with open(os.path.join(WEB_DIR, "index.html"), encoding="utf-8") as fh:
+            html = fh.read()
+        for name in ("app.css", "app.js"):
+            html = html.replace(f'"{name}"', f'"{name}?v={__version__}"').replace(f'"/{name}"', f'"/{name}?v={__version__}"')
+        return Response(html, media_type="text/html", headers={"Cache-Control": "no-cache"})
+
     @app.get("/")
     def index():
-        return FileResponse(os.path.join(WEB_DIR, "index.html"))
+        return _page()
+
+    @app.get("/index.html")
+    def index_file():
+        return _page()
 
     app.mount("/", StaticFiles(directory=WEB_DIR), name="web")

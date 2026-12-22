@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import glob
+import os
 import threading
 import time
 from collections import deque
@@ -82,6 +83,65 @@ def _number(path: str, key: str | None = None, field: int = 1) -> int | None:
     return None
 
 
+HWMON = "/sys/class/hwmon"                      # host sensors; normally readable from inside a container
+THERMAL = "/sys/class/thermal"
+CPU_SENSORS = ("coretemp", "k10temp", "zenpower", "zenpower3", "cpu_thermal", "k8temp")
+PACKAGE_LABELS = ("package id", "tctl", "tdie")  # the processor as a whole, where the sensor names one
+
+
+def cpu_temperature() -> float | None:
+    """The processor's temperature in degrees Celsius, or None when the host exposes no reading.
+
+    Read from the kernel's own sensor drivers: the whole-processor reading where one is
+    labelled (Intel "Package id", AMD "Tctl" or "Tdie"), otherwise the hottest core. Falls
+    back to the kernel's x86 package thermal zone.
+    """
+    best: float | None = None
+    try:
+        chips = sorted(os.listdir(HWMON))
+    except OSError:
+        chips = []
+    for chip in chips:
+        base = os.path.join(HWMON, chip)
+        try:
+            with open(os.path.join(base, "name")) as fh:
+                if fh.read().strip() not in CPU_SENSORS:
+                    continue
+            inputs = sorted(n for n in os.listdir(base) if n.startswith("temp") and n.endswith("_input"))
+        except OSError:
+            continue
+        package, cores = [], []
+        for name in inputs:
+            value = _number(os.path.join(base, name))
+            if value is None or not 0 < value < 150_000:
+                continue
+            try:
+                with open(os.path.join(base, name.replace("_input", "_label"))) as fh:
+                    label = fh.read().strip().lower()
+            except OSError:
+                label = ""
+            (package if label.startswith(PACKAGE_LABELS) else cores).append(value / 1000)
+        for value in (package or cores):
+            best = value if best is None else max(best, value)
+    if best is None:
+        try:
+            zones = sorted(os.listdir(THERMAL))
+        except OSError:
+            zones = []
+        for zone in zones:
+            base = os.path.join(THERMAL, zone)
+            try:
+                with open(os.path.join(base, "type")) as fh:
+                    if fh.read().strip() != "x86_pkg_temp":
+                        continue
+            except OSError:
+                continue
+            value = _number(os.path.join(base, "temp"))
+            if value is not None and 0 < value < 150_000:
+                best = value / 1000 if best is None else max(best, value / 1000)
+    return None if best is None else round(best, 1)
+
+
 def _own_memory() -> int | None:
     """Memory charged to this container, without file cache the kernel can drop (the figure `docker stats` shows)."""
     for usage, stat, key in ((f"{CGROUP}/memory.current", f"{CGROUP}/memory.stat", "inactive_file"),
@@ -129,7 +189,7 @@ def _amd_gpus() -> list[dict]:
 class Sampler:
     def __init__(self):
         self._lock = threading.Lock()
-        self._latest: dict = {"cpu": None, "ram_used": 0, "ram_total": 0, "memory": None, "gpus": []}
+        self._latest: dict = {"cpu": None, "cpu_temp_c": None, "ram_used": 0, "ram_total": 0, "memory": None, "gpus": []}
         self._series = {name: _Series(seconds, count) for name, (seconds, count) in RANGES.items()}
         self._stop = threading.Event()
 
@@ -145,7 +205,7 @@ class Sampler:
         except OSError:
             last_total = last_idle = 0
         while not self._stop.wait(INTERVAL):
-            sample: dict = {"cpu": None, "ram_used": 0, "ram_total": 0, "memory": None, "gpus": []}
+            sample: dict = {"cpu": None, "cpu_temp_c": cpu_temperature(), "ram_used": 0, "ram_total": 0, "memory": None, "gpus": []}
             try:
                 total, idle = _cpu_times()
                 if total > last_total:

@@ -26,7 +26,9 @@ runs at full depth. None exist yet.
 | Samples scored on the exact asked length | `quality.extract_samples`, `trim_filter` | Stream-copied samples start at a keyframe and ran 1.37 to 1.48 times the asked length |
 | Search depths: Fast 1 configuration and 4 samples, Balanced 2 and 6, Extended 3 and 8, Thorough all and 10 | `encoders.py`, `config.SEARCH_SAMPLES` | See configurations below |
 | Default depth Balanced | `config.DEFAULTS` | 44 files: 26% less search time than Extended for output 1.2% larger on average (worst file 13%), no file lost |
-| Stop when output bytes stop growing | `quality.search` | 2160p files on 0.2.0 and 0.4.0 produced identical bytes below about q 19 (a bitrate ceiling near 16 to 21 Mb/s, also seen at 30 to 36 Mb/s on two 1080p files). Most likely the Main-tier level limit; 0.4.1 sets `-tier high`. Not yet confirmed on hardware |
+| Stop when output bytes stop growing | `quality.search`, `CEILING_TOLERANCE` 0.01 | 2160p files on 0.2.0 and 0.4.0 produced identical bytes below about q 19. Cause found on 0.5.0, see "NVENC bitrate ceiling" below. Since 0.6.0 a ceiling ends the search for the file and is listed under Issues |
+| Half a step tried only when predicted to pass | `quality.half_step_likely` | A half step moves the mean about 0.15 and the 1% low about 0.33 (half the per-step medians above), close to measurement noise, so it is tried once, after the whole-level answer, and only when the passing trial and the failing trial around it put the half step above both limits |
+| One encode and one scoring process per trial | `quality._trial_combined`, setting `sample_method` | 0.5.0 run: a fit over 51 searches put the fixed cost at about 2.5 s of wall time per sample, estimated 20% of search time at 2160p and up to 50% at 1080p. *Not yet measured on a GPU as built* |
 
 Time per trial on the test server with two jobs at once: about 70 s at 1080p and 200 to 270 s at 2160p.
 Before the 0.5.0 changes a 1080p file took 12 to 24 minutes to search at Thorough and a 2160p file 50 to
@@ -36,6 +38,76 @@ about half.
 
 GPU decoding passed its bit-exact self-test on the RTX 3050 and did not shorten the search: decoding is
 not the bottleneck. Neither the GPU encoder (about 45% busy) nor the CPU (about 30%) was saturated.
+
+## NVENC bitrate ceiling
+
+Measured on the RTX 3050 on 2026-12-21 with the image's own ffmpeg, one 60-second clip of a 2160p 10-bit
+SDR source (31.8 Mb/s), the app's arguments, configuration "3 B-frames, middle reference":
+
+| Arguments | q 26 | q 22 | q 17 | Level written |
+|---|---|---|---|---|
+| As in 0.5.0 (CQ mode, no maximum stated, `-tier high`) | 144 MB | 151 MB | 151 MB | |
+| `-maxrate 300M -bufsize 600M`, automatic level | | | 453 MB | 6.1 |
+| `-level 5 -maxrate 100M -bufsize 200M` | 155 MB | 261 MB | 453 MB | 5.0 |
+| Constant QP 22 / 17, for comparison | | 228 MB | 412 MB | |
+
+Conclusions: in CQ mode with no maximum stated the driver applies its own, about 20 Mb/s at 2160p24, and
+it already trims q 26. `-tier high` alone does nothing. Stating `-maxrate` and `-bufsize` removes it and
+keeps the same quality scale, so learned starting points stay usable (values learned at the ceiling
+excepted). A large maximum with an automatic level gets the stream labelled level 6.1, which players may
+refuse, so the level is stated too.
+
+In the 0.5.0 Test bench run (data/testbench-0.5.0-2026-12-22.json) 10 of 98 searches met the ceiling and
+7 of those failed. The cap scaled with picture size and frame rate at roughly 0.14 to 0.16 bits per pixel:
+about 21 Mb/s at 2160p24, 15 to 17 Mb/s at 1080p60, 1.4 Mb/s at 840x656. It therefore applies at every
+resolution, and 1% low figures measured near that rate before 0.6.0 are understated.
+
+| Value | Where | Basis |
+|---|---|---|
+| Up to 1080p: level 4.1, 50 Mb/s. Larger: level 5.1, 160 Mb/s; 5.2 / 240, 6.1 / 480, 6.2 / 800 only when picture size or frame rate needs it. High tier, buffer twice the maximum | `encoders.HEVC_LEVELS`, `rate_limit` | *Provisional.* The owner's choice: generous now (160 Mb/s is about 144 GB for two hours), to be replaced by measured need plus a buffer. Only level 5.0 with 100 Mb/s was run on hardware. Untested: level 4.1 on small pictures, 5.1 and above, AV1 NVENC, High-tier playback on the owner's players |
+| Test bench encodes: 300 Mb/s, automatic level | `encoders.MEASURING_MAX_MBPS` | So the limit cannot shape what is measured; those outputs are discarded, so the level label does not matter |
+| A header frame rate outside 1 to 300 is replaced by frame count over duration (else 30) before the level is chosen | `encoders.sane_fps` | Ceiling files in the 0.5.0 run stated 62.5, 200, 1000 and 1000 frames per second; the last two would have asked for a level no player takes. Rates up to 300 are believed and only raise the level |
+
+How the real limits get set: every Test bench set now includes the largest and the highest-bitrate file
+of each resolution, and each search and full encode records average and peak output bitrate
+(`detail.search[].trials[].peak_mbps`, `detail.attempts[].bitrate`). From a run on 0.6.0 or later, take
+the highest peak per resolution at the chosen quality level and add a buffer.
+
+## Half quality steps
+
+`-cq` of hevc_nvenc and av1_nvenc and `-crf` of libx265 are fractional in ffmpeg 8 (NVENC passes 1/256
+steps to the driver); libsvtav1, Quick Sync and VAAPI take whole numbers. Whether a given GPU and driver
+act on the fraction is tested at start-up by `hardware.half_steps`: a noisy 1280x720 clip is encoded at
+q 26, 26.5 and 27, and half steps are used only when the three sizes strictly descend. The log says
+"Half steps: possible with ..." or "Half steps: NOT possible with ...". With CPU x265 the sizes were
+2,476,885 / 2,178,752 / 1,632,787 bytes. *The result on the RTX 3050 is not known at release.*
+
+## Sample method: one process per trial
+
+On a synthetic clip with CPU x265 at q 24, joining the samples (combined) against one process per sample
+(separate): 567 frames both ways, bytes within 0.5%, mean VMAF 97.30 against 97.33, but 1% low 95.26
+against 94.06. Cause: the first frame of every separate process scores about 4 points lower (93.6 to 94.4
+against 98 to 99.5 for a forced keyframe inside a running encoder), and with few frames per sample those
+first frames are the 1% low. So the combined method reads the sample 1% low somewhat higher than every
+earlier version did. The whole-file check is unchanged; the possible cost is an extra retry.
+*Not measured on NVENC.* The Test bench option "Compare sample methods and presets" records both methods
+(and presets p6 and p5) for the same file in `detail.comparison`: use it before trusting or changing the
+sample margin.
+
+## Retry after a quality miss
+
+| Value | Where | Basis |
+|---|---|---|
+| Use a sampled trial that covers the miss by the shortfall plus 0.15 (mean) or 0.2 (1% low) | `pipeline.COVER_MEAN`, `COVER_P1`, `_next_attempt` | One 0.5.0 full-depth test: sample 1% low 92.19, whole file 91.96; the fixed two-step retry cost 20% more bytes (saving 19.9% predicted, 0.2% final) while another sampled configuration covered the miss at 1.6% more bytes. *Provisional: one file* |
+| Otherwise step = miss divided by the file's own slope, rounded up to the encoder's step, at most 4 | `_file_slopes`, `MAX_RETRY_STEPS` | Same file: 2.6 points of 1% low per step against the 0.67 median, so a fixed step is wrong in both directions |
+| Size change per step about 11%, used to predict a retry's saving | `pipeline.SIZE_PER_Q` | *Provisional.* Estimate; the retry is not encoded when its predicted saving is under the minimum |
+
+## Stalls and progress
+
+| Value | Where | Basis |
+|---|---|---|
+| A step with no change in frames, time or bytes for 600 s is stopped and retried once | `tools.STALL_SECONDS` (`VC_STALL_SECONDS`) | No stall has been observed; the "stuck" job of 2026-12-21 was a long search, not a hang. The value is a guard, not a measurement |
+| Search progress: extraction 4%, then each configuration fills by `1 - 0.62^trials` | `pipeline.EXTRACT_SHARE`, `TRIAL_DECAY` | About 3 trials per configuration since 0.5.0; a fixed count sat at 98% whenever a search ran long |
 
 ## NVENC HEVC configurations
 
@@ -74,7 +146,11 @@ from it.
 - Earlier transcodes are not skipped by default: they still saved 11 to 62%.
 - Stated video bitrates can be wrong. In 4 test files and 536 of 9,572 scanned library files the stated
   bitrate times the duration exceeded the file size, by up to 3.3 times. Since 0.5.0 such a bitrate is
-  replaced by one derived from the file size minus known audio.
+  replaced by one derived from the file size minus known audio. The 0.5.0 rule (over 95% of the file)
+  fired on 16 jobs of which 9 were files that really are almost all video; since 0.6.0 the stated figure
+  plus known audio must exceed the file by more than 1%, and a full encode measures the real figure.
+- Header frame figures can be wrong. 5 of 15 full-depth tests on 0.5.0 failed verification only because
+  the header's frame count or rate disagreed with the video. Since 0.6.0 the decoded count is the reference.
 
 ## HDR
 

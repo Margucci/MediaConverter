@@ -20,6 +20,9 @@ DEFAULTS: dict = {
     "search_depth": "balanced",      # fast | balanced | extended | thorough
     "learned_start": True,           # begin the quality search where similar earlier files ended
     "sample_seconds": 6,
+    "sample_method": "combined",     # combined | separate: one encoder and one scoring process per trial, or one of each per sample
+    "half_steps": True,              # try half a step of the quality level where the encoder is shown to act on it
+    "nvenc_preset": "p7",            # p5 | p6 | p7. Not offered in the UI: the Test bench comparison sets it per test
     "damaged_sources": "keep",       # keep | convert: what to do when the source's own data is damaged
     "min_savings_pct": 10.0,         # skip files whose predicted saving is below this
     "verify_subsample": 1,           # score every Nth frame in the full-file check
@@ -55,6 +58,7 @@ DEFAULTS: dict = {
 CHOICES: dict = {
     "codec": ("hevc", "av1"), "hardware": ("auto", "nvidia", "intel", "vaapi", "cpu"),
     "search_depth": ("fast", "balanced", "extended", "thorough"), "damaged_sources": ("keep", "convert"),
+    "sample_method": ("combined", "separate"), "nvenc_preset": ("p5", "p6", "p7"),
     "output_mode": ("directory", "replace"), "source_check": ("off", "quick", "thorough"),
     "queue_order": ("added", "savings"), "audio_mode": ("copy", "auto", "lossless", "transparent"),
     "hdr_sources": ("skip", "convert"), "dynamic_hdr": ("skip", "carry"),

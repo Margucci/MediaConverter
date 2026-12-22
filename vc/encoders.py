@@ -35,6 +35,11 @@ SPECS: dict[str, EncoderSpec] = {s.name: s for s in [
     EncoderSpec("libsvtav1", "av1", "cpu", 14, 45, 28, "CPU SVT-AV1"),
 ]}
 
+# Encoders whose quality level may be a fraction. NVENC takes it in steps of 1/256 and x265 as a real
+# number (both read from ffmpeg's source); whether a GPU acts on the fraction is tested at start-up
+# (hardware.half_steps). The others take whole numbers only.
+FRACTIONAL = ("hevc_nvenc", "av1_nvenc", "libx265")
+
 # Order in which hardware is preferred when several encoders work.
 VENDOR_PRIORITY = ["nvidia", "intel", "vaapi", "cpu"]
 
@@ -45,13 +50,56 @@ class Candidate:
     encoder: str
     label: str
     opts: tuple = field(default_factory=tuple)  # extra ffmpeg args specific to this candidate
+    preset: str = ""                            # NVENC preset when it is not the default (used by the Test bench comparison)
 
     @property
     def spec(self) -> EncoderSpec:
         return SPECS[self.encoder]
 
 
-def candidates(encoder: str, depth: str, animation: bool) -> list[Candidate]:
+NVENC_PRESET = "p7"
+
+
+def fmt_q(q) -> str:
+    """A quality level as text: 23 for a whole step, 23.5 for a half step."""
+    return f"{float(q):g}"
+
+
+# HEVC levels the encoder is told to use, lowest first: (name, largest picture in luma samples, largest
+# luma sample rate, High-tier bitrate limit in Mb/s). NVIDIA's encoder caps the bitrate by itself when
+# no maximum is stated (about 0.15 bits per pixel: 20 Mb/s at 2160p24, measured on an RTX 3050), and the
+# quality level stops having any effect there. Stating a maximum removes the cap; stating the level
+# keeps the stream labelled as something players accept (a 300 Mb/s maximum with an automatic level was
+# written as level 6.1). Nothing below 4.1 is used: every HEVC player handles it, and it has a High tier.
+HEVC_LEVELS = (("4.1", 2_228_224, 133_693_440, 50), ("5.1", 8_912_896, 534_773_760, 160),
+               ("5.2", 8_912_896, 1_069_547_520, 240), ("6.1", 35_651_584, 2_139_095_040, 480),
+               ("6.2", 35_651_584, 4_278_190_080, 800))
+MEASURING_MAX_MBPS = 300  # Test bench: high enough never to interfere, so the bitrate a file needs can be measured
+
+
+def sane_fps(info: MediaInfo) -> float:
+    """The frame rate, ignoring a header value no video has (some files state 1000 or 60000 fps)."""
+    fps = info.fps or 0.0
+    if 1.0 <= fps <= 300.0:
+        return fps
+    if info.frames and info.duration > 0 and 1.0 <= info.frames / info.duration <= 300.0:
+        return info.frames / info.duration
+    return 30.0
+
+
+def rate_limit(info: MediaInfo, measuring: bool = False) -> dict:
+    """The level and the maximum bitrate stated to the encoder for this picture size and frame rate."""
+    if measuring:
+        return {"level": "auto", "max_mbps": MEASURING_MAX_MBPS, "measuring": True}
+    pixels = max(1, info.width * info.height)
+    rate = pixels * sane_fps(info)
+    for name, max_pixels, max_rate, mbps in HEVC_LEVELS:
+        if pixels <= max_pixels and rate <= max_rate:
+            return {"level": name, "max_mbps": mbps}
+    return {"level": HEVC_LEVELS[-1][0], "max_mbps": HEVC_LEVELS[-1][3]}
+
+
+def candidates(encoder: str, depth: str, animation: bool, preset: str = "") -> list[Candidate]:
     """Configurations to compare, most likely winner first.
 
     depth: fast (1 candidate), balanced (2), extended (3), thorough (all).
@@ -111,6 +159,8 @@ def candidates(encoder: str, depth: str, animation: bool) -> list[Candidate]:
     else:
         raise ValueError(f"unknown encoder {encoder}")
     count = {"fast": 1, "balanced": 2, "extended": 3, "thorough": len(c)}.get(depth, 2)
+    if preset and preset != NVENC_PRESET and SPECS[encoder].vendor == "nvidia":
+        c = [Candidate(x.encoder, x.label, x.opts, preset) for x in c]
     return c[:count]
 
 
@@ -124,10 +174,15 @@ class VideoArgs:
     codec: list[str]       # encoder and its options
 
 
-def video_args(cand: Candidate, q: int, info: MediaInfo) -> VideoArgs:
-    """ffmpeg arguments for encoding the primary video stream in 10-bit."""
+def video_args(cand: Candidate, q: float, info: MediaInfo, measuring: bool = False, keyframes: list[int] | None = None) -> VideoArgs:
+    """ffmpeg arguments for encoding the primary video stream in 10-bit.
+
+    `measuring` (Test bench) states a bitrate maximum too high to matter, so the bitrate the file
+    needs can be read off the result. `keyframes` are frame numbers that must start a new,
+    self-contained group of pictures: the joins when several samples are encoded as one stream.
+    """
     enc = cand.encoder
-    gop = str(max(24, min(600, int(round((info.fps or 24) * 10)))))
+    gop = str(max(24, min(600, int(round(sane_fps(info) * 10)))))
     pre: list[str] = []
     vf: list[str] = []
     a: list[str] = ["-c:v:0", enc]
@@ -137,29 +192,38 @@ def video_args(cand: Candidate, q: int, info: MediaInfo) -> VideoArgs:
             # Decoded on the GPU and handed back as ordinary frames. A codec or profile the card
             # cannot decode falls back to the CPU decoder by itself, so every source still works.
             pre += GPU_DECODE
-        a += ["-preset", "p7", "-tune", "hq", "-rc", "vbr", "-cq", str(q), "-b:v", "0", "-pix_fmt", "p010le"]
+        a += ["-preset", cand.preset or NVENC_PRESET, "-tune", "hq", "-rc", "vbr", "-cq", fmt_q(q), "-b:v", "0", "-pix_fmt", "p010le"]
+        limit = rate_limit(info, measuring)
+        a += ["-maxrate", f"{limit['max_mbps']}M", "-bufsize", f"{2 * limit['max_mbps']}M"]
         if enc == "hevc_nvenc":
-            # High tier: the Main tier caps the bitrate at the level's limit (25 Mb/s at 2160p24), and
-            # demanding 2160p pictures need more than that to hold the 1% floor. Only the permitted
-            # maximum changes; the bitrate actually used is still set by the quality level.
+            # The stated maximum is what lifts the encoder's own cap (see HEVC_LEVELS). High tier is what
+            # permits it at these levels; the bitrate actually used is still set by the quality level.
             a += ["-profile:v", "main10", "-tier", "high"]
+            if limit["level"] != "auto":
+                a += ["-level", limit["level"]]
+        if keyframes:
+            a += ["-forced-idr", "1"]
     elif enc in ("hevc_qsv", "av1_qsv"):
-        a += ["-preset", "veryslow", "-global_quality", str(q), "-pix_fmt", "p010le"]
+        a += ["-preset", "veryslow", "-global_quality", str(int(q)), "-pix_fmt", "p010le"]
         if enc == "hevc_qsv":
             a += ["-profile:v", "main10"]
     elif enc in ("hevc_vaapi", "av1_vaapi"):
         pre += ["-vaapi_device", VAAPI_DEVICE]
         vf += ["format=p010", "hwupload"]
-        a += ["-rc_mode", "CQP", "-qp" if enc == "hevc_vaapi" else "-global_quality", str(q)]
+        a += ["-rc_mode", "CQP", "-qp" if enc == "hevc_vaapi" else "-global_quality", str(int(q))]
         if enc == "hevc_vaapi":
             a += ["-profile:v", "main10"]
     elif enc == "libx265":
-        a += ["-crf", str(q), "-pix_fmt", "yuv420p10le"]
+        a += ["-crf", fmt_q(q), "-pix_fmt", "yuv420p10le"]
+        if keyframes:
+            a += ["-forced-idr", "1"]
     elif enc == "libsvtav1":
-        a += ["-crf", str(q), "-pix_fmt", "yuv420p10le"]
+        a += ["-crf", str(int(q)), "-pix_fmt", "yuv420p10le"]
 
     a += list(cand.opts)
     a += ["-g", gop]
+    if keyframes:
+        a += ["-force_key_frames", "expr:" + "+".join(f"eq(n,{k})" for k in keyframes)]
     # Carry colour description through unchanged.
     for flag, value in (("-color_range", info.color_range), ("-colorspace", info.color_space),
                         ("-color_trc", info.color_transfer), ("-color_primaries", info.color_primaries)):
