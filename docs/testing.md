@@ -42,6 +42,7 @@ audio tests also need ffmpeg's libopus and the `zimtohrli` package from the requ
 | `tests/test_handled_warnings.py` | Which warnings reach the Issues list and which stay on the job | seconds |
 | `tests/test_step_load.py` | Average load per step, the step record, the processor in the export | seconds |
 | `tests/test_nvenc_preset.py` | p5 as default, the preset choice, older settings files | seconds |
+| `tests/test_database_threads.py` | Rows read and written by several threads through the one connection are always whole; claiming a job while pages read | seconds |
 
 The Dolby Vision tests need `dovi_tool` and `hdr10plus_tool`, which CI installs at pinned versions with
 checksums. Without them those tests skip. While changing code, run the fast files and the tests that
