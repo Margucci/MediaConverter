@@ -14,8 +14,8 @@ before it is kept.
 - GPU encoding on NVIDIA (NVENC), Intel (Quick Sync) and AMD (VAAPI). CPU encoding when no GPU encoder works, and as an optional fallback.
 - Audio, subtitles, fonts, chapters and metadata are carried over untouched by default. An optional automatic mode
   re-encodes a file's lossless audio only when the saving passes a threshold, and never touches Atmos, DTS:X or lossy tracks.
-  Re-encoded audio is measured against the source and the original track is kept if it fails.
-- Manual queue, watch folders and a schedule window, with selectable concurrency.
+  Re-encoded audio is measured against the source before the video is encoded, and the original track is kept if it fails.
+- Manual queue, watch folders and a schedule window. Analysis runs ahead of the encoder: up to five analyzed files wait to encode, one encodes, up to five wait to be verified, one is verified.
 - Every analyzed file is recorded, so scans never analyze or re-encode the same file twice.
 - Space saved is tracked per file, per library folder and per day.
 - HDR sources (HDR10, HLG, Dolby Vision, HDR10+) are skipped and left untouched: the quality measure is not proven for HDR.
@@ -25,7 +25,9 @@ before it is kept.
 - Test bench: scans the chosen folders, builds a test set that covers every combination of source traits, and measures it without changing anything.
 - Live system utilization on the dashboard: CPU temperature, a GPU, encoder and CPU timeline over 2 minutes to 24 hours with job stage markers, VRAM, and memory split into this app, ZFS cache and everything else.
 - Source health: damaged sources are detected during conversion and left untouched; quick and thorough health checks from the Library; container faults repaired by a verified rebuild without re-encoding.
-- Optional queue order by expected saving, and analysis of the next file while the current one encodes.
+- Optional queue order by expected saving.
+- A track a Matroska file cannot hold is named; a setting chooses between skipping the file (default), converting an audio track to FLAC, or leaving the track out.
+- NVIDIA encoder preset p5 by default, with p6 and p7 as a choice.
 - GPU decoding on NVIDIA, used only after a self-test shows it matches the CPU decoder bit for bit.
 - Statistics: totals, space saved per day and breakdowns by codec, resolution, dynamic range, content and folder, with a reset.
 - Learns from finished files: the quality search for a new file starts where similar earlier files ended, which saves trial encodes. The result is still measured per file.
@@ -39,14 +41,19 @@ before it is kept.
 |---|---|
 | Pipeline (analyze, sample, encode, verify, finalize) | Implemented, covered by automated tests on CPU encoders |
 | NVIDIA, Intel and AMD GPU encoding | HEVC on NVIDIA (NVENC) verified on real hardware. Intel, AMD and AV1 not yet tested on real hardware |
-| NVENC level and maximum bitrate (0.6.0) | Values taken from manual tests on an RTX 3050. Not yet run on hardware as built into the app |
-| Half quality steps (0.6.0) | Tested with the CPU encoder. On a GPU the app tests itself at start-up and logs the result |
-| One encode and one scoring run per trial (0.6.0) | Tested with CPU encoders. Speed and behaviour on a GPU not yet measured; falls back to the earlier method on any mismatch |
+| NVENC level and maximum bitrate (0.6.0) | Confirmed on an RTX 3050: no bitrate ceiling in 12 searches; measured peaks stay under the limits |
+| Half quality steps (0.6.0) | Confirmed on an RTX 3050 (chosen in 21 of 48 configurations). Other GPUs test themselves at start-up and log the result |
+| One encode and one scoring run per trial (0.6.0) | Confirmed on an RTX 3050 with HEVC NVENC: same scores, about a third less time per trial. Quick Sync and VAAPI not yet run |
+| Encode and verify queues (0.7.0) | Covered by automated tests on CPU encoders. Not yet run on a GPU or under a real library's load |
+| Every 3rd frame first in verification (0.7.0) | The 0.2 margin rests on CPU x265 output of public films. Not yet measured on NVENC output; each job records both results when every frame is scored |
+| Audio check before the encode (0.7.0) | Tested with Opus and FLAC from synthetic audio. Not yet run on real tracks |
+| NVENC preset p5 as default (0.7.0) | Measured on one 1080p file on an RTX 3050 and on samples of 11 files. 2160p speed and AV1 not measured |
+| Tracks Matroska cannot hold (0.7.0) | Tested on a generated FLV file with Nellymoser audio. Not yet run on real files |
 | HDR10, HLG, Dolby Vision and HDR10+ sources | Not converted. These files are skipped and left untouched. The carry-over code is kept, unused, until an HDR quality measure exists |
 | Interlaced and 12-bit sources | Not supported. These files are skipped and left untouched |
 | Test bench | Implemented, covered by automated tests on CPU encoders |
 | Source health check and repair | Implemented, covered by automated tests on generated faults. Not yet run on real damaged files |
-| Queue order by expected saving, look-ahead analysis | Implemented, covered by automated tests. Not yet run on a real library |
+| Queue order by expected saving | Implemented, covered by automated tests. Not yet run on a real library |
 | GPU decoding (NVIDIA) | On by default. Guarded by a self-test at run time. Not yet tested on real hardware |
 | Quality measurement (VMAF) | Runs on the CPU. The bundled ffmpeg builds do not include the CUDA version of VMAF |
 | Statistics and learned search start | Implemented, covered by automated tests. The learned start has not yet run on a real library |
@@ -59,15 +66,20 @@ before it is kept.
 ## How a file is processed
 
 1. **Analyze.** ffprobe reads the streams. Unsupported sources (HDR of any kind, interlaced, 12-bit) and files
-   this app already produced are skipped. Content is classified as animation or live action.
+   this app already produced are skipped. Content is classified as animation or live action. Audio that
+   is to be re-encoded is encoded on its own and measured here, before any video work.
 2. **Sample.** Short excerpts are cut from across the file. Each candidate encoder configuration is run at
    several quality levels and scored with VMAF. The search keeps the smallest setting whose mean VMAF and
    worst-1% VMAF both meet the target, in half steps where the encoder acts on them. If the predicted
-   saving is below the threshold, the file is skipped.
-3. **Encode.** The whole file is encoded with the chosen settings.
+   saving is below the threshold, the file is skipped. A long file whose samples were a close call gets
+   25 more samples before the encode.
+3. **Encode.** The whole file is encoded with the chosen settings. One file encodes at a time; analyzed
+   files wait in a line of at most five.
 4. **Verify.** Structure (duration, resolution, frame rate, frame count, every track, attachments, chapters,
    HDR signalling) and whole-file VMAF are checked. Frame count and rate are held against what the source
-   decoded to, not against its header. A quality miss triggers a retry sized to the miss.
+   decoded to, not against its header. Close calls and retries are scored on every 3rd frame first and on
+   every frame only when that result is within 0.2 of a limit. A quality miss triggers a retry sized to
+   the miss. One file is verified at a time while the next one encodes.
 5. **Finalize.** Only a fully verified, smaller output is moved into place. Otherwise the original is kept
    and the reason is recorded.
 

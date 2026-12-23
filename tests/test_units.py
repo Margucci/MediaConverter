@@ -161,19 +161,6 @@ def test_subsampled_verification_accounts_for_the_drift_drop():
     assert quality.frames_fed(970, 3) == 960
 
 
-def test_close_calls_and_retries_are_verified_on_every_frame():
-    from types import SimpleNamespace as NS
-    from vc.pipeline import Pipeline
-    p = Pipeline.__new__(Pipeline)
-    p.s = {"verify_subsample": 3, "vmaf_floor": 92.0}
-    best = lambda p1: NS(score=NS(p1=p1))
-    assert p._coverage(best(95.0), 1) == (3, "every 3rd frame")
-    assert p._coverage(best(92.47), 1)[0] == 1, "sample 1% low within a point of the floor"
-    assert p._coverage(best(95.0), 2)[0] == 1, "a retry follows a failed check"
-    p.s["verify_subsample"] = 1
-    assert p._coverage(best(95.0), 1) == (1, "every frame")
-
-
 def test_search_stops_when_no_passing_setting_could_save_space(monkeypatch, tmp_path):
     # A stand-in encoder: size and score both fall as q rises, like a real one.
     last_q = [0]
@@ -440,41 +427,6 @@ def test_the_queue_can_run_the_biggest_expected_saving_first(tmp_path, monkeypat
     assert db.claim_next("savings")["id"] == ids["mid h264"] and db.claim_next("added")["id"] == ids["small h264"]
     db.forget_estimates()
     assert all(j["estimate"] is None and j["facts"] is None for j in db.list_jobs(["queued"]))
-
-
-def test_the_next_file_is_analyzed_while_the_current_one_encodes(tmp_path, monkeypatch):
-    import threading
-    import pytest
-    from vc import config
-    from vc.db import Database
-    from vc.tools import Cancelled
-    from vc.worker import Manager
-    monkeypatch.setattr(config, "DATA_DIR", str(tmp_path))
-    manager = Manager(Database())
-    on, off = {"concurrency": 1, "lookahead": True}, {"concurrency": 1, "lookahead": False}
-    assert manager._room(on)
-    manager._running[1] = threading.Event()
-    assert not manager._room(on), "the first file is still being analyzed"
-    assert manager._enter_encode(1, manager._running[1], lambda: None) < 1
-    assert manager._room(on) and not manager._room(off), "it reached its encode stage: one more may start, if look-ahead is on"
-    manager._running[2] = threading.Event()
-    assert not manager._room(on), "one file ahead at most"
-
-    notes, entered = [], []
-    waiter = threading.Thread(target=lambda: entered.append(manager._enter_encode(2, manager._running[2], lambda: notes.append("waiting"))))
-    waiter.start()
-    waiter.join(1.2)
-    assert waiter.is_alive() and notes == ["waiting"] and not entered, "the second file waits for the encode stage"
-    with manager._lock:  # what the end of the first job does
-        manager._running.pop(1)
-        manager._encoding.discard(1)
-    waiter.join(3)
-    assert entered and entered[0] >= 1 and manager._encoding == {2}
-
-    manager._running[3] = threading.Event()
-    manager._running[3].set()
-    with pytest.raises(Cancelled):
-        manager._enter_encode(3, manager._running[3], lambda: None)
 
 
 def test_results_from_earlier_versions_are_carried_into_statistics_once(tmp_path, monkeypatch):

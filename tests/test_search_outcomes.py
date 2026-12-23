@@ -127,7 +127,8 @@ def test_audio_that_matroska_cannot_hold_is_refused_before_any_measuring(env, mo
     src = source(media, "clip.flv", video=("-c:v", "flv"), audio=("-c:a", "nellymoser", "-ar", "22050", "-ac", "1"))
     db, job = run_job(src, out)
     assert job["status"] == "skipped", job["message"]
-    assert "cannot be written to a Matroska file" in job["message"] and "nellymoser" in job["message"]
+    assert "Cannot be written to a Matroska file" in job["message"] and "nellymoser" in job["message"]
+    assert "audio track 1 (NELLYMOSER)" in job["message"], "since 0.7.0 the track in the way is named"
     assert db.issue_count() == 0, "an unsupported file is not something the program should be changed for"
 
 

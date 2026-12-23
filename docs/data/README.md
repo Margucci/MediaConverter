@@ -8,6 +8,8 @@ Results of Test bench runs on the owner's library, kept so that tuning can be ch
 | `testbench-0.4.0.json` | 0.4.0 | 50 files, Thorough, samples only (30 done, 18 failed, 2 cancelled) | Run before HDR was excluded; about a third of the files are HDR |
 | `testbench-0.5.0-2026-12-22.json` | 0.5.0 | 100 files from a scan of 28,071, Balanced, 15 at full depth (83 done, 17 failed) | SDR only. Run before the NVENC maximum was stated: 10 searches met the bitrate ceiling. 5 full-depth tests failed on header frame figures. `coverage` holds the trait combinations of the whole scan |
 
+| `testbench-0.6.0-2026-12-22.json` | 0.6.0 | 14 files, all at full depth with the comparison of sample methods and presets, preset p7 (10 done, 2 failed, 2 skipped) | First run with the stated NVENC maximum: no ceiling. The two failures and two skips are the cases 0.7.0 changes: a variable frame rate source, samples that missed only the margin, and two files with an audio track Matroska cannot hold |
+
 Each entry in `tests` is one job. `detail.search.trials` lists every trial encode: configuration, quality
 level `q`, sample bytes, VMAF mean and 1% low. `detail.classification` holds the detector's measurements,
 `detail.source` the header facts, `detail.timing` the time spent. `content_label` (animation or live

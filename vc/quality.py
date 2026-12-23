@@ -9,7 +9,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, replace
 
-from .encoders import FRACTIONAL, GPU_DECODE, Candidate, video_args
+from .encoders import FRACTIONAL, GPU_DECODE, NVENC_PRESET, Candidate, video_args
 from .probe import MediaInfo
 from .tools import FFMPEG_VMAF, FFPROBE, Cancelled, ToolError, run, run_encode_into_score, run_ffmpeg
 
@@ -147,8 +147,13 @@ def _span(path: str, length: float) -> tuple[float, int, int]:
     return start, sum(p[2] for p in span) + key, len(span)
 
 
-def extract_samples(info: MediaInfo, workdir: str, count: int, length: float, cancel=None, on_sample=None) -> list[Sample]:
-    """Cut short stream-copied excerpts of the primary video stream. `on_sample(done, count)` follows the work."""
+def extract_samples(info: MediaInfo, workdir: str, count: int, length: float, cancel=None, on_sample=None,
+                    prefix: str = "sample") -> list[Sample]:
+    """Cut short stream-copied excerpts of the primary video stream. `on_sample(done, count)` follows the work.
+
+    The excerpts are spread evenly, so another `count` gives other places in the file: 25 never
+    coincides with the 4, 6, 8 or 10 of the search depths. `prefix` keeps the two sets apart on disk.
+    """
     if info.duration <= length * count * 1.5:
         count = max(1, int(info.duration // (length * 2)))
     samples = []
@@ -156,7 +161,7 @@ def extract_samples(info: MediaInfo, workdir: str, count: int, length: float, ca
     for i, start in enumerate(points):
         if on_sample:
             on_sample(i, len(points))
-        out = os.path.join(workdir, f"sample_{i:02d}.mkv")
+        out = os.path.join(workdir, f"{prefix}_{i:02d}.mkv")
         # +genpts: AVI and other sources without presentation timestamps cannot be written to
         # Matroska as they are ("Can't write packet with unknown timestamp").
         run_ffmpeg(["-fflags", "+genpts", "-ss", f"{start:.3f}", "-i", info.path, "-t", f"{length:.3f}",
@@ -295,7 +300,7 @@ class SearchResult:
                 "reached_target": self.reached, "no_saving": self.no_saving, "ceiling": self.ceiling,
                 "encode_seconds": round(self.encode_seconds, 1), "score_seconds": round(self.score_seconds, 1),
                 "seconds": round(self.seconds, 1), "step": self.step, "method": self.method,
-                **({"preset": self.candidate.preset} if self.candidate.preset else {}),
+                **({"preset": self.candidate.preset or NVENC_PRESET} if self.candidate.spec.vendor == "nvidia" else {}),
                 "score": self.score.to_dict() if self.score else None, "sample_bytes": self.sample_bytes,
                 "trials": [t.to_dict() for t in self.trials]}
 

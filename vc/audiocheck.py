@@ -54,21 +54,26 @@ def _decode(args: list[str], timeout: float = 900) -> bytes:
     return proc.stdout
 
 
-def _md5(path: str, pos: int) -> str:
-    out = _decode(["-i", path, "-map", f"0:a:{pos}", "-c:a", "pcm_s32le", "-f", "md5", "-"])
+def _spec(pos: int, stream: str | None) -> str:
+    """The track to read: `stream` when the caller names it ("0:3", "0:a:0"), otherwise audio track `pos`."""
+    return stream or f"0:a:{pos}"
+
+
+def _md5(path: str, stream: str) -> str:
+    out = _decode(["-i", path, "-map", stream, "-c:a", "pcm_s32le", "-f", "md5", "-"])
     return out.decode(errors="replace").strip()
 
 
-def check_flac(source: str, output: str, pos: int) -> dict:
+def check_flac(source: str, output: str, pos: int, source_stream: str | None = None, output_stream: str | None = None) -> dict:
     """Bit-exact comparison of the decoded audio."""
     try:
-        same = _md5(source, pos) == _md5(output, pos)
+        same = _md5(source, _spec(pos, source_stream)) == _md5(output, _spec(pos, output_stream))
     except (ToolError, subprocess.TimeoutExpired) as exc:
         return {"ok": False, "detail": f"could not be compared ({exc})"}
     return {"ok": same, "detail": "bit-exact, decoded MD5 matches" if same else "decoded audio differs from the source"}
 
 
-def _windows(path: str, pos: int, starts: list[float], channels: int) -> list:
+def _windows(path: str, stream: str, starts: list[float], channels: int) -> list:
     """Decode the given windows of one track in a single pass, trimmed by timestamp.
 
     Trimming by timestamp (rather than seeking, or counting samples) respects a track
@@ -81,7 +86,7 @@ def _windows(path: str, pos: int, starts: list[float], channels: int) -> list:
     import numpy as np
 
     n = len(starts)
-    graph = f"[0:a:{pos}]aresample={RATE},asplit={n}" + "".join(f"[s{i}]" for i in range(n)) + ";"
+    graph = f"[{stream}]aresample={RATE},asplit={n}" + "".join(f"[s{i}]" for i in range(n)) + ";"
     graph += "".join(f"[s{i}]atrim=start={t:.6f}:duration={WINDOW_SECONDS:.6f},asetpts=PTS-STARTPTS[w{i}];" for i, t in enumerate(starts))
     graph += "".join(f"[w{i}]" for i in range(n)) + f"concat=n={n}:v=0:a=1[o]"
     raw = _decode(["-i", path, "-filter_complex", graph, "-map", "[o]", "-f", "f32le", "-"], timeout=3600)
@@ -103,7 +108,8 @@ def _lag(a, b, limit: int) -> int:
     return 0 if corr[0] >= 0.98 * window[best + limit] else best
 
 
-def check_opus(source: str, output: str, pos: int, channels: int, duration: float) -> dict:
+def check_opus(source: str, output: str, pos: int, channels: int, duration: float,
+               source_stream: str | None = None, output_stream: str | None = None) -> dict:
     """Perceptual, level and sync comparison on sampled windows."""
     try:
         import numpy as np
@@ -117,7 +123,8 @@ def check_opus(source: str, output: str, pos: int, channels: int, duration: floa
     lags: list[float] = []
     try:
         starts = sample_points(duration, WINDOWS, WINDOW_SECONDS)
-        for ref, out in zip(_windows(source, pos, starts, channels), _windows(output, pos, starts, channels)):
+        for ref, out in zip(_windows(source, _spec(pos, source_stream), starts, channels),
+                            _windows(output, _spec(pos, output_stream), starts, channels)):
             n = min(len(ref), len(out))
             if n < RATE:  # less than a second in common: nothing meaningful to score
                 continue
@@ -160,7 +167,18 @@ def check_opus(source: str, output: str, pos: int, channels: int, duration: floa
             "mos_mean": round(mean, 3), "mos_worst": round(worst, 3), "level_db": round(level_diff, 2), "offset_ms": round(offset, 2)}
 
 
-def check(action: str, source: str, output: str, pos: int, channels: int, duration: float) -> dict:
+def check(action: str, source: str, output: str, pos: int, channels: int, duration: float,
+          source_stream: str | None = None, output_stream: str | None = None, decoded_lossy: bool = False) -> dict:
+    """Measure one re-encoded track against the source track.
+
+    `source_stream` and `output_stream` name the tracks when they are not audio track `pos` of
+    both files (a track encoded on its own, or a source that had tracks left out).
+    `decoded_lossy`: the source track is a lossy one that was decoded and packed as FLAC because
+    it cannot be copied. A lossy decoder's output is not whole numbers, so the FLAC can differ
+    from it in the last bits; when it is not bit-exact it is measured like a lossy track instead.
+    """
     if action == "flac":
-        return check_flac(source, output, pos)
-    return check_opus(source, output, pos, channels, duration)
+        result = check_flac(source, output, pos, source_stream, output_stream)
+        if result["ok"] or not decoded_lossy:
+            return result
+    return check_opus(source, output, pos, channels, duration, source_stream, output_stream)

@@ -13,7 +13,8 @@ keep the picture visually indistinguishable from the source, converts, verifies,
 - Docker image for TrueNAS Community Edition (25.10 now, 27 later), published on GHCR by GitHub Actions.
 - GPU acceleration for NVIDIA, Intel and AMD. The owner's server has an RTX 3050 (HEVC encode, no AV1
   encode), about 500 GB of RAM and ZFS. AV1 encode can be tested on a separate RTX 4080 Super machine.
-- One GPU. The number of simultaneous files is a setting, default 1.
+- One GPU. How many files are analyzed at once is a setting, default 1; one file encodes and one is
+  verified at a time (see Queues).
 - Standalone Windows and macOS versions are wanted eventually, after the Docker version is complete. Not started.
 
 ## Conversion
@@ -35,8 +36,29 @@ keep the picture visually indistinguishable from the source, converts, verifies,
   program, unused, until a trustworthy HDR quality measure exists. The hidden setting `hdr_sources`
   (`skip` | `convert`) exists so the tests keep that code working.
 - CPU encoding as a fallback is off by default.
+- NVENC preset p5 is the standard (decided from a measurement: 1.7 times the encode speed of p7 for about
+  2% more size), with the preset as a choice in Settings.
+- A file with a track that an MKV file cannot hold is skipped by default, with the track named. Converting
+  or leaving out such a track is offered as a setting. Nothing is dropped without the owner's choice.
 - A re-encode is not a repair. Damaged sources are detected and left untouched; container faults can be
   repaired by a verified rebuild without re-encoding.
+
+## Queues
+
+Decided after a run in which the encoder was idle for a third of the time while files were verified.
+
+- The next file is encoded while the previous one is verified. Two verifications do not run at once;
+  they queue.
+- Five in each queue: up to five analyzed files wait to encode and up to five finished encodes wait to
+  be verified. One file encodes and one is verified at a time. A stage pauses when the queue after it
+  is full, and encoding pauses when temporary space runs low.
+- Verification of close calls and retries scores every 3rd frame first and every frame only if the
+  result is within 0.2 of a limit. Files under ten minutes keep every frame.
+- Converted audio is checked before the video is encoded.
+- Before a long encode whose samples were borderline, extra samples are checked.
+- Variable frame rate files are verified by frame count and duration.
+- When samples reach the target of 96 but miss the extra 0.5 margin, the full encode is done and the
+  whole-file check decides. Accepted: some such encodes will fail that check.
 
 ## Library handling
 
@@ -60,7 +82,11 @@ keep the picture visually indistinguishable from the source, converts, verifies,
   full and a redacted form (file and folder names replaced by codes).
 - The changelog shows the newest version in full and older versions as a few highlights that expand.
 - Log size and age are limited by settings (default 100 MB or 30 days), the current size is shown, and
-  a purge asks for confirmation.
+  a purge asks for confirmation. These sit on the About page beside the exports; the buttons there
+  share one column and one size.
+- The header shows a red dot and the number of encodes while something is encoding, without further words.
+- Exports carry what an analysis of speed needs: processor and thread count, the load per step with its
+  start and end, and separate times for the audio check and for scoring.
 
 ## Access
 
@@ -85,6 +111,8 @@ keep the picture visually indistinguishable from the source, converts, verifies,
 - An entry clears when a rerun finishes or when an Admin or Operator dismisses it. Viewers read only.
 - One button exports the list without file names, to hand to whoever changes the program.
 - A ceiling stops the search early with a prominent error that says to take it back to the developer.
+- Warnings the app has already handled (a header that disagrees with the file, on a job that then
+  finishes) stay on the job only, so the red count means a program change is needed.
 
 ## Quality steps
 

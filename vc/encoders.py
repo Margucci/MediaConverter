@@ -57,7 +57,7 @@ class Candidate:
         return SPECS[self.encoder]
 
 
-NVENC_PRESET = "p7"
+NVENC_PRESET = "p5"
 
 
 def fmt_q(q) -> str:

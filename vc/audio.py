@@ -36,7 +36,9 @@ def plan(info: MediaInfo, mode: str) -> list[dict]:
     for pos, a in enumerate(info.audio):
         src_rate = _bitrate(a, info)
         act = {"position": pos, "codec": a.codec, "title": a.title, "language": a.language,
-               "channels": a.channels, "action": "copy", "reason": "", "saved_bytes": 0, "args": ["copy"]}
+               "channels": a.channels, "action": "copy", "reason": "", "saved_bytes": 0, "args": ["copy"],
+               # what the track takes in the file, as far as its bitrate is known (0 = unknown)
+               "source_bytes": int(src_rate / 8 * info.duration)}
         is_pcm = a.codec.startswith("pcm_")
         float_pcm = is_pcm and ("f32" in a.codec or "f64" in a.codec)
         if a.object_audio:
@@ -77,7 +79,7 @@ def measure_missing_bitrates(info: MediaInfo) -> None:
         if a.bitrate or not a.lossless or a.codec.startswith("pcm_"):
             continue
         try:
-            out = run([FFPROBE, "-v", "error", "-select_streams", f"a:{pos}", "-read_intervals", windows,
+            out = run([FFPROBE, "-v", "error", "-select_streams", str(a.index), "-read_intervals", windows,
                        "-show_entries", "packet=size,duration_time", "-of", "csv=p=0", info.path], timeout=120).stdout
         except (ToolError, OSError, TimeoutError):
             continue
