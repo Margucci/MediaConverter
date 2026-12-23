@@ -133,6 +133,9 @@ addresses and marked to be rechecked every time, so a new version never runs wit
   earlier jobs left for its path. Kinds in `issues.HANDLED` are held back while the job runs and are
   recorded only if it does not end "done"; kinds in `issues.JOB_ONLY` are never recorded.
 - `settings`: key and JSON value; keys starting with `_` are internal state.
+- One connection serves every thread (web routes, the queue manager, each job). `Database._exec` runs
+  a statement and reads all of its rows under one lock and returns them as a `_Result`; a cursor read
+  after the lock is released can be reset by another thread that runs the same SQL.
 
 ## Web UI (`web/`)
 

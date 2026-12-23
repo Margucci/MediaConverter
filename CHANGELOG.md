@@ -77,6 +77,14 @@ The version number lives in the `VERSION` file and is shown in the web UI under 
 - **Test bench comparison** compares the selected preset with the other two.
 - CI: `actions/setup-python` 7.1.0.
 
+### Fixed
+- **A job row could be read half-empty.** The pages, the queue manager and every running job share one
+  database connection. A read was finished after the connection's lock had been released, so another
+  thread running the same statement at that moment could empty it. The visible effects were a rare
+  server error on a page request, or a file that stayed "analyzing" with nothing working on it until the
+  next restart. Every read now completes while the lock is held. The fault existed in earlier versions;
+  the queues of this version made it more likely, and a test of this release caught it.
+
 ### Known limits
 - Not run on a GPU before release: the queues under real load, p5 as built-in default, the audio packet
   comparison on real tracks (tested here with Opus and FLAC from synthetic audio), and all of the above

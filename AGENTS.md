@@ -120,3 +120,6 @@ Release checklist:
 - Time a new step of a job with `Pipeline._step(name)`, so it appears in `detail.timing.steps` with its
   load figures. The analysis of exported runs depends on those records.
 - Nothing is ever left out of an output unless a setting the owner chose says so.
+- All database access goes through `Database._exec`, which reads every row before it releases the
+  connection's lock, or happens inside `with db._lock`. Never hand a live sqlite cursor to code that
+  runs outside the lock: all threads share one connection and its statement cache.

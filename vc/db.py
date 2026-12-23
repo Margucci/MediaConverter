@@ -120,6 +120,27 @@ CREATE TABLE IF NOT EXISTS catalog (     -- what a Test bench scan read from eac
 """
 
 
+class _Result:
+    """What a statement returned, already read: its rows, and the counts a cursor would give."""
+    __slots__ = ("_rows", "_next", "rowcount", "lastrowid")
+
+    def __init__(self, rows: list, rowcount: int, lastrowid):
+        self._rows, self._next, self.rowcount, self.lastrowid = rows, 0, rowcount, lastrowid
+
+    def fetchone(self):
+        if self._next >= len(self._rows):
+            return None
+        self._next += 1
+        return self._rows[self._next - 1]
+
+    def fetchall(self) -> list:
+        rest, self._next = self._rows[self._next:], len(self._rows)
+        return rest
+
+    def __iter__(self):
+        return iter(self.fetchall())
+
+
 class Database:
     def __init__(self, path: str | None = None):
         self.path = path or os.path.join(config.DATA_DIR, "mediaconverter.db")
@@ -138,9 +159,18 @@ class Database:
             self._conn.execute("ALTER TABLE jobs ADD COLUMN facts TEXT")
             self._conn.execute("ALTER TABLE jobs ADD COLUMN estimate INTEGER")
 
-    def _exec(self, sql: str, args: tuple = ()):
+    def _exec(self, sql: str, args: tuple = ()) -> "_Result":
+        """Run one statement and read everything it returns while the lock is held.
+
+        Every thread shares this one connection and its cache of prepared statements. A cursor
+        handed out to be read after the lock is released can have its statement reset by another
+        thread running the same SQL, and the row then reads as empty (a job without options, a
+        setting without a value). So no live cursor ever leaves this method.
+        """
         with self._lock:
-            return self._conn.execute(sql, args)
+            cur = self._conn.execute(sql, args)
+            rows = cur.fetchall() if cur.description is not None else []
+            return _Result(rows, cur.rowcount, cur.lastrowid)
 
     # settings -------------------------------------------------------------
     def settings(self) -> dict:
