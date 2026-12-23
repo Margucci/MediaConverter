@@ -125,15 +125,16 @@ def test_progress_through_the_search_only_moves_forward_and_names_the_configurat
 
 
 def test_a_wrong_frame_count_in_the_header_is_a_warning_not_a_failure(wrong_count):
-    """What it tests: the count is checked against what the source decodes to; the disagreeing header is shown on the job and listed as an issue."""
+    """What it tests: the count is checked against what the source decodes to; the disagreeing header is shown on the job.
+
+    The app dealt with it, so since 0.7.0 it is not put on the Issues list when the job finishes."""
     db, job, _ = wrong_count
     assert job["status"] == "done", job["message"]
     assert checks(job)["frame count"]["ok"] and "576 decoded from the source" in checks(job)["frame count"]["detail"]
     warning = job["detail"]["warnings"][0]
     assert warning["kind"] == "frame_mismatch" and "states 999 frames, but it decodes to 576" in warning["text"]
-    listed = db.issues()
-    assert [(i["kind"], i["job"]) for i in listed] == [("frame_mismatch", job["id"])], "a finished job does not close its own warning"
-    assert listed[0]["data"]["stated_frames"] == 999 and listed[0]["data"]["decoded_frames"] == 576
+    assert db.issues() == [], "a warning the app handled stays on the job only"
+    assert warning["data"]["stated_frames"] == 999 and warning["data"]["decoded_frames"] == 576, "the figures stay with the job"
 
 
 def test_a_wrong_frame_rate_in_the_header_is_a_warning_not_a_failure(wrong_rate):
@@ -143,4 +144,4 @@ def test_a_wrong_frame_rate_in_the_header_is_a_warning_not_a_failure(wrong_rate)
     rate = checks(job)["frame rate"]
     assert rate["ok"] and "measured (576 frames" in rate["detail"] and "the header states 30.000" in rate["detail"]
     assert [w["kind"] for w in job["detail"]["warnings"]] == ["frame_mismatch"]
-    assert "30.000 frames per second" in job["detail"]["warnings"][0]["text"] and db.issue_count() == 1
+    assert "30.000 frames per second" in job["detail"]["warnings"][0]["text"] and db.issue_count() == 0

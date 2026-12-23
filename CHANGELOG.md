@@ -3,6 +3,91 @@
 All notable changes are recorded here. Versions follow [Semantic Versioning](https://semver.org/).
 The version number lives in the `VERSION` file and is shown in the web UI under About and Settings.
 
+## [0.7.0] - 2026-12-23
+
+### Highlights
+- The encoder no longer waits for verification. Analysis runs ahead until five files wait to encode, one
+  file encodes at a time, up to five finished encodes wait to be verified, and one is verified at a time.
+  In the last run on the test server the encoder sat idle for 2.1 of 5.8 hours while files were verified.
+- Verification of close calls and retries scores every 3rd frame first and every frame only when that
+  result is within 0.2 of a limit. Files under ten minutes and the setting "every frame" are unchanged.
+- Re-encoded audio is measured before the video is encoded, so a rejected track no longer costs a finished
+  encode its predicted saving, and the full encode is not followed by a second audio pass.
+- NVENC preset p5 is the default (measured on an RTX 3050: 1.7 times the encode speed of p7 at about 2%
+  more size and the same quality), with p6 and p7 as a choice in Settings.
+- Fewer avoidable failures: variable frame rate sources are verified by frame count and duration, samples
+  that reach the target but not its margin are encoded and decided on the whole file, long borderline
+  files get 25 more samples before the encode, and a track Matroska cannot hold is named, with a setting
+  to convert or leave out such tracks.
+- Warnings the app has already dealt with stay on the job and off the Issues count; exports now carry the
+  processor, the load per step and separate times for audio check and scoring.
+
+### Added
+- **Encode and verify queues.** A job passes through analysis and search, the line for the encoder, the
+  encode, the line for verification, and verification. Each line holds at most five files and a stage
+  pauses while the line after it is full. A file that fails verification goes to the head of the encoder
+  line for its retry. The Queue page shows waiting files under "In line" with the reason they wait, and
+  each job's details record how long it waited.
+- **Pause for space.** Up to seven outputs can exist at once (one encoding, five waiting, one being
+  verified). Before an encode starts, the output folder must have room for the predicted size plus 10%
+  and 512 MB; otherwise the encode waits while other outputs are still to be verified.
+- **Every 3rd frame first.** For a close call (sample 1% low within 1 of the floor), a retry, or samples
+  that missed only the margin, on files of ten minutes or more: the whole file is scored on every 3rd
+  frame. The result stands when mean and 1% low are both at least 0.2 above their limits, or one is more
+  than 0.2 below; otherwise every frame is scored and decides. Whenever every frame is scored, the job
+  also records what every 3rd frame would have given (`detail.coverage_check`), to check the 0.2 on real files.
+- **Audio check before the encode.** Each track that is to be re-encoded is encoded on its own from the
+  source and measured against it before the sample search. A rejected track is set back to "copy" there;
+  an accepted track's real size replaces the estimate. The full encode encodes the track again with the
+  same settings, both runs list the size and time of every audio packet, and the two lists must be
+  identical. If they differ or cannot be read, the track is measured on the output as before.
+- **More samples before a long encode.** For files of 30 minutes or more whose samples were a close call
+  or missed only the margin, 25 further samples are scored at the chosen level. If they miss, the level is
+  lowered by the miss over the file's own slope (up to three rounds) and the saving is predicted again;
+  if nothing in reach passes, no long encode is started.
+- **Tracks a Matroska file cannot hold.** When the joint copy test fails, each audio, subtitle and
+  attachment track is tested alone and the one in the way is named with the reason. Setting "A track MKV
+  cannot hold": skip the file (default, as before), convert (an audio track is decoded and packed as
+  FLAC, then measured; other kinds cannot be converted), or leave the track out. Nothing is left out or
+  converted unless that setting was chosen, and the job says what was done.
+- **NVIDIA encoder preset** in Settings: p5 (default), p6, p7. A stored choice is kept on upgrade.
+- **Export:** `system.json` in the log export names the processor and its thread count. Each job's
+  `detail.timing.steps` lists every step (audio check, search, extra samples, encode, scoring) with start,
+  end, seconds and the average CPU, GPU encoder and GPU decoder load while it ran. Each attempt records
+  `audio_check_seconds` and `score_seconds` besides `encode_seconds` and `verify_seconds`.
+- Every NVIDIA search result records its preset.
+
+### Changed
+- **"Jobs at once" is now "Files analyzed at once".** The setting counts files whose settings are being
+  searched. One file encodes and one is verified at a time whatever its value. The separate look-ahead
+  switch is gone: analysis always runs ahead. Older settings files that contain it still import.
+- **Samples that miss only the margin.** When no configuration reaches the target plus the sample margin
+  but one reaches the target itself and the 1% floor, the smallest such setting is encoded and the whole
+  file decides. Before, the file was given up. The job's details say so.
+- **Variable frame rate.** When a source is labelled with one frame rate and averages another, the output
+  is held to the decoded frame count and the duration instead of its header rate. Before, such a file
+  failed verification although the conversion was correct.
+- **Issues list.** A header that disagrees with the decoded video, a corrected bitrate and a stall that
+  the second run got past are shown on the job only, as long as the job finishes. They are listed when
+  the job fails or is skipped. A bitrate ceiling and a sample-method fallback are listed as before.
+- **Header.** The words "On air" are gone; the red dot and the number of encodes stay. Files that only
+  wait in a line are not counted as encodes.
+- **About page.** The buttons of the Export panel share one column and one size; Refresh and Purge log
+  split that width; "Save log limits" sits in the same column, level with the two limit fields.
+- **Test bench comparison** compares the selected preset with the other two.
+- CI: `actions/setup-python` 7.1.0.
+
+### Known limits
+- Not run on a GPU before release: the queues under real load, p5 as built-in default, the audio packet
+  comparison on real tracks (tested here with Opus and FLAC from synthetic audio), and all of the above
+  at 2160p.
+- The 0.2 margin of the 3rd-frame-first rule rests on CPU x265 output of public films (1% low within 0.07
+  on a whole film, 0.24 at worst on excerpts of three to six minutes). It is not yet measured on NVENC
+  output; `detail.coverage_check` collects that from every file scored on every frame.
+- Files that wait in a line are started again from analysis if the app restarts. Pause first and let the
+  lines empty before an upgrade.
+- The two ffmpeg builds in the image follow their publishers' current releases and are not pinned.
+
 ## [0.6.0] - 2026-12-22
 
 ### Highlights

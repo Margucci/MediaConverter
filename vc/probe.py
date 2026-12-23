@@ -65,6 +65,7 @@ class MediaInfo:
     pix_fmt: str = ""
     bit_depth: int = 8
     fps: float = 0.0
+    fps_nominal: float = 0.0             # the rate the stream is labelled with (r_frame_rate); differs from fps on variable frame rate
     interlaced: bool = False
     color_range: str = ""
     color_space: str = ""
@@ -93,6 +94,9 @@ class MediaInfo:
     # Set per job, not read from the file: decode on the GPU while encoding, and while measuring.
     gpu_decode: bool = False
     gpu_measure: bool = False
+    # Stream specifiers ("0:5", "0:t:1") of tracks that are left out of the output on the owner's
+    # choice, because a Matroska file cannot hold them. They are no longer in the lists above.
+    excluded: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -160,6 +164,7 @@ def probe(path: str) -> MediaInfo:
             info.pix_fmt = s.get("pix_fmt", "")
             info.bit_depth = _int(s.get("bits_per_raw_sample")) or (10 if "10" in info.pix_fmt else 12 if "12" in info.pix_fmt else 8)
             info.fps = _rate(s.get("avg_frame_rate")) or _rate(s.get("r_frame_rate"))
+            info.fps_nominal = _rate(s.get("r_frame_rate")) or info.fps
             info.interlaced = s.get("field_order", "progressive") not in ("progressive", "unknown", "")
             info.color_range = s.get("color_range", "")
             info.color_space = s.get("color_space", "")

@@ -111,3 +111,12 @@ Release checklist:
   in CQ mode without a stated maximum: the driver then applies a low one of its own (docs/tuning.md).
 - Long ffmpeg steps go through `tools.run_ffmpeg` or `tools.run_encode_into_score`, which carry the
   stall guard and cancellation. Do not start ffmpeg another way for work that can take minutes.
+- A job takes its turn at the encoder and at verification through the manager's lines
+  (`Pipeline._take_encode_place`, `_take_verify_place`, `_leave_verify`; `worker.Manager.enter_encode`
+  and friends). Never encode or score a whole file outside them: one encode and one verification at a
+  time is what the owner's hardware allows (docs/tuning.md, Queues).
+- A warning the app has dealt with itself belongs in `issues.HANDLED` (listed only when the job does not
+  finish); the result of the owner's own setting belongs in `issues.JOB_ONLY` (never listed).
+- Time a new step of a job with `Pipeline._step(name)`, so it appears in `detail.timing.steps` with its
+  load figures. The analysis of exported runs depends on those records.
+- Nothing is ever left out of an output unless a setting the owner chose says so.

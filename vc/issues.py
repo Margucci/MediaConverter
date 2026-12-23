@@ -5,6 +5,9 @@ example an encoder that stopped answering to the quality level, or a header that
 with what the file decodes to. A damaged file, or a file that simply could not be made
 smaller, does not belong here: nothing in the program is wrong in those cases.
 
+A warning the app has already dealt with (it used the decoded frame count instead of the header's,
+or a stalled step ran through on its second try) stays on the job when that job finishes; see HANDLED.
+
 One entry per file and kind. An entry leaves the list when someone dismisses it or when a
 later run of the same file finishes without it. Every kind is named below, in one place,
 with the plain wording the page shows.
@@ -23,7 +26,14 @@ KINDS: dict[str, str] = {
     "sampling_fallback": "Sampling method fell back",
     "verification": "Verification failed",
     "full_file_miss": "Whole-file quality miss",
+    "track_converted": "Track converted to fit Matroska",
+    "track_dropped": "Track left out",
 }
+# Warnings the app deals with itself. They stay on the job (queue row and Details). They are put
+# on the Issues list only when that job does not finish, so the count means "the program has to change".
+HANDLED = ("frame_mismatch", "bitrate_mismatch", "stall")
+# The owner's own choice in Settings, shown on the job and never listed.
+JOB_ONLY = ("track_converted", "track_dropped")
 ADVICE = "This needs a change to the program. Export this list from the Issues page and take it back to Claude."
 
 

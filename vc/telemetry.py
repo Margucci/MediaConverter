@@ -23,6 +23,48 @@ def mark(label: str, job: int | None = None) -> None:
     _events.append({"t": round(time.time(), 1), "label": label, "job": job})
 
 
+# Every raw sample of the last twelve hours, for the average load during one step of a job:
+# (time, CPU, GPU encoder, GPU decoder), each a percentage or None.
+_loads: deque = deque(maxlen=int(12 * 3600 / INTERVAL))
+
+
+def average(start: float, end: float) -> dict:
+    """Average load of the whole host between two moments, from the samples taken in between.
+
+    The figures cover everything running on the machine, not one job: steps of different files
+    overlap, which is why every step also records when it began and ended. Keys are left out
+    where nothing was reported (no GPU telemetry, or a step shorter than one sample).
+    """
+    sums, counts = {}, {}
+    for t, cpu, enc, dec in list(_loads):
+        if start <= t <= end + INTERVAL:
+            for key, value in (("cpu_pct", cpu), ("gpu_encoder_pct", enc), ("gpu_decoder_pct", dec)):
+                if value is not None:
+                    sums[key] = sums.get(key, 0.0) + value
+                    counts[key] = counts.get(key, 0) + 1
+    return {key: round(sums[key] / counts[key], 1) for key in sums}
+
+
+def cpu_facts() -> dict:
+    """The processor's name and how many threads this container may use. Unknown parts are left out."""
+    facts: dict = {}
+    try:
+        with open("/proc/cpuinfo") as fh:
+            for line in fh:
+                if line.lower().startswith(("model name", "hardware", "cpu model")):
+                    facts["model"] = line.split(":", 1)[1].strip()
+                    break
+    except OSError:
+        pass
+    if os.cpu_count():
+        facts["threads"] = os.cpu_count()
+    try:
+        facts["threads_available"] = len(os.sched_getaffinity(0))
+    except (AttributeError, OSError):
+        pass
+    return facts
+
+
 class _Series:
     """One range of history: raw samples, or averages over fixed spans of time."""
 
@@ -222,6 +264,7 @@ class Sampler:
                      "ram": round(100 * sample["ram_used"] / sample["ram_total"], 1) if sample["ram_total"] else None,
                      "gpu": gpu.get("load"), "enc": gpu.get("encoder_load"), "dec": gpu.get("decoder_load"),
                      "vram": round(100 * gpu["mem_used_mb"] / gpu["mem_total_mb"], 1) if gpu.get("mem_total_mb") else None}
+            _loads.append((time.time(), point["cpu"], point["enc"], point["dec"]))
             with self._lock:
                 self._latest = sample
                 for series in self._series.values():

@@ -12,10 +12,13 @@ marked *provisional* rest on too few files or on synthetic material and should b
 |---|---|---|
 | Mean VMAF 96, worst 1% at least 92 | settings `vmaf_target`, `vmaf_floor` | Owner's requirement "visually indistinguishable"; conventional thresholds, not yet checked by eye on the owner's screens |
 | Sample margin 0.5 (samples must reach 96.5) | `sample_margin` | *Provisional.* One whole-file run: samples predicted a 1% low of 93.7 at the chosen level and the whole file measured 92.15, costing a second full encode. The mean was predicted well |
+| Samples that reach 96 but not 96.5 are encoded and the whole file decides | `pipeline._without_margin` | 0.6.0 run: one file's samples reached 96.1 to 96.2 in every configuration and the file was given up although the whole file would probably have passed. The owner accepted that some such encodes will fail the final check. The 1% floor has no margin and must still hold on the samples |
+| Close call: sample 1% low within 1.0 of the floor | `pipeline.CLOSE_CALL_MARGIN` | Sample against whole file, 1% low: -0.46 to +0.22 (10 files, 0.5.0) and -0.96 to +0.16 (10 files, 0.6.0). The mean moved -0.38 to +0.46 over both runs |
+| 25 more samples before the encode of a file of 30 minutes or more, on a close call or a margin-only miss; up to 3 rounds | `pipeline.EXTRA_SAMPLES`, `LONG_FILE_SECONDS`, `EXTRA_ROUNDS`, `_extra_samples` | 0.6.0 run: a 2160p film missed the floor by 0.90 on the whole file and the retry cost about two hours; both 2160p films measured so far missed on the first attempt. Estimated cost 3 to 4 minutes per 2160p film. *Provisional:* the 30 minutes and the 25 are judgement, not yet measured |
 
 Observed: on animation the 1% floor is the binding limit; on low-bitrate live action the mean is.
-A margin on the sample 1% low is the likely fix but needs sample-versus-whole-file pairs from Test bench
-runs at full depth. None exist yet.
+Sample-versus-whole-file pairs now exist for 20 files (above). They do not yet justify a different margin:
+the 1% low of the whole file read up to 0.96 lower than the samples on one file and higher on others.
 
 ## Quality search
 
@@ -28,7 +31,7 @@ runs at full depth. None exist yet.
 | Default depth Balanced | `config.DEFAULTS` | 44 files: 26% less search time than Extended for output 1.2% larger on average (worst file 13%), no file lost |
 | Stop when output bytes stop growing | `quality.search`, `CEILING_TOLERANCE` 0.01 | 2160p files on 0.2.0 and 0.4.0 produced identical bytes below about q 19. Cause found on 0.5.0, see "NVENC bitrate ceiling" below. Since 0.6.0 a ceiling ends the search for the file and is listed under Issues |
 | Half a step tried only when predicted to pass | `quality.half_step_likely` | A half step moves the mean about 0.15 and the 1% low about 0.33 (half the per-step medians above), close to measurement noise, so it is tried once, after the whole-level answer, and only when the passing trial and the failing trial around it put the half step above both limits |
-| One encode and one scoring process per trial | `quality._trial_combined`, setting `sample_method` | 0.5.0 run: a fit over 51 searches put the fixed cost at about 2.5 s of wall time per sample, estimated 20% of search time at 2160p and up to 50% at 1080p. *Not yet measured on a GPU as built* |
+| One encode and one scoring process per trial | `quality._trial_combined`, setting `sample_method` | 0.5.0 run: a fit over 51 searches put the fixed cost at about 2.5 s of wall time per sample, estimated 20% of search time at 2160p and up to 50% at 1080p. Measured on the RTX 3050 in the 0.6.0 run: the separate method took 48% more time per trial for the same scores |
 
 Time per trial on the test server with two jobs at once: about 70 s at 1080p and 200 to 270 s at 2160p.
 Before the 0.5.0 changes a 1080p file took 12 to 24 minutes to search at Thorough and a 2160p file 50 to
@@ -64,14 +67,15 @@ resolution, and 1% low figures measured near that rate before 0.6.0 are understa
 
 | Value | Where | Basis |
 |---|---|---|
-| Up to 1080p: level 4.1, 50 Mb/s. Larger: level 5.1, 160 Mb/s; 5.2 / 240, 6.1 / 480, 6.2 / 800 only when picture size or frame rate needs it. High tier, buffer twice the maximum | `encoders.HEVC_LEVELS`, `rate_limit` | *Provisional.* The owner's choice: generous now (160 Mb/s is about 144 GB for two hours), to be replaced by measured need plus a buffer. Only level 5.0 with 100 Mb/s was run on hardware. Untested: level 4.1 on small pictures, 5.1 and above, AV1 NVENC, High-tier playback on the owner's players |
+| Up to 1080p: level 4.1, 50 Mb/s. Larger: level 5.1, 160 Mb/s; 5.2 / 240, 6.1 / 480, 6.2 / 800 only when picture size or frame rate needs it. High tier, buffer twice the maximum | `encoders.HEVC_LEVELS`, `rate_limit` | *Provisional.* The owner's choice: generous now (160 Mb/s is about 144 GB for two hours), to be replaced by measured need plus a buffer. Levels 4.1 / 50 Mb/s and 5.1 / 160 Mb/s ran on the RTX 3050 in the 0.6.0 run: accepted, no ceiling in 12 searches, highest peaks 42.0 Mb/s at 1080p and 59.2 at 2160p (one demanding file). Untested: 5.2 and above, AV1 NVENC, High-tier playback on the owner's players |
 | Test bench encodes: 300 Mb/s, automatic level | `encoders.MEASURING_MAX_MBPS` | So the limit cannot shape what is measured; those outputs are discarded, so the level label does not matter |
 | A header frame rate outside 1 to 300 is replaced by frame count over duration (else 30) before the level is chosen | `encoders.sane_fps` | Ceiling files in the 0.5.0 run stated 62.5, 200, 1000 and 1000 frames per second; the last two would have asked for a level no player takes. Rates up to 300 are believed and only raise the level |
 
 How the real limits get set: every Test bench set now includes the largest and the highest-bitrate file
 of each resolution, and each search and full encode records average and peak output bitrate
 (`detail.search[].trials[].peak_mbps`, `detail.attempts[].bitrate`). From a run on 0.6.0 or later, take
-the highest peak per resolution at the chosen quality level and add a buffer.
+the highest peak per resolution at the chosen quality level and add a buffer. The 0.6.0 run had too few
+2160p files for that; the planned run over every type of file is the basis.
 
 ## Half quality steps
 
@@ -80,7 +84,8 @@ steps to the driver); libsvtav1, Quick Sync and VAAPI take whole numbers. Whethe
 act on the fraction is tested at start-up by `hardware.half_steps`: a noisy 1280x720 clip is encoded at
 q 26, 26.5 and 27, and half steps are used only when the three sizes strictly descend. The log says
 "Half steps: possible with ..." or "Half steps: NOT possible with ...". With CPU x265 the sizes were
-2,476,885 / 2,178,752 / 1,632,787 bytes. *The result on the RTX 3050 is not known at release.*
+2,476,885 / 2,178,752 / 1,632,787 bytes. On the RTX 3050 the test passes; in the 0.6.0 run a half step
+was the final answer in 21 of 48 configurations and those outputs were 6.4% smaller than the whole step.
 
 ## Sample method: one process per trial
 
@@ -90,9 +95,46 @@ against 94.06. Cause: the first frame of every separate process scores about 4 p
 against 98 to 99.5 for a forced keyframe inside a running encoder), and with few frames per sample those
 first frames are the 1% low. So the combined method reads the sample 1% low somewhat higher than every
 earlier version did. The whole-file check is unchanged; the possible cost is an extra retry.
-*Not measured on NVENC.* The Test bench option "Compare sample methods and presets" records both methods
-(and presets p6 and p5) for the same file in `detail.comparison`: use it before trusting or changing the
-sample margin.
+On NVENC (0.6.0 run, comparison option) the two methods gave the same scores, with no offset in
+the 1% low, and the combined method was about a third faster per trial. The Test bench option "Compare
+sample methods and presets" records both methods and the other two presets for the same file in
+`detail.comparison`.
+
+## NVENC preset
+
+| Value | Where | Basis |
+|---|---|---|
+| p5 by default; p6 and p7 selectable | `encoders.NVENC_PRESET`, setting `nvenc_preset` | Same 1080p episode encoded whole on the RTX 3050 with nothing else running, only the preset changed, both ending on the same configuration and level: 412.1 s at p7 (152.7 frames per second) against 243.1 s at p5 (258.9), 1.70 times as fast; output 4,151 MB against 4,140 MB; VMAF 97.82 / 1% low 92.36 against 97.78 / 92.28. On the samples of 11 files at equal VMAF, against p7: p6 +0.5% size, p5 +2.0% (-3.5 to +6.3). The preset made the sample search no faster. *One whole file at 1080p; 2160p speed and AV1 not measured* |
+
+## Queues
+
+One file encodes and one is verified at a time; five may wait before each (`worker.ENCODE_QUEUE`,
+`VERIFY_QUEUE`, the owner's figures).
+
+| Finding | Basis |
+|---|---|
+| The encoder waits for verification when a job holds one place from search to finish | 0.6.0 run at one job: the encoder was idle for 2.1 of 5.8 hours |
+| Whole-file scoring is limited by the CPU, not by decoding or the GPU | Measured with nothing else running: 400 to 410 million pixels per second at every frame, at 1080p and at 2160p; 857 to 931 at every 3rd frame |
+| A second verification at the same time, or two scoring processes on one file, brings almost nothing | Same measurements; hence one verification at a time and a line instead |
+| More than two searches at once did not help on this server | 0.5.0 run: 11.4 tests per hour at three jobs against 11.7 at two |
+| Before an encode: free space of predicted size times 1.1 plus 512 MB, or no other output waiting | `pipeline.SPACE_FACTOR`, `SPACE_RESERVE`. Judgement: up to seven outputs can exist at once |
+
+## Verification coverage
+
+| Value | Where | Basis |
+|---|---|---|
+| Close calls, retries and margin-only misses: every 3rd frame first; every frame only when mean or 1% low is within 0.2 of its limit | `pipeline.FIRST_PASS_SUBSAMPLE`, `FIRST_PASS_MARGIN`, `_coverage`, `_verify` | About 30% of files were sent to every frame before. On a public 720p film encoded with x265, every 3rd frame read the 1% low within 0.072 and the mean within 0.004 of every frame; on 60 excerpts of 2.8 to 5.6 minutes, 95% were within 0.19 and the worst 0.24. Scoring one 1080p episode took 326 s at every frame, estimated about 150 s at every 3rd. *Provisional: not measured on NVENC output or on the owner's files* |
+| Files under 10 minutes keep every frame | `FIRST_PASS_MIN_SECONDS` | The 1% low of a short file rests on few frames (the 0.24 above came from short excerpts) |
+| The setting "every frame" stays every frame | `_coverage` | The owner's choice is not overridden toward fewer frames |
+| Both results recorded whenever every frame is scored | `detail.coverage_check`, `_as_every_third` | To check the 0.2 on real NVENC output: `every_3rd` is taken from the every-frame scores with the same frame selection a real pass uses (one frame in every `quality.DRIFT_PERIOD` left out first); `first_pass` is the real first pass when there was one |
+
+## Audio check before the encode
+
+In the 0.6.0 run one file's predicted saving of 33.5% included 24.3 points from Opus tracks that were
+rejected after the encode. Checking first costs one pass over the source's audio and saves the audio pass
+after the encode (65 to 156 s per 1080p file with converted audio in that run). The same encoder with the
+same settings produced identical packets alone and inside the full encode in the tests here (Opus, FLAC);
+the comparison of the two packet listings is what allows the earlier measurement to stand for the output.
 
 ## Retry after a quality miss
 
@@ -168,7 +210,19 @@ owner's players and receiver handle multichannel Opus, so no compatibility track
 
 ## Whole-file results on hardware
 
-Only two so far, both on 0.1.0:
+Twenty sample-against-whole-file pairs from the 0.5.0 and 0.6.0 runs are in [data/](data/README.md) and
+summarized under "Quality target". From the 0.6.0 run (14 files at full depth, RTX 3050, preset p7):
+
+- No bitrate ceiling in 12 searches, including the file that met it on 0.5.0. Measured peaks: 59.2 Mb/s
+  at 2160p, 23.0 at 1440p60, 32.2 at 1080p in a full encode and 42.0 in a trial. The limits of 50 and
+  160 Mb/s stay; the 2160p figure rests on one demanding file.
+- The retry sized to the miss worked: a 2160p film that missed the floor by 0.90 passed on the next
+  attempt at a 54% saving.
+- Four files did not finish for reasons the program caused and 0.7.0 changes: a variable frame rate
+  source failed on its header rate, one file's samples missed only the margin, and two files had an
+  audio track Matroska cannot hold (Nellymoser; AAC with faulty extradata).
+
+The first two whole conversions, on 0.1.0:
 
 1. A 1080p30 H.264 file at 3.9 Mb/s: the best passing configuration predicted a file 27% larger, so the
    original was kept before any full encode. VMAF was nearly flat across the range (95.8 at q 26, 96.8 at q 19).

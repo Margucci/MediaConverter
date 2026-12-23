@@ -8,8 +8,9 @@ pytest -q
 ```
 
 Needs an ffmpeg with libx265 and libvmaf first on `PATH` (a current static BtbN GPL build works; the
-ffmpeg 6.1 packaged by Debian and Ubuntu gives wrong VMAF results). The full suite takes about 20 to 25
-minutes on a few CPU cores because it encodes and measures real synthetic video. No GPU is needed.
+ffmpeg 6.1 packaged by Debian and Ubuntu gives wrong VMAF results). The full suite takes about 20 to 30
+minutes on a few CPU cores because it encodes and measures real synthetic video. No GPU is needed. The
+audio tests also need ffmpeg's libopus and the `zimtohrli` package from the requirements.
 
 | File | Covers | Time |
 |---|---|---|
@@ -32,6 +33,15 @@ minutes on a few CPU cores because it encodes and measures real synthetic video.
 | `tests/test_sample_methods.py` | Combined against separate trials on real video: same frames, close sizes and scores, fallback on a mismatch | about a minute |
 | `tests/test_search_outcomes.py` | Ceiling, encoder error on every configuration, unwritable tracks, no picture size, stall: how each is reported | about a minute |
 | `tests/test_decoded_facts.py` | Wrong header frame count and rate become warnings; measured bitrates; search progress | minutes |
+| `tests/test_stage_queues.py` | The lines for the encoder and for verification: five in each, one at a time, order, the space pause, a failed verification first in line, cancelling | seconds |
+| `tests/test_verification_passes.py` | Which frames are scored: every 3rd first, when every frame follows, short files, the setting "every frame", the record of both results | seconds |
+| `tests/test_audio_precheck.py` | Re-encoded audio measured before the encode, confirmed by its packets after it, rejected before the encode, measured on the output when the packets cannot be compared | minutes |
+| `tests/test_blocked_tracks.py` | A track Matroska cannot hold is named; skip, convert to FLAC, leave out; nothing changes without the setting | minutes |
+| `tests/test_variable_frame_rate.py` | A source labelled 60 and averaging 48 frames per second converts and is held to frame count and duration | about a minute |
+| `tests/test_margin_and_extra_samples.py` | Samples that miss only the margin; 25 more samples before a long encode and what they change | seconds |
+| `tests/test_handled_warnings.py` | Which warnings reach the Issues list and which stay on the job | seconds |
+| `tests/test_step_load.py` | Average load per step, the step record, the processor in the export | seconds |
+| `tests/test_nvenc_preset.py` | p5 as default, the preset choice, older settings files | seconds |
 
 The Dolby Vision tests need `dovi_tool` and `hdr10plus_tool`, which CI installs at pinned versions with
 checksums. Without them those tests skip. While changing code, run the fast files and the tests that
@@ -58,9 +68,18 @@ These have only been exercised on the owner's server or not at all. State them i
 | Area | State |
 |---|---|
 | HEVC NVENC encode | Verified on an RTX 3050: whole conversions and Test bench runs |
-| NVENC level and maximum bitrate (0.6.0) | The cause and the cure were measured by hand on the RTX 3050 (level 5.0, 100 Mb/s). The app's own table (4.1 / 50 Mb/s, 5.1 / 160 Mb/s and higher) has not run on hardware, nor has AV1 NVENC with a maximum |
-| Half quality steps (0.6.0) | CPU x265 only. The app tests the GPU at start-up and logs the result |
-| One process per trial (0.6.0) | CPU encoders only: speed on a GPU, forced keyframes at sample joins on NVENC, Quick Sync and VAAPI, and the effect on the sample 1% low are unmeasured |
+| NVENC level and maximum bitrate (0.6.0) | Confirmed on the RTX 3050 in the 0.6.0 run: levels 4.1 / 50 Mb/s and 5.1 / 160 Mb/s accepted, no ceiling in 12 searches. Levels above 5.1 and AV1 NVENC with a maximum have not run |
+| Half quality steps (0.6.0) | Confirmed on the RTX 3050: the start-up test passes and half steps were chosen in 21 of 48 configurations. Other GPUs untested |
+| One process per trial (0.6.0) | Confirmed with HEVC NVENC on the RTX 3050: same scores as separate processes, about a third less time per trial. Quick Sync, VAAPI and AV1 untested |
+| Sized retry (0.6.0) | Seen working once on the RTX 3050: a 2160p film that missed the floor by 0.90 passed on the next attempt |
+| Encode and verify queues (0.7.0) | CPU encoders and simulated stages only. Never run on a GPU, with large files, or with temporary storage near full |
+| Every 3rd frame first (0.7.0) | The rule is tested with fixed scores; the 0.2 margin is not measured on NVENC output. `detail.coverage_check` in the exports is the evidence to collect |
+| Audio check before the encode (0.7.0) | Opus and FLAC from synthetic audio on the CPU. Whether the packet listings agree on real multichannel tracks, and with GPU decoding of the video in the same command, is untested; a mismatch falls back to measuring the output |
+| NVENC preset p5 as default (0.7.0) | Measured on one whole 1080p file and on samples of 11 files (preset set by an imported settings file). 2160p speed and AV1 untested |
+| More samples before a long encode (0.7.0) | Tested with fixed scores only; never run on a real long file |
+| Variable frame rate (0.7.0) | A generated file with every fifth frame missing, CPU decode. The real case (a 59.94 file averaging 55.47) has not been rerun |
+| Tracks Matroska cannot hold (0.7.0) | A generated FLV file with Nellymoser audio. The real AAC case (faulty extradata) has not been rerun; whether decoding such a track succeeds is unknown |
+| Load per step in the export (0.7.0) | CPU figures only here; GPU encoder and decoder figures come from the same readings as the dashboard and are untested in this record |
 | Packet figures during a full encode (0.6.0) | CPU decode only. With GPU decoding the command is untested; a failure before the first picture falls back to the plain command |
 | CPU temperature (0.6.0) | Stand-in sensor files only; whether the container sees the host's sensors is unknown |
 | Stall guard (0.6.0) | Simulated stalls only |

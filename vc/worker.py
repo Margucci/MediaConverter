@@ -11,6 +11,12 @@ from .pipeline import Failed, HealthCheck, Pipeline, Skip, check_supported, purg
 from .probe import probe
 from .tools import Cancelled
 
+# How many analyzed files may wait for the encoder, and how many finished encodes may wait for
+# verification. One file encodes and one is verified at a time; a stage pauses when the line after
+# it is full. Set by the owner on 2026-12-23 ("5 in each queue").
+ENCODE_QUEUE = 5
+VERIFY_QUEUE = 5
+
 # Settings that decide whether a waiting file would be skipped outright. A change makes the queue look again.
 ESTIMATE_BASIS = ("codec", "dynamic_hdr", "skip_transcoded", "skip_same_codec", "same_codec_min_bpp")
 
@@ -50,7 +56,11 @@ class Manager:
         self._stop = threading.Event()
         self._lock = threading.Lock()
         self._running: dict[int, threading.Event] = {}  # job id -> cancel event
-        self._encoding: set[int] = set()                # running jobs that have reached the encode stage
+        # Where each running job is: "search" (analysis and the sample search), "encode_wait", "encode",
+        # "verify_wait" or "verify". A job is in "search" until it asks for the encoder.
+        self._stage: dict[int, str] = {}
+        self._encode_line: list[int] = []               # jobs waiting for the encoder, first in line first
+        self._verify_line: list[int] = []               # finished encodes waiting to be verified
         self._thread: threading.Thread | None = None
 
     def start(self) -> None:
@@ -114,34 +124,91 @@ class Manager:
                 log.exception("Queue manager error: %r", exc)
             self._stop.wait(1.0)
 
-    def _room(self, settings: dict) -> bool:
-        """Whether another file may start.
+    def _count(self, *stages: str) -> int:
+        return sum(1 for job_id in self._running if self._stage.get(job_id, "search") in stages)
 
-        Normally as many files run as the concurrency setting allows. With look-ahead on, one more
-        may start once every running file has reached its encode stage: it is analyzed and its
-        settings are searched in the meantime, then it waits for the encode stage to have room.
+    def stages(self) -> dict[int, str]:
+        with self._lock:
+            return {job_id: self._stage.get(job_id, "search") for job_id in self._running}
+
+    def _room(self, settings: dict) -> bool:
+        """Whether another file may start its analysis.
+
+        Analysis and the sample search run ahead of the encoder: as many files at once as the
+        setting allows, until ENCODE_QUEUE analyzed files wait for the encoder. Files that are
+        encoding, waiting for verification or being verified do not hold a new file back.
         """
         limit = max(1, int(settings["concurrency"]))
         with self._lock:
-            if len(self._running) < limit:
-                return True
-            return bool(settings["lookahead"]) and len(self._running) == limit and len(self._encoding) == limit
+            searching = self._count("search")
+            return searching < limit and searching + self._count("encode_wait") < ENCODE_QUEUE
 
-    def _enter_encode(self, job_id: int, cancel: threading.Event, waiting) -> float:
-        """Block until the encode stage has room for this job. Returns the seconds waited."""
-        started, told = time.time(), False
-        while True:
-            limit = max(1, int(self.db.settings()["concurrency"]))
+    def _wait_turn(self, job_id: int, cancel: threading.Event, line: list[int], ready, waiting, front: bool = False) -> float:
+        """Stand in `line` until `ready()` lets this job through. Returns the seconds waited.
+
+        `ready()` is called with the lock held, for the job at the head of the line only, and returns
+        "" to let it through or the reason it has to wait. `waiting(reason)` is told each new reason.
+        """
+        started, told = time.time(), None
+        with self._lock:
+            if job_id not in line:
+                line.insert(0, job_id) if front else line.append(job_id)
+        try:
+            while True:
+                with self._lock:
+                    reason = ready() if line and line[0] == job_id else "other files are ahead in line"
+                    if not reason:
+                        line.remove(job_id)
+                        return time.time() - started
+                if cancel.is_set() or self._stop.is_set():
+                    raise Cancelled()
+                if reason != told:
+                    told = reason
+                    waiting(reason)
+                time.sleep(0.5)
+        finally:
             with self._lock:
-                if len(self._encoding) < limit:
-                    self._encoding.add(job_id)
-                    return time.time() - started
-            if cancel.is_set() or self._stop.is_set():
-                raise Cancelled()
-            if not told:
-                told = True
-                waiting()
-            time.sleep(0.5)
+                if job_id in line:
+                    line.remove(job_id)
+
+    def enter_encode(self, job_id: int, cancel: threading.Event, waiting, space=None, front: bool = False) -> float:
+        """Block until this job may encode: the encoder is free, the verification line has room and the
+        output folder has space. `space()` returns "" or what is missing; it is not held against a job
+        when no other output is waiting, because then nothing will free any. Returns the seconds waited."""
+        with self._lock:
+            self._stage[job_id] = "encode_wait"
+
+        def ready() -> str:
+            if self._count("encode"):
+                return "another file is encoding"
+            if self._count("verify_wait") >= VERIFY_QUEUE:
+                return f"{VERIFY_QUEUE} encoded files are already waiting to be verified"
+            short = space() if space else ""
+            if short and self._count("verify_wait", "verify"):
+                return short
+            self._stage[job_id] = "encode"
+            return ""
+
+        return self._wait_turn(job_id, cancel, self._encode_line, ready, waiting, front)
+
+    def leave_encode(self, job_id: int) -> None:
+        """The encode is finished and its output now waits to be verified."""
+        with self._lock:
+            self._stage[job_id] = "verify_wait"
+
+    def enter_verify(self, job_id: int, cancel: threading.Event, waiting) -> float:
+        def ready() -> str:
+            if self._count("verify"):
+                return "another file is being verified"
+            self._stage[job_id] = "verify"
+            return ""
+
+        return self._wait_turn(job_id, cancel, self._verify_line, ready, waiting)
+
+    def leave_verify(self, job_id: int) -> None:
+        """Verification is over. The job either ends or goes back for the encoder (a retry)."""
+        with self._lock:
+            self._stage[job_id] = "finish"
 
     def _estimate_loop(self) -> None:
         """Keeps an expected saving on every waiting file while the queue is ordered by it."""
@@ -184,8 +251,7 @@ class Manager:
     def _run_job(self, job: dict, settings: dict, cancel: threading.Event) -> None:
         try:
             runner = HealthCheck if job.get("kind") == "check" else Pipeline
-            runner(self.db, job, settings, cancel,
-                     enter_encode=lambda waiting: self._enter_encode(job["id"], cancel, waiting)).run()
+            runner(self.db, job, settings, cancel, stages=self).run()
         except Exception as exc:
             log.exception("Job %d stopped by an internal error", job["id"])
             self.db.update_job(job["id"], status="failed", message=f"internal error: {exc!r}", finished=time.time())
@@ -197,4 +263,4 @@ class Manager:
                     self.db.update_job(job["id"], status="queued", progress=0, message="", finished=None)
             with self._lock:
                 self._running.pop(job["id"], None)
-                self._encoding.discard(job["id"])
+                self._stage.pop(job["id"], None)

@@ -79,6 +79,7 @@ const codecName = (c) => CODEC[c] || (c || "").toUpperCase();
 
 function statusCell(job) {
   const s = job.status;
+  if (STAGES.includes(s) && job.detail.waiting) return h("span", { class: "st wait" }, job.detail.waiting === "verify" ? "◌ Waiting to be verified" : "◌ Waiting to encode");
   if (STAGES.includes(s)) return h("span", { class: "st run" }, `● ${STAGE_LABEL[STAGES.indexOf(s)]} ${Math.round(job.progress * 100)}%`);
   if (s === "queued") return h("span", { class: "st wait" }, "○ Standby");
   if (s === "done" && job.kind === "test") return h("span", { class: "st ok" }, "✓ Test complete");
@@ -121,12 +122,14 @@ const gated = () => !state.me || state.me.must_change || state.me.needs_username
 // ---------- header ----------
 function renderHeader() {
   const st = state.status;
-  const active = st ? st.active.filter(Boolean).length : 0;
+  // Files being worked on. Files that only stand in line for the encoder or for verification are not counted.
+  const running = st ? st.active.filter(Boolean) : [];
+  const active = running.filter((j) => !j.detail.waiting).length || running.length;
   const paused = st && st.settings.paused;
   $("#tally").classList.toggle("live", active > 0);
   const on = $("#onair");
   on.classList.toggle("live", active > 0);
-  on.textContent = active ? `On air · ${active} encode${active > 1 ? "s" : ""}` : paused ? "Paused" : "Standby";
+  on.textContent = active ? `${active} encode${active > 1 ? "s" : ""}` : paused ? "Paused" : "Standby";
   document.querySelectorAll(".nav a").forEach((a) => {
     const current = a.dataset.view === state.view;
     a.classList.toggle("on", current);
@@ -185,6 +188,27 @@ function programPanel(job, n, settings) {
     h("div", { class: "actions" },
       h("button", { need: "operator", class: "quiet small", onclick: guard(() => api(`/jobs/${job.id}/cancel`, "POST").then(refresh)) }, "Cancel"),
       h("button", { class: "quiet small", onclick: () => showJob(job.id) }, "Details")));
+}
+
+// Files that have been analyzed and wait for the encoder, and encoded files that wait to be verified.
+function linePanel(jobs) {
+  if (!jobs.length) return null;
+  const group = (what, title, note) => {
+    const rows = jobs.filter((job) => job.detail.waiting === what).sort((a, b) => a.id - b.id);
+    if (!rows.length) return null;
+    return h("div", { class: "linegroup" },
+      h("div", { class: "between" }, h("span", { class: "label", style: "color:var(--text)" }, `${title} · ${rows.length}`), h("span", { class: "msg" }, note)),
+      rows.map((job) => h("div", { class: "linerow" },
+        h("span", { class: "file mono" }, job.kind === "test" ? h("span", { class: "tag" }, "Test") : null, base(job.path)),
+        h("span", { class: "msg" }, job.message),
+        h("span", { class: "actions" },
+          h("button", { need: "operator", class: "quiet small", onclick: guard(() => api(`/jobs/${job.id}/cancel`, "POST").then(refresh)) }, "Cancel"),
+          h("button", { class: "quiet small", onclick: () => showJob(job.id) }, "Details")))));
+  };
+  return h("section", { class: "panel block inline" },
+    h("div", { class: "label" }, "In line"),
+    group("verify", "Encoded, waiting to be verified", "one file is verified at a time, up to 5 wait"),
+    group("encode", "Analyzed, waiting to encode", "one file encodes at a time, up to 5 wait"));
 }
 
 function gauge(label, value, pct) {
@@ -351,10 +375,14 @@ function viewQueue() {
   const st = state.status;
   if (!st) return [h("div", { class: "panel empty" }, "Connecting…")];
   const active = st.active.filter(Boolean);
-  const programs = active.length
-    ? active.map((job, i) => programPanel(job, i + 1, st.settings))
+  // A file that is being worked on gets a panel. Files standing in line, for the encoder or to be verified, share one list.
+  const working = active.filter((job) => !job.detail.waiting);
+  const programs = working.length
+    ? working.map((job, i) => programPanel(job, i + 1, st.settings))
     : [h("section", { class: "panel program" }, h("div", { class: "label" }, "Program"),
         h("div", { class: "empty" }, st.settings.paused ? "The queue is paused." : "No encode is running."))];
+  const line = linePanel(active.filter((job) => job.detail.waiting));
+  if (line) programs.push(line);
   return [
     h("div", { class: "row" }, h("div", { style: "flex:3 1 560px;min-width:0;display:flex;flex-direction:column;gap:14px" }, programs), sidePanel(st)),
     h("section", { class: "panel block" },
@@ -454,7 +482,7 @@ function viewTests() {
           h("span", { class: "help" }, "Full depth encodes and verifies the whole file, which is slow and needs temp space. The rest run on samples only. Full-depth tests are spread over different combinations.")),
         h("div", { class: "field check" }, h("input", { id: "tb-compare", type: "checkbox", checked: !!tb.compare, onchange: (e) => { tb.compare = e.target.checked; render(); } }),
           h("div", { class: "checktext" }, h("label", { for: "tb-compare" }, "Also compare encoder presets and sample methods on these files"),
-            h("span", { class: "help" }, "Off by default. Each file's samples are searched again with the one-process-per-sample method and, on NVIDIA, with presets p6 and p5, so size and time can be compared at equal quality. About four times the search time: use it with a small number of files."))),
+            h("span", { class: "help" }, "Off by default. Each file's samples are searched again with the one-process-per-sample method and, on NVIDIA, with the two presets you have not selected, so size and time can be compared at equal quality. About four times the search time: use it with a small number of files."))),
         h("div", { class: "field" }, h("label", { class: "label", for: "tb-codec" }, "Codec"), h("select", { id: "tb-codec", onchange: (e) => { tb.codec = e.target.value; render(); } }, h("option", { value: "hevc", selected: tb.codec === "hevc" }, "HEVC"), h("option", { value: "av1", selected: tb.codec === "av1" }, "AV1")))),
       sel.message ? h("div", { class: "msg", style: "padding:0 12px 12px" }, sel.running && sel.pool ? `${sel.message} (${sel.probed.toLocaleString()} read)` : sel.message) : null),
     plan && !plan.files ? h("section", { class: "panel empty" }, "These folders have not been scanned yet. Press Scan folders to see what they hold.") : null,
@@ -533,6 +561,12 @@ const showJob = guard(async (id) => {
   if (d.source_health) healthPart("Source health during conversion", d.source_health);
   if (d.audio_offer) parts.push(h("h3", {}, "Audio"), h("div", { class: "msg" }, `Re-encoding the lossless audio would save about ${bytes(d.audio_estimate.transparent.saved_bytes)} (${d.audio_estimate.transparent.saved_pct}% of the file). Set Audio to Automatic in Settings and retry to apply it.`));
   if (d.audio_note) parts.push(h("h3", {}, "Audio"), h("div", { class: "msg" }, d.audio_note));
+  if (d.blocked_tracks && d.blocked_tracks.length) parts.push(h("h3", {}, "Tracks an MKV file cannot hold"), h("div", { class: "checks one" },
+    d.blocked_tracks.map((b) => h("div", { class: "no" }, `${b.name}: ${b.reason}`))),
+    h("div", { class: "msg" }, d.dropped_tracks ? "Left out of the output, as chosen in Settings." : d.converted_tracks ? "Decoded and packed as FLAC, as chosen in Settings." : "The file was left as it is. Settings has a choice to convert such audio tracks or to leave such tracks out."));
+  if (d.margin_missed) parts.push(h("h3", {}, "Sample margin"), h("div", { class: "msg" }, `No setting reached the target plus the sample margin of ${d.margin_missed.margin}. ${d.margin_missed.config} at q ${d.margin_missed.q} reached the target itself on the samples (VMAF ${d.margin_missed.sample_vmaf}, 1% low ${d.margin_missed.sample_p1}), so the file was encoded and the whole-file check decided.`));
+  if (d.extra_samples) parts.push(h("h3", {}, "More samples before the encode"), h("div", { class: "msg" }, `A long file and a close call (${d.extra_samples.reason}), so ${d.extra_samples.samples} more samples were scored first.`),
+    h("div", { class: "checks one" }, (d.extra_samples.rounds || []).map((r) => h("div", { class: r.passed ? "ok" : "no" }, `q ${r.q}: VMAF ${r.vmaf}, 1% low ${r.p1}, ${r.passed ? "passed" : "missed"}`))));
   if (d.checks) parts.push(h("h3", {}, "Verification"), h("div", { class: "checks" }, d.checks.map((c) => h("div", { class: c.ok ? "ok" : "no" }, `${c.name}: ${c.detail}`))));
   if (d.search && d.search.length) {
     parts.push(h("h3", {}, "Quality search"), h("div", { class: "scroll" }, h("table", { style: "min-width:520px" },
@@ -560,10 +594,22 @@ const showJob = guard(async (id) => {
         : `: ${secs(enc)} encoding samples (${Math.round(100 * enc / (enc + mea))}%), ${secs(mea)} measuring them (${Math.round(100 * mea / (enc + mea))}%)`;
       rows.push(["Quality search", secs(tm.search_seconds) + (known ? split : "")]);
     }
+    if (tm.wait_seconds) rows.push(["Waiting to encode", secs(tm.wait_seconds)]);
     if (tm.encode_seconds) rows.push(["Encode", secs(tm.encode_seconds) + (tm.encode_fps ? ` at ${tm.encode_fps} fps` : "")]);
     if (tm.metadata_seconds) rows.push(["Dynamic metadata", secs(tm.metadata_seconds)]);
-    if (tm.verify_seconds) rows.push(["Verification", secs(tm.verify_seconds)]);
+    if (tm.verify_wait_seconds) rows.push(["Waiting to be verified", secs(tm.verify_wait_seconds)]);
+    if (tm.verify_seconds) rows.push(["Verification", secs(tm.verify_seconds) + (tm.score_seconds ? `, of which ${secs(tm.score_seconds)} scoring the picture` : "")]);
     if (rows.length) parts.push(h("h3", {}, "Time"), kv(rows));
+    // Every step with when it ran and how busy the whole machine was meanwhile (steps of other files overlap).
+    const steps = tm.steps || [], stepName = { search: "Quality search", audio_check: "Audio check", extra_samples: "More samples", encode: "Encode", score: "Quality scoring" };
+    const pct = (v) => (v === null || v === undefined ? "" : `${Math.round(v)}%`);
+    if (steps.length) parts.push(h("h3", {}, "Steps and machine load"), h("div", { class: "scroll" }, h("table", { style: "min-width:560px" },
+      h("thead", {}, h("tr", {}, ["Step", "Started", "Took", "CPU", "GPU encoder", "GPU decoder"].map((x) => h("th", { scope: "col" }, x)))),
+      h("tbody", {}, steps.map((x) => h("tr", {},
+        h("td", {}, (stepName[x.step] || x.step) + (x.attempt > 1 ? `, attempt ${x.attempt}` : "") + (x.frames ? `, ${x.frames}` : "") + (x.when ? `, ${x.when}` : "")),
+        h("td", { class: "mono" }, timeOfDay(x.start, true)), h("td", { class: "mono" }, secs(x.seconds)),
+        h("td", { class: "mono" }, pct(x.cpu_pct)), h("td", { class: "mono" }, pct(x.gpu_encoder_pct)), h("td", { class: "mono" }, pct(x.gpu_decoder_pct))))))),
+      h("div", { class: "msg" }, "Load is the whole machine's average while the step ran, including other files being worked on at the same time."));
   }
   const secs2 = (n) => (n >= 90 ? `${(n / 60).toFixed(1)} min` : `${Math.round(n)} s`);
   if (d.attempts && d.attempts.length) {
@@ -857,13 +903,15 @@ const SETTINGS = [
     ["search_depth", "Search depth", "select", [["fast", "Fast"], ["balanced", "Balanced"], ["extended", "Extended"], ["thorough", "Thorough"]], "More configurations (B-frames, AQ) and samples take longer and usually find a smaller file. Counts are for the encoder in use."],
     ["learned_start", "Start the quality search where similar earlier files ended", "checkbox", null, ""],
     ["half_steps", "Use half steps of the quality level", "checkbox", null, "Used only where a test at start-up showed that the encoder acts on half a step; the result is in the log and under System below. A half step is tried after the whole-step search, and retries are sized to how far the whole file missed."],
+    ["nvenc_preset", "NVIDIA encoder preset", "select", [["p5", "p5: fastest (default)"], ["p6", "p6"], ["p7", "p7: smallest files"]], "Speed against size on NVIDIA cards; quality is held to the same target and the same checks either way. Measured on an RTX 3050: p5 encoded a 1080p episode 1.7 times as fast as p7 at practically the same size and quality; across samples of 11 files p5 came out about 2% larger and p6 about 0.5%. Not used by other encoders."],
     ["sample_method", "How samples are encoded and scored", "select", [["combined", "One process per trial (faster)"], ["separate", "One process per sample (the method before 0.6.0)"]], "One process per trial encodes all samples as one stream and scores it while it is produced. If the pictures encoded and scored ever differ in number, the file falls back to one process per sample and appears on the Issues page."],
     ["min_savings_pct", "Minimum saving (%)", "number", null, "Files predicted to save less than this are left untouched."],
-    ["verify_subsample", "Verification coverage", "select", [[1, "Full: every frame"], [3, "Moderate: every 3rd frame"], [5, "Fast: every 5th frame"]], "How many frames of the finished file are scored with VMAF. Fewer frames verify faster. A file whose sample result was within 1 point of the worst-1% floor, and every retry, is scored on every frame regardless. Frame count and structural checks always cover the whole file."],
+    ["verify_subsample", "Verification coverage", "select", [[1, "Full: every frame"], [3, "Moderate: every 3rd frame"], [5, "Fast: every 5th frame"]], "How many frames of the finished file are scored with VMAF. Fewer frames verify faster. With Moderate or Fast, a file whose sample result was within 1 point of the worst-1% floor, and every retry, is scored on every 3rd frame first and on every frame only when that result lands within 0.2 of a limit; such files under 10 minutes are scored on every frame straight away. Frame count and structural checks always cover the whole file."],
     ["max_attempts", "Encode attempts per file", "number", null, "After a whole file misses the target, the next attempt is sized to the miss: a setting already measured on the samples that covers it, or a step worked out from the file's own samples. A retry is skipped when it is predicted to save less than the minimum."],
     ["content_override", "Content type", "select", [["auto", "Detect automatically"], ["animation", "Animation"], ["live_action", "Live action"]], ""],
     ["hdr_sources", "HDR sources", "note", null, "HDR10, HLG, Dolby Vision and HDR10+ files are left untouched in this version. The quality measure (VMAF) is built on SDR and is not proven for HDR, so a result could not be trusted."],
     ["damaged_sources", "Sources with damaged data", "select", [["keep", "Keep the original and report it"], ["convert", "Convert anyway"]], "While a file is encoded the decoder reports damaged picture or sound data. Converting such a file encodes the damage into the new file for good, so by default the original is kept and listed for replacement. GPU decoding does not report damage; use a thorough health check from the Library for that."],
+    ["unsupported_tracks", "Tracks an MKV file cannot hold", "select", [["skip", "Skip the file and name the track"], ["convert", "Convert the audio track to FLAC"], ["drop", "Leave the track out"]], "Some audio, subtitle or attachment tracks cannot be copied into a Matroska (MKV) file as they are. The file is skipped by default and the track is named in the reason. Convert decodes such an audio track and packs it as FLAC, which loses nothing but is larger, and measures it like any converted track; a subtitle or attachment cannot be converted. Leave out removes the track from the output: that is a loss, so it only happens when chosen here, and the job says which track was left out."],
     ["skip_transcoded", "Skip HEVC and AV1 files that were already transcoded (encoder tag such as hevc_nvenc or x265)", "checkbox", null, "Off: such files are analyzed once and re-encoded only if a verified saving exists."],
     ["skip_same_codec", "Skip every file already in the target codec", "checkbox", null, ""],
     ["same_codec_min_bpp", "Same-codec bitrate floor (bits per pixel)", "number", null, "0 analyzes every file. Set a floor to skip low-bitrate files without analysis; 0.18 is about 36 Mb/s at 2160p24 or 9 Mb/s at 1080p24."],
@@ -873,8 +921,7 @@ const SETTINGS = [
     ["cpu_fallback", "Fall back to the CPU encoder when the GPU cannot reach the target", "checkbox", null, ""],
     ["hw_decode", "Decode on the GPU (NVIDIA)", "checkbox", null, "On by default. The GPU decodes the source for encodes and for quality measurement, which frees the CPU. It is used only if a self-test decodes test clips identically on the GPU and on the CPU. A GPU decoder does not report damaged data, so the damage check during conversion stops; the health check before converting replaces it."],
     ["source_check", "Health check before converting", "select", [["off", "Off"], ["quick", "Quick: read every packet"], ["thorough", "Thorough: decode everything on the CPU"]], "Runs before the quality search. A damaged file is handled as set under Sources with damaged data."],
-    ["concurrency", "Files processed at once", "number", null, ""],
-    ["lookahead", "Analyze the next file while the current one encodes", "checkbox", null, "The next file's analysis and quality search run during the current file's encode and verification, then it waits its turn to encode. Saves time between files, mostly with a GPU encoder. Both files appear on the Queue page."],
+    ["concurrency", "Files analyzed at once", "number", null, "How many files have their settings searched at the same time. Analysis runs ahead of the encoder: one file encodes and one is verified at a time, up to 5 analyzed files wait to encode and up to 5 encoded files wait to be verified. Encoding also waits when the output folder is short of space for the next file while others are still to be verified."],
     ["queue_order", "Queue order", "select", [["added", "In the order added"], ["savings", "Biggest expected saving first"]], "Expected saving is the file's size times the share that similar earlier files saved (same codec, resolution, dynamic range and bitrate range). Before any file has finished, the largest files go first. Files the settings would leave untouched go last. It only ranks the queue; every file is still measured."],
     ["audio_mode", "Audio", "select", [["copy", "Copy untouched"], ["auto", "Automatic: decide per file by saving"], ["lossless", "Repack PCM as FLAC (bit-exact)"], ["transparent", "Lossless tracks to high-bitrate Opus"]], "Automatic re-encodes a file's lossless tracks to high-bitrate Opus only when that saves at least the threshold, and copies them otherwise. Every re-encoded track is measured against the source (FLAC bit for bit; Opus by perceptual score, level and sync) and the original track is kept if it fails. Atmos, DTS:X and already-lossy tracks are always copied, and channel count, language, title and flags are kept."],
     ["audio_offer_pct", "Audio saving threshold (% of file)", "number", null, "Automatic applies the audio change at or above this saving. Copy mode only reports it in the job details."],
@@ -903,20 +950,21 @@ function logPanel() {
     h("div", { class: "export-row" },
       h("span", { class: "msg" }, `Log on disk: ${bytes(u.bytes)} in ${u.files} file${u.files === 1 ? "" : "s"}`
         + (u.oldest ? `, oldest entry ${new Date(u.oldest * 1000).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })}.` : ".")),
-      h("div", { class: "actions" },
-        h("button", { class: "quiet small", onclick: guard(reload) }, "Refresh"),
-        h("button", { class: "quiet small", onclick: guard(async () => {
+      h("div", { class: "actions pair" },
+        h("button", { class: "quiet", onclick: guard(reload) }, "Refresh"),
+        h("button", { class: "quiet", onclick: guard(async () => {
           if (!confirm(`Purge the log? ${u.files === 1 ? "The log file" : `All ${u.files} log files`} (${bytes(u.bytes)}) will be deleted. This cannot be undone. Export the logs first if you may need them.`)) return;
           const r = await api("/logs/purge", "POST"); toast(`Log purged: ${bytes(r.bytes)} removed.`); await reload();
         }) }, "Purge log"))),
-    h("form", { class: "export-row loglimits", onsubmit: saveLimits },
-      h("div", { class: "field" }, h("label", { for: "log-mb", class: "label" }, "Largest log size (MB)"),
-        h("input", { id: "log-mb", type: "number", min: 0, max: 100000, step: 1, required: "", value: s.log_max_mb }),
-        h("span", { class: "help" }, "The oldest log files are deleted once the log passes this size. 0 means no size limit.")),
-      h("div", { class: "field" }, h("label", { for: "log-days", class: "label" }, "Keep log entries for (days)"),
-        h("input", { id: "log-days", type: "number", min: 0, max: 3650, step: 1, required: "", value: s.log_max_days }),
-        h("span", { class: "help" }, "Older log files are deleted. 0 means no age limit. Whichever limit is reached first applies.")),
-      h("button", { type: "submit", class: "quiet" }, "Save log limits"))];
+    // Labels above, boxes and the button on one line, help below: the button is level with the boxes and as tall.
+    h("form", { class: "loglimits", onsubmit: saveLimits },
+      h("label", { for: "log-mb", class: "label", style: "grid-area:l1" }, "Largest log size (MB)"),
+      h("input", { id: "log-mb", type: "number", min: 0, max: 100000, step: 1, required: "", value: s.log_max_mb, style: "grid-area:i1" }),
+      h("span", { class: "help", style: "grid-area:h1" }, "The oldest log files are deleted once the log passes this size. 0 means no size limit."),
+      h("label", { for: "log-days", class: "label", style: "grid-area:l2" }, "Keep log entries for (days)"),
+      h("input", { id: "log-days", type: "number", min: 0, max: 3650, step: 1, required: "", value: s.log_max_days, style: "grid-area:i2" }),
+      h("span", { class: "help", style: "grid-area:h2" }, "Older log files are deleted. 0 means no age limit. Whichever limit is reached first applies."),
+      h("button", { type: "submit", class: "quiet", style: "grid-area:b" }, "Save log limits"))];
 }
 
 const systemNotices = (s, sys) => [
@@ -1188,7 +1236,7 @@ function viewAbout() {
         row("Source code", link(a.repository, a.repository.replace("https://", ""))),
         row("Report a problem", link(a.issues, a.issues.replace("https://", "")))))),
       h("p", { class: "msg", style: "padding:12px 12px 4px;margin:0" }, a.license.notice)),
-    h("section", { class: "panel block" },
+    h("section", { class: "panel block exports" },
       h("div", { class: "between" }, h("span", { class: "label" }, "Export")),
       h("div", { class: "export-row", style: "padding-top:12px" },
         h("span", { class: "msg" }, "Settings: every setting and watch folder, as one JSON file."),

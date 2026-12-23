@@ -10,7 +10,7 @@ import time
 import zipfile
 from importlib import metadata
 
-from . import __version__, audiocheck, config, hardware, log
+from . import __version__, audiocheck, config, hardware, log, telemetry
 from .tools import DOVI_TOOL, FFMPEG, FFMPEG_VMAF, HDR10PLUS_TOOL, MKVMERGE, installed, run
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -202,6 +202,7 @@ def log_export(db, redact: bool = False) -> bytes:
     """One zip for troubleshooting: the application log, recent jobs in full, system facts and the settings."""
     system = {"version": __version__, "exported": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "platform": platform.platform(),
               "redacted": redact, "components": components(), "encoders": hardware.detect(), "gpus": hardware.gpu_stats(),
+              "cpu": telemetry.cpu_facts(),
               "media_roots": config.MEDIA_ROOTS, "stats": db.stats(), "ledger": db.ledger_stats()}
     settings, jobs = settings_export(db), db.list_jobs(None, EXPORT_JOBS, 0)
     logs, taken, left_out = [], 0, 0

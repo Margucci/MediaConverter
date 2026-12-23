@@ -1,11 +1,14 @@
 """The per-file conversion pipeline: analyze, sample, encode, verify, finalize."""
 from __future__ import annotations
 
+import hashlib
 import math
 import os
 import re
 import shutil
 import time
+from contextlib import contextmanager
+from dataclasses import replace
 
 from . import __version__, audio, audiocheck, classify, config, dynamic, hardware, health, issues, learn, quality, telemetry
 from .db import ACTIVE
@@ -21,8 +24,27 @@ STALE_TAGS = ("BPS", "NUMBER_OF_BYTES", "NUMBER_OF_FRAMES", "DURATION", "_STATIS
               "_STATISTICS_WRITING_DATE_UTC", "_STATISTICS_TAGS")
 
 
-# A sample 1%-low closer than this to the floor forces the full-file check onto every frame.
+# A sample 1%-low closer than this to the floor makes the file a close call: more samples are scored
+# before a long encode, and the full-file check is not left at the selected coverage.
 CLOSE_CALL_MARGIN = 1.0
+# Close calls and retries are scored on every 3rd frame first. That result stands when the mean and
+# the 1% low are both at least this far from their limits, or one of them is below its limit by more
+# than this; anything nearer is settled by every frame. On a public 720p film every 3rd frame read the
+# 1% low within 0.07 of every frame, and within 0.19 on 95% of excerpts of 3 to 6 minutes (worst 0.24),
+# which is also why files under FIRST_PASS_MIN_SECONDS keep every frame. Not yet measured on NVENC
+# output: the Test bench records both results whenever every frame is scored (docs/tuning.md).
+FIRST_PASS_SUBSAMPLE = 3
+FIRST_PASS_MARGIN = 0.2
+FIRST_PASS_MIN_SECONDS = 600
+# Before a file at least this long is encoded on a close call, EXTRA_SAMPLES other samples are scored
+# at the chosen setting and the setting is lowered if they miss. A missed full encode of a long file
+# costs far more than the few minutes this takes (two 2160p films lost about 2 hours each).
+LONG_FILE_SECONDS = 1800
+EXTRA_SAMPLES = 25
+EXTRA_ROUNDS = 3
+# Free space asked for in the output folder before an encode starts while other outputs wait there:
+# the predicted output and a little more.
+SPACE_FACTOR, SPACE_RESERVE = 1.1, 512 * 1024 * 1024
 
 
 class Skip(Exception):
@@ -152,12 +174,12 @@ def source_facts(info: MediaInfo) -> dict:
 
 
 class Pipeline:
-    def __init__(self, db, job: dict, settings: dict, cancel, enter_encode=None):
+    def __init__(self, db, job: dict, settings: dict, cancel, stages=None):
         self.db = db
-        # Called before the first full encode. Blocks until the encode stage has room, so that a file
-        # analyzed ahead of time waits its turn. None when nothing limits the stage.
-        self.enter_encode = enter_encode
-        self._in_encode = False
+        # The job manager's lines for the encoder and for verification (worker.Manager): one file encodes
+        # and one is verified at a time, and a file analyzed ahead waits its turn. None when nothing limits them.
+        self.stages = stages
+        self._holding = ""   # "encode" or "verify" while this job has that place
         self._marked = ""
         self.job = job
         self.s = {**settings, **{k: v for k, v in job["options"].items() if k in config.DEFAULTS}}
@@ -176,6 +198,10 @@ class Pipeline:
         self._decoded_frames = 0                         # pictures the last full encode was given: what the source decodes to
         self._out_rates: dict = {}                       # average and peak bitrate of the last full encode's video
         self._extra_stats = True                         # write per-packet figures during a full encode (switched off if the tool refuses)
+        self._held_back: list[tuple] = []                # handled warnings: listed as issues only if the job does not finish
+        self._audio_rows: list[dict] = []                # verification rows of the converted audio tracks
+        self._audio_stats: dict[int, str] = {}           # packet listing of each converted audio track from the last full encode
+        self._convert_audio: set[int] = set()            # audio tracks that cannot be copied and are packed as FLAC instead
         self._trial_state = {"method": "separate" if self.s.get("sample_method") == "separate" else "combined",
                              "on_fallback": self._sampling_fell_back}
 
@@ -184,11 +210,39 @@ class Pipeline:
         issues.record(self.db, self.job, kind, message, data)
 
     def warn(self, kind: str, text: str, data: dict | None = None) -> None:
-        """A warning shown on the job (queue row and Details) and kept on the Issues list."""
+        """A warning shown on the job (queue row and Details).
+
+        It also goes on the Issues list, unless the app has dealt with the matter itself
+        (issues.HANDLED): those are listed only when the job does not finish, so that the count
+        on the Issues page means a change to the program is needed. The owner's own choices
+        (issues.JOB_ONLY) are never listed.
+        """
         warnings = self.detail.setdefault("warnings", [])
-        warnings[:] = [w for w in warnings if w["kind"] != kind] + [{"kind": kind, "label": issues.KINDS[kind], "text": text}]
+        warnings[:] = [w for w in warnings if w["kind"] != kind] + [{"kind": kind, "label": issues.KINDS[kind], "text": text,
+                                                                    **({"data": data} if data else {})}]
         log.warning("Job %d warning (%s): %s", self.job["id"], issues.KINDS[kind], text)
+        if kind in issues.JOB_ONLY:
+            return
+        if kind in issues.HANDLED:
+            self._held_back = [h for h in self._held_back if h[0] != kind] + [(kind, text, data)]
+            return
         self.issue(kind, text, data)
+
+    @contextmanager
+    def _step(self, name: str, **facts):
+        """Time one step of the job and record the host's average load while it ran.
+
+        Steps of different files overlap, so the load is the whole machine's; the start and end
+        times say which steps ran side by side.
+        """
+        start = time.time()
+        entry = {"step": name, "start": round(start, 1), **facts}
+        try:
+            yield entry
+        finally:
+            end = time.time()
+            entry.update(end=round(end, 1), seconds=round(end - start, 1), **telemetry.average(start, end))
+            self.detail.setdefault("timing", {}).setdefault("steps", []).append(entry)
 
     def _sampling_fell_back(self, reason: str) -> None:
         self.detail["sampling_fallback"] = reason
@@ -261,6 +315,9 @@ class Pipeline:
                     self.db.resolve_issues(self.job["path"], job_id)
                 except Exception:
                     log.exception("Job %d: earlier issues could not be closed", job_id)
+            elif done.get("status") != "cancelled":
+                for kind, text, data in self._held_back:  # the job did not finish: what it had worked around may be why
+                    self.issue(kind, text, data)
             try:
                 learn.record(self.db, done, self.s)
             except Exception:  # bookkeeping must never change a job's result
@@ -305,16 +362,24 @@ class Pipeline:
                 if a["action"] == "opus":
                     a.update(action="copy", args=["copy"], saved_bytes=0, reason="copied: the audio quality metric is not available")
             audio_note = "Audio copied: the perceptual audio metric is not installed, so Opus output could not be verified"
+        for pos in self._convert_audio:  # a track that cannot be copied into the output: packed as FLAC, whatever the audio mode
+            plan[pos].update(action="flac", args=["flac"], fix=True, saved_bytes=0,
+                             reason="cannot be copied into a Matroska file as it is: decoded and packed as FLAC")
         if audio_note:
             self.detail["audio_note"] = audio_note
-        self.detail["audio_plan"] = [{k: a[k] for k in ("position", "codec", "title", "action", "reason", "saved_bytes")} for a in plan]
         est = audio.estimate(info)
         self.detail["audio_estimate"] = est
         self.detail["audio_offer"] = s["audio_mode"] == "copy" and est["transparent"]["saved_pct"] >= s["audio_offer_pct"]
+        self._show_audio_plan(plan)
+        # Converted audio is encoded and measured now, so a rejected track is known before the search
+        # and the long encode rest on its saving.
+        self._precheck_audio(info, plan)
         audio_saved = sum(a["saved_bytes"] for a in plan)
 
         self.report("sampling", 0, "Extracting samples")
         started = time.time()
+        search_step = self._step("search")
+        search_step.__enter__()
         samples = quality.extract_samples(
             info, self.workdir, config.SEARCH_SAMPLES.get(s["search_depth"], 6), float(s["sample_seconds"]), cancel=self.cancel,
             on_sample=lambda done, count: self.report(progress=EXTRACT_SHARE * done / count, message=f"Extracting sample {done + 1} of {count}"))
@@ -339,11 +404,19 @@ class Pipeline:
         self._ceiling: dict | None = None
         self._encoder_errors: list[tuple[str, str]] = []
         self._search_runs = 0
+        self._margin_missed = None
         for number, encoder in enumerate(encoders):
             start = learn.predict(self.db, info, content, encoder, s)
             if start:
                 self.detail["learned_start"] = {"encoder": encoder, **start}
-            best = self._search(encoder, samples, info, animation, budget, start["q"] if start else None, (number, len(encoders)))
+            if search_step is None:  # a second encoder after the first one's full encodes: a search step of its own
+                search_step = self._step("search")
+                search_step.__enter__()
+            try:
+                best = self._search(encoder, samples, info, animation, budget, start["q"] if start else None, (number, len(encoders)))
+            finally:
+                search_step.__exit__(None, None, None)
+                search_step = None
             self.detail.setdefault("timing", {})["search_seconds"] = round(time.time() - started, 1)
             if best is None:
                 continue
@@ -364,7 +437,21 @@ class Pipeline:
                 return
             if saving < s["min_savings_pct"] and not self.test:
                 raise Skip(f"Predicted saving {saving:.1f}% is below the {s['min_savings_pct']:g}% threshold; original kept")
-            self._take_encode_place()
+            checked = self._extra_samples(info, best)
+            if checked is None:
+                last_reason = (f"{SPECS[encoder].label} did not reach the quality target on {EXTRA_SAMPLES} further samples, "
+                               "so the long encode was not started")
+                continue
+            if checked.q != best.q:
+                # The setting was lowered: the output grows by what the further samples grew.
+                grown = checked.sample_bytes / max(1, best.sample_bytes)
+                predicted_total = max(0.0, info.size - src_video_bytes + predicted_video * grown - audio_saved)
+                saving = 100 * (1 - predicted_total / info.size)
+                self.detail["prediction"].update(q=whole(checked.q), predicted_size=int(predicted_total), predicted_saving_pct=round(saving, 1))
+                if saving < s["min_savings_pct"] and not self.test:
+                    raise Skip(f"More samples showed that q {fmt_q(best.q)} would miss the quality target. The setting that meets it "
+                               f"(q {fmt_q(checked.q)}) is predicted to save {saving:.1f}%, below the {s['min_savings_pct']:g}% threshold; original kept")
+                best = checked
             outcome = self._encode_and_verify(info, best, plan)
             if outcome is True:
                 return
@@ -387,47 +474,286 @@ class Pipeline:
             self.issue("full_file_miss", f"Original kept: {last_reason}", {"attempts": self.detail.get("attempts", [])[-int(s["max_attempts"]):]})
         raise Failed(f"Original kept: {last_reason}")
 
-    def _take_encode_place(self) -> None:
-        if self.enter_encode is None or self._in_encode:
+    def _wait_note(self, what: str):
+        """Tell the queue that this job is standing in line, and for what."""
+        def waiting(reason: str) -> None:
+            self.detail["waiting"] = what
+            self.detail.pop("live", None)
+            self.report(message=("Waiting to encode" if what == "encode" else "Encoded, waiting to be verified") + f": {reason}")
+        return waiting
+
+    def _take_encode_place(self, again: bool = False) -> None:
+        """Wait for the encoder. A file that failed verification goes to the head of the line for its next attempt."""
+        if self.stages is None or self._holding == "encode":
             return
-        waited = self.enter_encode(lambda: self.report("sampling", 1, "Analysis finished. Waiting for the file ahead to finish"))
-        self._in_encode = True
+        self._leave_verify()
+        waited = self.stages.enter_encode(self.job["id"], self.cancel, self._wait_note("encode"), space=self._space_short, front=again)
+        self._holding = "encode"
+        self.detail.pop("waiting", None)
         if waited >= 1:
-            self.detail.setdefault("timing", {})["wait_seconds"] = round(waited, 1)
+            timing = self.detail.setdefault("timing", {})
+            timing["wait_seconds"] = round(timing.get("wait_seconds", 0) + waited, 1)
+
+    def _take_verify_place(self) -> None:
+        """Give up the encoder and wait for verification: the next file encodes meanwhile."""
+        if self.stages is None or self._holding != "encode":
+            return
+        self.stages.leave_encode(self.job["id"])
+        self._holding = ""
+        waited = self.stages.enter_verify(self.job["id"], self.cancel, self._wait_note("verify"))
+        self._holding = "verify"
+        self.detail.pop("waiting", None)
+        if waited >= 1:
+            timing = self.detail.setdefault("timing", {})
+            timing["verify_wait_seconds"] = round(timing.get("verify_wait_seconds", 0) + waited, 1)
+
+    def _leave_verify(self) -> None:
+        if self.stages is not None and self._holding == "verify":
+            self.stages.leave_verify(self.job["id"])
+            self._holding = ""
+
+    def _space_short(self) -> str:
+        """"" when the output folder has room for this file's output, otherwise what is missing.
+
+        Asked before an encode starts. Up to seven outputs can exist at once (one encoding, five
+        waiting, one being verified), so an encode waits while the folder is short of space and
+        other outputs are still to be verified and moved into place.
+        """
+        need = int((self.detail.get("prediction") or {}).get("predicted_size") or 0)
+        if need <= 0:
+            return ""
+        folder = os.path.dirname(self._destination())
+        while folder and not os.path.isdir(folder):
+            folder = os.path.dirname(folder)
+        try:
+            free = shutil.disk_usage(folder or "/").free
+        except OSError:
+            return ""
+        wanted = int(need * SPACE_FACTOR) + SPACE_RESERVE
+        if free >= wanted:
+            return ""
+        return (f"the output folder has {free / 1e9:.1f} GB free and this file needs about {wanted / 1e9:.1f} GB; "
+                "encoding goes on when the files waiting to be verified are done")
 
     # stages -----------------------------------------------------------------
     def _check_supported(self, info: MediaInfo, codec: str) -> None:
         check_supported(info, {**self.s, "codec": codec}, self.test)
 
-    def _check_container(self, info: MediaInfo) -> None:
-        """Refuse, before any measuring, a file whose other tracks cannot be written to a Matroska file as they are.
-
-        Two seconds of every audio, subtitle and attachment stream are copied into a scratch file,
-        the way the conversion will copy them. A codec Matroska cannot hold fails here in a
-        second instead of after the whole search.
-        """
-        if not (info.audio or info.subtitles or info.attachments):
-            return
-        cmd = ["-t", "2", "-i", info.path, "-map", "0:a?", "-map", "0:s?", "-map", "0:t?", "-ignore_unknown", "-c", "copy"]
-        for pos, sub in enumerate(info.subtitles):
+    def _copy_test(self, info: MediaInfo, maps: list[str], subtitles: list[dict]) -> str:
+        """Copy two seconds of the mapped streams into a scratch Matroska file. Returns "" or why it failed."""
+        cmd = ["-t", "2", "-i", info.path, *maps, "-ignore_unknown", "-c", "copy"]
+        for pos, sub in enumerate(subtitles):
             if sub["codec"] == "mov_text":
                 cmd += [f"-c:s:{pos}", "srt"]
-        cmd += ["-max_muxing_queue_size", "4096", "-f", "matroska", os.path.join(self.workdir, "container_check.mkv")]
+        scratch = os.path.join(self.workdir, "container_check.mkv")
+        cmd += ["-max_muxing_queue_size", "4096", "-f", "matroska", scratch]
         try:
             run_ffmpeg(cmd, cancel=self.cancel)
+            return ""
         except Stalled:
             raise
         except ToolError as exc:
             # The reason is usually on the line before the last ("No wav codec tag found for codec ..."),
             # so the last two are shown, without ffmpeg's "[muxer @ address]" prefixes.
             lines = [re.sub(r"^\[[^\]]*\]\s*", "", ln.strip()) for ln in (exc.stderr or "").strip().splitlines() if ln.strip()] or [str(exc)]
-            reason = "; ".join(dict.fromkeys(lines[-2:]))[:300]
             self.detail["error_output"] = exc.stderr
-            raise Skip(f"An audio, subtitle or attachment track of this file cannot be written to a Matroska file as it is ({reason}); original kept")
+            return "; ".join(dict.fromkeys(lines[-2:]))[:300]
         finally:
-            leftover = os.path.join(self.workdir, "container_check.mkv")
-            if os.path.exists(leftover):
-                os.remove(leftover)
+            if os.path.exists(scratch):
+                os.remove(scratch)
+
+    def _check_container(self, info: MediaInfo) -> None:
+        """Deal, before any measuring, with tracks that cannot be written to a Matroska file as they are.
+
+        Two seconds of every audio, subtitle and attachment stream are copied into a scratch file,
+        the way the conversion will copy them. When that fails, each track is tried on its own so
+        the one in the way can be named. What happens then is the owner's setting:
+
+          skip     the file is left alone (the default), with the track named
+          convert  an audio track is decoded and packed as FLAC, which is measured like any
+                   converted track; other kinds of track cannot be converted, so the file is skipped
+          drop     the track is left out of the output
+
+        Nothing is ever left out unless "drop" was chosen.
+        """
+        if not (info.audio or info.subtitles or info.attachments):
+            return
+        reason = self._copy_test(info, ["-map", "0:a?", "-map", "0:s?", "-map", "0:t?"], info.subtitles)
+        if not reason:
+            return
+        tracks = [("audio", pos, f"0:{a.index}", f"audio track {pos + 1} ({a.codec.upper()}{', ' + a.language if a.language else ''})")
+                  for pos, a in enumerate(info.audio)]
+        tracks += [("subtitle", pos, f"0:{sub['index']}", f"subtitle track {pos + 1} ({sub['codec']}{', ' + sub['language'] if sub.get('language') else ''})")
+                   for pos, sub in enumerate(info.subtitles)]
+        tracks += [("attachment", pos, f"0:t:{pos}", f"attachment {pos + 1}") for pos in range(info.attachments)]
+        blocked = []
+        for kind, pos, spec, name in tracks:
+            why = self._copy_test(info, ["-map", spec], [info.subtitles[pos]] if kind == "subtitle" else [])
+            if why:
+                blocked.append({"kind": kind, "position": pos, "stream": spec, "name": name, "reason": why})
+        self.detail.pop("error_output", None)
+        if not blocked:
+            raise Skip(f"An audio, subtitle or attachment track of this file cannot be written to a Matroska file as it is ({reason}), "
+                       "and no single track could be named as the cause; original kept")
+        self.detail["blocked_tracks"] = [{k: b[k] for k in ("kind", "name", "reason")} for b in blocked]
+        named = "; ".join(f"{b['name']}: {b['reason']}" for b in blocked)
+        log.info("Job %d: tracks a Matroska file cannot hold: %s", self.job["id"], named)
+        mode = self.s.get("unsupported_tracks", "skip")
+        if mode == "skip":
+            raise Skip(f"Cannot be written to a Matroska file as it is: {named}. Original kept. "
+                       "Settings has a choice to convert such audio tracks or to leave such tracks out")
+        if mode == "convert":
+            other = [b for b in blocked if b["kind"] != "audio"]
+            if other:
+                raise Skip(f"Cannot be written to a Matroska file as it is: {named}. Only audio tracks can be converted, so "
+                           f"{', '.join(b['name'] for b in other)} can only be left out (a choice in Settings). Original kept")
+            self._convert_audio = {b["position"] for b in blocked}
+            self.detail["converted_tracks"] = [b["name"] for b in blocked]
+            self.warn("track_converted", f"Cannot be copied into a Matroska file and will be decoded and packed as FLAC instead: {named}")
+            left = ["-map", "0:a?", "-map", "0:s?", "-map", "0:t?", *[x for b in blocked for x in ("-map", "-" + b["stream"])]]
+        else:
+            # Left out on the owner's choice. From here on the file is treated as if it never had these tracks.
+            info.excluded = [b["stream"] for b in blocked]
+            gone = {(b["kind"], b["position"]) for b in blocked}
+            info.audio = [a for pos, a in enumerate(info.audio) if ("audio", pos) not in gone]
+            info.subtitles = [x for pos, x in enumerate(info.subtitles) if ("subtitle", pos) not in gone]
+            info.attachments -= sum(1 for b in blocked if b["kind"] == "attachment")
+            self.detail["dropped_tracks"] = [b["name"] for b in blocked]
+            self.detail["source"].update(audio_tracks=len(info.audio), subtitle_tracks=len(info.subtitles), attachments=info.attachments)
+            self.warn("track_dropped", f"Left out of the output because a Matroska file cannot hold it (your setting): {named}")
+            left = ["-map", "0:a?", "-map", "0:s?", "-map", "0:t?", *[x for spec in info.excluded for x in ("-map", "-" + spec)]]
+        copied = len(info.audio) - len(self._convert_audio) + len(info.subtitles) + info.attachments
+        if copied > 0:
+            still = self._copy_test(info, left, info.subtitles)
+            if still:
+                raise Skip(f"The remaining tracks still cannot be written to a Matroska file together ({still}); original kept")
+        self.detail.pop("error_output", None)
+
+    # audio --------------------------------------------------------------------
+    def _show_audio_plan(self, plan: list[dict]) -> None:
+        self.detail["audio_plan"] = [{k: a.get(k) for k in ("position", "codec", "title", "action", "reason", "saved_bytes", "check")}
+                                     for a in plan]
+
+    @staticmethod
+    def _audio_label(act: dict) -> str:
+        return "FLAC" if act["action"] == "flac" else "Opus"
+
+    def _reject_audio(self, info: MediaInfo, act: dict, detail: str) -> None:
+        """A converted track that did not pass is not written: the original track is copied instead."""
+        label, pos = self._audio_label(act), act["position"]
+        if act.get("fix"):
+            raise Skip(f"Audio track {pos + 1} cannot be copied into a Matroska file, and its FLAC version did not pass the check "
+                       f"({detail}); original kept")
+        self._audio_rows.append({"name": f"audio track {pos + 1} {label}", "ok": True, "detail": f"rejected ({detail}); original track kept"})
+        act.update(action="copy", args=["copy"], saved_bytes=0, reason=f"{label} rejected: {detail}")
+        act.pop("packets", None)
+
+    def _precheck_audio(self, info: MediaInfo, plan: list[dict]) -> None:
+        """Encode each track that is to be converted on its own and measure it, before the search and the encode.
+
+        A rejected track goes back to "copy" here, so the predicted saving no longer counts on it and
+        no long encode is spent on a plan that will be undone. An accepted track's real size replaces
+        the estimate. The track is encoded again inside the full encode with the same settings; the
+        size and time of every packet are listed both times, and after the encode the two lists must
+        be identical (see _confirm_audio). The plan is changed in place.
+        """
+        self._audio_rows = []
+        changed = [a for a in plan if a["action"] != "copy"]
+        if not changed:
+            return
+        with self._step("audio_check", tracks=len(changed), when="before the encode"):
+            for number, act in enumerate(changed):
+                pos, label = act["position"], self._audio_label(act)
+                stream = info.audio[pos]
+                self.report("analyzing", number / len(changed), f"Checking the {label} version of audio track {pos + 1} before anything is encoded")
+                alone = os.path.join(self.workdir, f"audio_{pos}.mka")
+                listing = alone + ".packets"
+
+                def command(stats: bool) -> list[str]:
+                    cmd = ["-i", info.path, "-map", f"0:{stream.index}", "-vn", "-sn", "-dn", *audio.ffmpeg_args([{**act, "position": 0}])]
+                    if stats:
+                        cmd += ["-stats_mux_pre:a:0", listing, "-stats_mux_pre_fmt:a:0", "{pts} {size}"]
+                    return cmd + ["-default_mode", "passthrough", "-f", "matroska", alone]
+
+                progress = lambda fraction, fps, speed: self.report(progress=(number + 0.6 * fraction) / len(changed), force=False)
+                try:
+                    try:
+                        if not self._extra_stats:
+                            raise ToolError("packet figures are switched off")
+                        run_ffmpeg(command(True), duration=info.duration, on_progress=progress, cancel=self.cancel)
+                    except Stalled:
+                        raise
+                    except ToolError:
+                        run_ffmpeg(command(False), duration=info.duration, on_progress=progress, cancel=self.cancel)
+                    result = audiocheck.check(act["action"], info.path, alone, pos, stream.channels, info.duration,
+                                              source_stream=f"0:{stream.index}", output_stream="0:a:0", decoded_lossy=bool(act.get("fix")))
+                    size = os.path.getsize(alone)
+                    packets = self._digest(listing)
+                except Stalled:
+                    raise
+                except ToolError as exc:
+                    result = {"ok": False, "detail": "could not be encoded (" + ((exc.stderr or str(exc)).strip().splitlines() or [str(exc)])[-1][:200] + ")"}
+                    size, packets = 0, ""
+                finally:
+                    for path in (alone, listing):
+                        if os.path.exists(path):
+                            os.remove(path)
+                act["check"] = {k: v for k, v in result.items() if k != "ok"}
+                if not result["ok"]:
+                    self._reject_audio(info, act, result["detail"])
+                    continue
+                known = int(act.get("source_bytes") or 0)
+                if known and not act.get("fix") and size >= known:
+                    act["check"]["detail"] = f"passed, but at {size / 1e6:.1f} MB it is no smaller than the track itself"
+                    self._audio_rows.append({"name": f"audio track {pos + 1} {label}", "ok": True,
+                                             "detail": f"not used: the {label} version is no smaller than the track; original track kept"})
+                    act.update(action="copy", args=["copy"], saved_bytes=0, reason=f"copied: the {label} version would not be smaller")
+                    continue
+                if known:
+                    act["saved_bytes"] = known - size if act.get("fix") else max(0, known - size)
+                act["packets"] = packets          # "" when the listing could not be written: measured again after the encode
+                act["checked"] = result["detail"]
+        self._show_audio_plan(plan)
+
+    @staticmethod
+    def _digest(path: str) -> str:
+        """A fingerprint of a packet listing: the number of packets and a hash of their sizes and times. "" when there is none."""
+        try:
+            with open(path, "rb") as fh:
+                data = fh.read()
+        except OSError:
+            return ""
+        lines = data.count(b"\n")
+        return f"{lines}:{hashlib.sha256(data).hexdigest()}" if lines else ""
+
+    def _confirm_audio(self, info: MediaInfo, plan: list[dict]) -> float:
+        """After a full encode: make sure each converted track in the output is the one measured beforehand.
+
+        The same encoder with the same settings produces the same packets, so the listing written
+        during the full encode must equal the one from the check, packet for packet, sizes and
+        times. A track whose listing differs, or has none, is measured on the output as before
+        (and the original put back if it fails). Returns the seconds this took.
+        """
+        began = time.time()
+        self._audio_rows = [r for r in self._audio_rows if "kept" in r["detail"]]
+        again = []
+        for act in (a for a in plan if a["action"] != "copy"):
+            pos, label = act["position"], self._audio_label(act)
+            seen = self._digest(self._audio_stats.get(pos, ""))
+            if act.get("packets") and seen == act["packets"]:
+                count = int(seen.split(":", 1)[0])
+                self._audio_rows.append({"name": f"audio track {pos + 1} {label}", "ok": True,
+                                         "detail": f"{act.get('checked', 'passed')}; measured before the encode, and the track in the output "
+                                                   f"is the same {count:,} packets"})
+            else:
+                again.append(act)
+        for path in self._audio_stats.values():
+            if os.path.exists(path):
+                os.remove(path)
+        if again:
+            with self._step("audio_check", tracks=len(again), when="after the encode"):
+                self._check_audio(info, plan, again)
+        return time.time() - began
 
     def _search(self, encoder: str, samples: list[quality.Sample], info: MediaInfo, animation: bool, budget: float | None = None,
                 hint: int | None = None, place: tuple[int, int] = (0, 1)):
@@ -469,6 +795,7 @@ class Pipeline:
                         message=f"{where(cand)}: trial {position['trials'] + 1} at q {fmt_q(q)}, {within:.0%} encoded and scored")
 
         best = first = None
+        found: list[quality.SearchResult] = []
         for index, cand in enumerate(cands):
             position.update(config=index, trials=0)
             self.report(progress=progress(), message=f"{where(cand)}: starting")
@@ -490,6 +817,7 @@ class Pipeline:
                 self.detail["search"].append({"encoder": encoder, "config": cand.label, "error": output.splitlines()[-15:]})
                 continue
             self._results.append(result)
+            found.append(result)
             self.detail["search"].append(result.to_dict())
             timing = self.detail.setdefault("timing", {})  # where the search time goes: the encoder or the measurement
             timing["search_encode_seconds"] = round(timing.get("search_encode_seconds", 0) + result.encode_seconds, 1)
@@ -515,7 +843,34 @@ class Pipeline:
                     self.warn("ceiling", f"The encoder reached a bitrate ceiling during the search (about {self._ceiling['mbps']:g} Mb/s at "
                               f"q {fmt_q(last.q)}); the search was ended early and a setting that had passed was used.", self._ceiling)
                 break
+        if best is None:
+            best = self._without_margin(encoder, found, budget)
         return best
+
+    def _without_margin(self, encoder: str, found: list, budget: float | None):
+        """When no setting met the target plus the sample margin: the smallest one that met the target itself.
+
+        The margin is there because samples do not predict the whole file exactly. A file whose
+        samples reach the target but not the margin used to be given up; now it is encoded and the
+        whole-file check decides (one test of the 0.6.0 run: samples at 96.1 to 96.2 against a
+        target of 96, kept as the original for the sake of 0.3). The floor on the 1% low has no
+        margin and must still hold.
+        """
+        s = self.s
+        target, floor, margin = float(s["vmaf_target"]), float(s["vmaf_floor"]), float(s["sample_margin"])
+        if margin <= 0:
+            return None
+        options = [(t.bytes, r, t) for r in found for t in r.trials
+                   if t.bytes > 0 and t.score.passes(target, floor) and (budget is None or t.bytes <= budget)]
+        if not options:
+            return None
+        _, result, trial = min(options, key=lambda o: o[0])
+        self._margin_missed = {"encoder": encoder, "config": result.candidate.label, "q": whole(trial.q),
+                               "sample_vmaf": round(trial.score.mean, 2), "sample_p1": round(trial.score.p1, 2), "margin": margin}
+        self.detail["margin_missed"] = self._margin_missed
+        log.info("Job %d: no setting reached the target plus the %.2g sample margin; q %s reached the target itself (VMAF %.2f, 1%% low %.2f), "
+                 "so the whole file decides", self.job["id"], margin, fmt_q(trial.q), trial.score.mean, trial.score.p1)
+        return replace(result, q=trial.q, score=trial.score, sample_bytes=trial.bytes)
 
     def _compare_methods(self, encoder: str, samples: list[quality.Sample], info: MediaInfo, animation: bool) -> None:
         """Test bench: search the same samples again with other encoder presets and with the other sample method.
@@ -526,9 +881,10 @@ class Pipeline:
         s = self.s
         target, floor = s["vmaf_target"] + s["sample_margin"], s["vmaf_floor"]
         fine = bool(self.detail.get("quality_step", {}).get("step") == 0.5)
-        variants = [("p7", "combined"), ("p7", "separate")]
+        own = s.get("nvenc_preset") or "p5"
+        variants = [(own, "combined"), (own, "separate")]
         if SPECS[encoder].vendor == "nvidia":
-            variants += [("p6", "combined"), ("p5", "combined")]
+            variants += [(preset, "combined") for preset in ("p7", "p6", "p5") if preset != own]
         rows = []
         for number, (preset, method) in enumerate(variants):
             cand = candidates(encoder, "fast", animation, preset)[0]
@@ -567,7 +923,12 @@ class Pipeline:
         return os.path.normpath(os.path.join(self.s["output_dir"], rel_dir, stem))
 
     def _encode_and_verify(self, info: MediaInfo, best, plan: list[dict]):
-        """Full encodes until one verifies. Returns True, or the reason the encoder failed."""
+        """Full encodes until one verifies. Returns True, or the reason the encoder failed.
+
+        Each attempt waits for the encoder, encodes, gives the encoder up and waits to be verified,
+        so the next file encodes while this one is checked. A file that misses goes to the head of
+        the encoder's line for its next attempt.
+        """
         s, cand = self.s, best.candidate
         dest = self._destination()
         self.temp_out = self._temp_path(dest)
@@ -577,6 +938,7 @@ class Pipeline:
         for attempt in range(1, int(s["max_attempts"]) + 1):
             spec = cand.spec
             tried.add((cand.label, float(q)))
+            self._take_encode_place(again=attempt > 1)
             if dynamic.present(info) and self._carried is None:
                 # Read once, before the first full encode: if it cannot be read there is no point encoding.
                 self.report("analyzing", 0, f"Reading {dynamic.describe(info)} metadata from the source")
@@ -584,32 +946,34 @@ class Pipeline:
                 self.detail["dynamic_hdr"] = {"kind": dynamic.describe(info), "dolby_vision_frames": self._carried.rpu_frames,
                                               "hdr10plus_frames": self._carried.hdr10plus_frames}
             self.report("encoding", 0, f"Encoding with {spec.label}, {cand.label}, q {fmt_q(q)} (attempt {attempt})")
-            t0 = time.time()
-            self._encode_full(info, cand, q, plan)
-            t1 = time.time()
-            self._check_audio(info, plan)
-            carrying = 0.0
+            with self._step("encode", attempt=attempt) as encoded:
+                self._encode_full(info, cand, q, plan)
+            took_audio = self._confirm_audio(info, plan)
             if self._carried is not None:
                 t2 = time.time()
                 self.report("encoding", 1, f"Putting the {dynamic.describe(info)} metadata into the encoded video")
                 dynamic.inject(self.temp_out, self._carried, self.cancel)
-                carrying = time.time() - t2
-                self.detail.setdefault("timing", {})["metadata_seconds"] = round(carrying, 1)
-            sub, coverage = self._coverage(best, attempt)
-            self.report("verifying", 0, f"Verifying output, {coverage.split(':')[0]}")
-            checks, score = self._verify(info, plan, sub, coverage)
+                self.detail.setdefault("timing", {})["metadata_seconds"] = round(time.time() - t2, 1)
+            self.report("encoding", 1, "Encoded")
+            self._take_verify_place()
+            t3 = time.time()
+            checks, score, passes = self._verify(info, plan, best, attempt)
+            self._leave_verify()
             timing = self.detail.setdefault("timing", {})
-            took_encode, took_verify = round(t1 - t0, 1), round(time.time() - t1 - carrying, 1)
-            # The totals cover every attempt; each attempt also keeps its own.
-            timing["encode_seconds"] = round(timing.get("encode_seconds", 0) + took_encode, 1)
-            timing["verify_seconds"] = round(timing.get("verify_seconds", 0) + took_verify, 1)
+            took_encode, took_verify = encoded["seconds"], round(time.time() - t3, 1)
+            took_score = round(sum(p["seconds"] for p in passes), 1)
+            # The totals cover every attempt; each attempt also keeps its own. Time spent waiting in line is in neither.
+            for key, took in (("encode_seconds", took_encode), ("verify_seconds", took_verify), ("score_seconds", took_score),
+                              ("audio_check_seconds", round(took_audio, 1))):
+                timing[key] = round(timing.get(key, 0) + took, 1)
             frames = self._decoded_frames or info.frames
-            if frames and t1 > t0:
-                timing["encode_fps"] = round(frames / (t1 - t0), 1)
+            if frames and took_encode > 0:
+                timing["encode_fps"] = round(frames / took_encode, 1)
             out_size = os.path.getsize(self.temp_out)
             entry = {"encoder": cand.encoder, "config": cand.label, "q": whole(q), "size": out_size,
                      "vmaf": score.to_dict() if score else None, "checks": checks,
-                     "encode_seconds": took_encode, "verify_seconds": took_verify}
+                     "encode_seconds": took_encode, "verify_seconds": took_verify, "score_seconds": took_score,
+                     "audio_check_seconds": round(took_audio, 1), "passes": passes}
             if self._out_rates:
                 entry["bitrate"] = self._out_rates
                 if self.test:
@@ -692,31 +1056,25 @@ class Pipeline:
                        f"predicted size {pick['size'] / 1e9:.2f} GB")
         return pick
 
-    def _check_audio(self, info: MediaInfo, plan: list[dict]) -> None:
-        """Measure every re-encoded audio track and put the original back where one fails.
+    def _check_audio(self, info: MediaInfo, plan: list[dict], tracks: list[dict]) -> None:
+        """Measure the given re-encoded tracks on the output and put the original back where one fails.
 
         The plan is changed in place, so a later attempt copies those tracks from the start.
         """
-        self._audio_rows = []
-        changed = [a for a in plan if a["action"] != "copy"]
-        if not changed:
-            return
-        self.report("verifying", 0, "Verifying audio")
+        self.report(message="Verifying audio")
         failed = []
-        for act in changed:
-            pos = act["position"]
-            result = audiocheck.check(act["action"], info.path, self.temp_out, pos, info.audio[pos].channels, info.duration)
-            label = "FLAC" if act["action"] == "flac" else "Opus"
+        for act in tracks:
+            pos, label = act["position"], self._audio_label(act)
+            stream = info.audio[pos]
+            result = audiocheck.check(act["action"], info.path, self.temp_out, pos, stream.channels, info.duration,
+                                      source_stream=f"0:{stream.index}", decoded_lossy=bool(act.get("fix")))
+            act["check"] = {k: v for k, v in result.items() if k != "ok"}
             if result["ok"]:
                 self._audio_rows.append({"name": f"audio track {pos + 1} {label}", "ok": True, "detail": result["detail"]})
             else:
+                self._reject_audio(info, act, result["detail"])
                 failed.append(act)
-                self._audio_rows.append({"name": f"audio track {pos + 1} {label}", "ok": True,
-                                         "detail": f"rejected ({result['detail']}); original track kept"})
-                act.update(action="copy", args=["copy"], saved_bytes=0, reason=f"{label} rejected: {result['detail']}")
-            act["check"] = {k: v for k, v in result.items() if k != "ok"}
-        self.detail["audio_plan"] = [{k: a.get(k) for k in ("position", "codec", "title", "action", "reason", "saved_bytes", "check")}
-                                     for a in plan]
+        self._show_audio_plan(plan)
         if failed:
             self._restore_audio(info, {a["position"] for a in failed}, len(plan))
 
@@ -725,7 +1083,7 @@ class Pipeline:
         fixed = self.temp_out + ".audio"
         cmd = ["-i", self.temp_out, "-i", info.path, "-map", "0:v:0"]
         for pos in range(tracks):
-            cmd += ["-map", f"{1 if pos in positions else 0}:a:{pos}"]
+            cmd += ["-map", f"1:{info.audio[pos].index}" if pos in positions else f"0:a:{pos}"]
         cmd += ["-map", "0:s?", "-map", "0:t?", "-map_metadata", "0", "-map_chapters", "0", "-c", "copy",
                 "-max_muxing_queue_size", "4096", "-default_mode", "passthrough", "-f", "matroska", fixed]
         try:
@@ -735,27 +1093,213 @@ class Pipeline:
             if os.path.exists(fixed):
                 os.remove(fixed)
 
-    def _coverage(self, best, attempt: int) -> tuple[int, str]:
-        """How many frames the full-file quality check scores, and why.
+    def _extra_samples(self, info: MediaInfo, best):
+        """Before a long encode on a close call: score more samples at the chosen setting and lower it if they miss.
 
-        The search always picks the smallest output that still passes, so the chosen
-        setting sits close to a limit by design. When that limit is the worst-1% floor
-        there is no margin, and a tail statistic is the one that fewer frames estimate
-        worst, so those files are checked on every frame whatever the setting says. So
-        is every retry. Files limited by the mean keep the 0.5 sample margin and are
-        checked at the selected coverage.
+        Returns the result to encode with (the same one when the samples agree, or nothing was
+        checked), or None when no setting within reach met the target on the further samples.
+        """
+        s = self.s
+        target, floor = float(s["vmaf_target"]), float(s["vmaf_floor"])
+        close = best.score.p1 - floor < CLOSE_CALL_MARGIN
+        if info.duration < LONG_FILE_SECONDS or not (close or self._margin_missed):
+            return best
+        why = (f"the sample 1% low ({best.score.p1:.2f}) is within {CLOSE_CALL_MARGIN:g} of the floor" if close
+               else "the samples reached the target without its margin")
+        cand, q = best.candidate, best.q
+        record = {"reason": why, "samples": 0, "rounds": []}
+        self.detail["extra_samples"] = record
+        with self._step("extra_samples"):
+            self.report("sampling", 0, f"A long file and a close call ({why}): cutting {EXTRA_SAMPLES} more samples before the encode")
+            more = quality.extract_samples(info, self.workdir, EXTRA_SAMPLES, float(s["sample_seconds"]), cancel=self.cancel, prefix="extra",
+                                           on_sample=lambda done, count: self.report(progress=0.2 * done / count, force=False))
+            record["samples"] = len(more)
+            spent = {"encode": 0.0, "score": 0.0}
+            try:
+                for number in range(EXTRA_ROUNDS):
+                    self.report(progress=0.2 + 0.8 * number / EXTRA_ROUNDS, message=f"Scoring {len(more)} more samples at q {fmt_q(q)} before the long encode")
+                    frames, size, _ = quality.run_trial(more, cand, q, info, self.workdir, spent, None, self.cancel,
+                                                        state=self._trial_state, measuring=self.test)
+                    score = quality.pool(frames)
+                    passed = score.passes(target, floor)
+                    record["rounds"].append({"q": whole(q), "vmaf": round(score.mean, 2), "p1": round(score.p1, 2), "bytes": size, "passed": passed})
+                    log.info("Job %d: %d more samples at q %s scored VMAF %.2f, 1%% low %.2f (%s)", self.job["id"], len(more), fmt_q(q),
+                             score.mean, score.p1, "passed" if passed else "missed")
+                    if number == 0:
+                        first_size = size
+                    if passed:
+                        record["q"] = whole(q)
+                        if q == best.q:
+                            return best
+                        # Same samples as the search, scaled by how much the further samples grew.
+                        return replace(best, q=q, score=score, sample_bytes=int(best.sample_bytes * size / max(1, first_size)))
+                    mean_per_q, p1_per_q, _ = self._file_slopes(cand, q)
+                    steps = max(max(0.0, target - score.mean) / mean_per_q, max(0.0, floor - score.p1) / p1_per_q)
+                    steps = min(MAX_RETRY_STEPS, max(best.step, math.ceil(steps / best.step - 1e-9) * best.step))
+                    if q - steps < cand.spec.q_min:
+                        break
+                    q -= steps
+            finally:
+                for sample in more:
+                    if os.path.exists(sample.path):
+                        os.remove(sample.path)
+        record["q"] = None
+        return None
+
+    def _coverage(self, info: MediaInfo, best, attempt: int) -> tuple[int, str, bool]:
+        """How many frames the full-file quality check scores, why, and whether every frame may have to follow.
+
+        The search always picks the smallest output that still passes, so the chosen setting sits
+        close to a limit by design. When that limit is the worst-1% floor there is no margin, and a
+        tail statistic is the one that fewer frames estimate worst. Those files, and every retry,
+        used to be scored on every frame. Now they are scored on every 3rd frame first and on every
+        frame only when that result is within FIRST_PASS_MARGIN of a limit (see _verify); files
+        under ten minutes keep every frame, which is cheap there and where the estimate is weakest.
+        Files limited by the mean keep the sample margin and are checked at the selected coverage.
+        A selected coverage of every frame is always every frame.
         """
         sub = max(1, int(self.s["verify_subsample"]))
         if sub == 1:
-            return 1, "every frame"
+            return 1, "every frame", False
         chosen = f"every {sub}{'rd' if sub == 3 else 'th'} frame"
-        if attempt > 1:
-            return 1, f"every frame: retry after a failed quality check (setting: {chosen})"
         margin = best.score.p1 - float(self.s["vmaf_floor"])
-        if margin < CLOSE_CALL_MARGIN:
-            return 1, (f"every frame: the sample 1% low was {best.score.p1:.2f}, within {CLOSE_CALL_MARGIN:g} "
-                       f"of the floor (setting: {chosen})")
-        return sub, chosen
+        if attempt > 1:
+            why = "retry after a failed quality check"
+        elif margin < CLOSE_CALL_MARGIN:
+            why = f"the sample 1% low was {best.score.p1:.2f}, within {CLOSE_CALL_MARGIN:g} of the floor"
+        elif self._margin_missed:
+            why = "the samples reached the target without its margin"
+        else:
+            return sub, chosen, False
+        if info.duration < FIRST_PASS_MIN_SECONDS:
+            return 1, f"every frame: {why}, and the file is under {FIRST_PASS_MIN_SECONDS // 60} minutes (setting: {chosen})", False
+        return FIRST_PASS_SUBSAMPLE, f"every {FIRST_PASS_SUBSAMPLE}rd frame first: {why} (setting: {chosen})", True
+
+    @staticmethod
+    def _as_every_third(frames: list[float]) -> list[float]:
+        """What a pass on every 3rd frame would have scored, taken from the scores of every frame.
+
+        It follows the real pass: one frame in every DRIFT_PERIOD is left out, then every 3rd of
+        the rest is kept. The scores themselves come from the every-frame run, so this is the same
+        selection of frames, not a second measurement.
+        """
+        fed = [score for n, score in enumerate(frames) if n % quality.DRIFT_PERIOD != quality.DRIFT_PERIOD - 1]
+        return fed[::FIRST_PASS_SUBSAMPLE]
+
+    def _verify(self, info: MediaInfo, plan: list[dict], best, attempt: int = 1):
+        """Structural checks, then the whole-file quality check. Returns the checks, the score and the scoring passes."""
+        s = self.s
+        checks: list[dict] = []
+        passes: list[dict] = []
+        sub, coverage, may_follow = self._coverage(info, best, attempt)
+        self.report("verifying", 0, f"Verifying output, {coverage.split(':')[0]}")
+
+        def check(name: str, ok: bool, detail: str):
+            checks.append({"name": name, "ok": bool(ok), "detail": detail})
+
+        out = probe(self.temp_out)
+        tol = max(0.5, info.duration * 0.001)
+        check("duration", abs(out.duration - info.duration) <= tol, f"{out.duration:.2f}s vs {info.duration:.2f}s")
+        check("video codec", out.codec == CODEC_NAMES[s["codec"]], out.codec)
+        check("resolution", (out.width, out.height) == (info.width, info.height), f"{out.width}x{out.height}")
+        # The frame rate and the frame count are held against what the source decodes to: the pictures the
+        # encoder was given. A header can state a rate or a count the file does not have.
+        decoded = self._decoded_frames
+        measured_fps = decoded / info.duration if decoded and info.duration > 0 else 0.0
+        near = lambda a, b: abs(a - b) <= 0.01 * max(1.0, b)
+        header_fps_ok = near(out.fps, info.fps)
+        nominal = info.fps_nominal or info.fps
+        if not near(nominal, info.fps) and (not measured_fps or near(info.fps, measured_fps)):
+            # Variable frame rate: the stream is labelled with one rate and averages another. The output's
+            # header carries the label, so comparing rates says nothing. Every picture is passed through
+            # one for one, so the frame count (checked below, after scoring) and the duration (above) decide.
+            check("frame rate", True, f"variable: labelled {nominal:.3f}, averages {info.fps:.3f}; the output states {out.fps:.3f}. "
+                                      "Held to the frame count and the duration instead")
+        elif measured_fps and not near(info.fps, measured_fps):
+            check("frame rate", header_fps_ok or near(out.fps, measured_fps) or near(out.fps, nominal),
+                  f"{out.fps:.3f} vs {measured_fps:.3f} measured ({decoded} frames in {info.duration:.2f}s); the header states {info.fps:.3f}")
+            self.warn("frame_mismatch", f"The file's header states {info.fps:.3f} frames per second, but it decodes to {decoded} frames in "
+                      f"{info.duration:.2f} seconds ({measured_fps:.3f} per second). The decoded figures were used.",
+                      {"stated_fps": round(info.fps, 3), "measured_fps": round(measured_fps, 3), "decoded_frames": decoded})
+        else:
+            check("frame rate", header_fps_ok, f"{out.fps:.3f} vs {info.fps:.3f}")
+        check("bit depth", out.bit_depth == 10, f"{out.bit_depth}-bit")
+        check("audio tracks", len(out.audio) == len(info.audio), f"{len(out.audio)} of {len(info.audio)}")
+        if len(out.audio) == len(info.audio):
+            for act, a_in, a_out in zip(plan, info.audio, out.audio):
+                same = (a_in.channels == a_out.channels and a_in.language == a_out.language
+                        and a_in.title == a_out.title and a_in.flags == a_out.flags)
+                if act["action"] == "copy":
+                    same = same and a_in.codec == a_out.codec and a_in.profile == a_out.profile
+                check(f"audio track {act['position'] + 1}", same, f"{a_out.codec} {a_out.channels}ch {a_out.language}")
+        checks.extend(self._audio_rows)
+        check("subtitle tracks", len(out.subtitles) == len(info.subtitles), f"{len(out.subtitles)} of {len(info.subtitles)}")
+        check("attachments", out.attachments == info.attachments, f"{out.attachments} of {info.attachments}")
+        check("chapters", out.chapters == info.chapters, f"{out.chapters} of {info.chapters}")
+        if info.excluded:
+            check("tracks left out", True, "; ".join(self.detail.get("dropped_tracks", [])) + " (your setting for tracks a Matroska file cannot hold)")
+        if self._carried is not None:
+            if info.hdr == "dv":
+                check("Dolby Vision signalling", (out.hdr, out.dv_profile, out.dv_compat) == ("dv", info.dv_profile, info.dv_compat),
+                      f"profile {out.dv_profile}.{out.dv_compat}" if out.hdr == "dv" else "missing")
+            checks.extend(dynamic.verify(self.temp_out, self._carried, os.path.join(self.workdir, "dynamic"), self.cancel))
+        if info.hdr != "sdr":
+            check("HDR signalling", (out.color_transfer, out.color_primaries) == (info.color_transfer, info.color_primaries),
+                  f"{out.color_transfer}/{out.color_primaries}")
+            if info.has_static_hdr_metadata:
+                check("HDR10 metadata", out.has_static_hdr_metadata, "present" if out.has_static_hdr_metadata else "missing")
+
+        score = None
+        if all(c["ok"] for c in checks):  # only spend the time on a full comparison when the structure is right
+            target, floor = float(s["vmaf_target"]), float(s["vmaf_floor"])
+            count = decoded or info.frames
+
+            def scored(step: int) -> tuple[list[float], quality.Score]:
+                with self._step("score", attempt=attempt, frames="every frame" if step == 1 else f"every {step}rd frame" if step == 3 else f"every {step}th frame") as took:
+                    frames = quality.vmaf_frames(self.temp_out, info.path, info, self.workdir, subsample=step,
+                                                 on_progress=self._stage_progress, cancel=self.cancel,
+                                                 duration=info.duration, ref_stream=str(info.v_index))
+                    result = quality.pool(frames)
+                    took.update(vmaf=round(result.mean, 2), p1=round(result.p1, 2), frames_scored=len(frames))
+                passes.append({"subsample": step, "vmaf": round(result.mean, 2), "p1": round(result.p1, 2), "seconds": took["seconds"]})
+                return frames, result
+
+            frames, score = scored(sub)
+            if may_follow:
+                clear_pass = score.mean >= target + FIRST_PASS_MARGIN and score.p1 >= floor + FIRST_PASS_MARGIN
+                clear_miss = score.mean < target - FIRST_PASS_MARGIN or score.p1 < floor - FIRST_PASS_MARGIN
+                if clear_pass or clear_miss:
+                    coverage += (f". That result stood: mean {score.mean:.2f} and 1% low {score.p1:.2f}, "
+                                 + (f"both at least {FIRST_PASS_MARGIN:g} above their limits" if clear_pass
+                                    else f"one of them more than {FIRST_PASS_MARGIN:g} below its limit"))
+                else:
+                    first = score
+                    self.report("verifying", 0, f"Verifying output, every frame: every {sub}rd frame gave mean {first.mean:.2f} and 1% low "
+                                                f"{first.p1:.2f}, within {FIRST_PASS_MARGIN:g} of a limit")
+                    sub = 1
+                    frames, score = scored(1)
+                    coverage += (f". Then every frame: the first result (mean {first.mean:.2f}, 1% low {first.p1:.2f}) was within "
+                                 f"{FIRST_PASS_MARGIN:g} of a limit")
+            if sub == 1 and len(frames) >= 300:
+                # Free with every frame scored: what every 3rd frame would have said, to hold the rule above against real files.
+                third = quality.pool(self._as_every_third(frames))
+                self.detail.setdefault("coverage_check", []).append({
+                    "attempt": attempt, "every_frame": {"vmaf": round(score.mean, 3), "p1": round(score.p1, 3)},
+                    "every_3rd": {"vmaf": round(third.mean, 3), "p1": round(third.p1, 3), "from": "the every-frame scores"},
+                    **({"first_pass": passes[0]} if len(passes) > 1 else {})})
+            if count:
+                # Every frame is decoded and counted even when only some are scored.
+                got, expected = len(frames) * sub, quality.frames_fed(count, sub)
+                shown = got if sub == 1 else f"about {round(got * count / max(1, expected))}"
+                check("frame count", abs(got - expected) <= max(2 * sub, count * 0.002),
+                      f"{shown} scored vs {count} {'decoded from the source' if decoded else 'stated by the source'}")
+                if decoded and info.frames and not info.frames_derived and abs(info.frames - decoded) > max(2, decoded * 0.002):
+                    self.warn("frame_mismatch", f"The file's header states {info.frames} frames, but it decodes to {decoded}. The decoded count was used.",
+                              {"stated_frames": info.frames, "decoded_frames": decoded})
+            check("quality coverage", True, coverage)
+            check("quality", score.passes(target, floor),
+                  f"VMAF mean {score.mean:.2f} (target {s['vmaf_target']:g}), 1% low {score.p1:.2f} (floor {s['vmaf_floor']:g})")
+        return checks, score, passes
 
     def _finish_test(self, info: MediaInfo, out_size: int, cand: Candidate, q: float, score) -> None:
         """Record what a full test encode achieved, then discard the output."""
@@ -773,6 +1317,7 @@ class Pipeline:
 
         def command(stats: bool) -> list[str]:
             cmd = [*va.pre_input, "-i", info.path, "-map", f"0:{info.v_index}", "-map", "0:a?", "-map", "0:s?", "-map", "0:t?",
+                   *[x for spec_ in info.excluded for x in ("-map", "-" + spec_)],  # tracks left out on the owner's choice
                    "-map_metadata", "0", "-map_chapters", "0", "-ignore_unknown"]
             if va.filters:
                 cmd += ["-vf", ",".join(va.filters)]
@@ -790,6 +1335,8 @@ class Pipeline:
                         cmd += [f"-metadata:s:{spec_}", f"{tag}="]
             if stats:  # size and time of every encoded video packet, for the output's average and peak bitrate
                 cmd += ["-stats_mux_pre:v:0", out_stats, "-stats_mux_pre_fmt:v:0", "{t} {size}"]
+                for pos, path in self._audio_stats.items():  # and of every converted audio packet, to match against the checked track
+                    cmd += [f"-stats_mux_pre:a:{pos}", path, f"-stats_mux_pre_fmt:a:{pos}", "{pts} {size}"]
             # passthrough: a track is marked default only when the source marked it, instead of the muxer guessing
             cmd += ["-max_muxing_queue_size", "4096", "-default_mode", "passthrough", "-f", "matroska", self.temp_out]
             if stats:
@@ -801,6 +1348,8 @@ class Pipeline:
 
         errors = ErrorLines()
         self._out_rates = {}
+        self._audio_stats = {a["position"]: os.path.join(self.workdir, f"audio_{a['position']}_encoded.packets")
+                             for a in plan if a["action"] != "copy" and a.get("packets")}
         try:
             ran = run_ffmpeg(command(self._extra_stats), duration=info.duration, on_progress=self._stage_progress, cancel=self.cancel, errors=errors)
         except Stalled:
@@ -875,77 +1424,6 @@ class Pipeline:
             if self.s["damaged_sources"] != "convert" and not self.test:
                 raise Skip("Source is damaged; original kept so the damage is not encoded into a new file. "
                            + report["summary"].split(": ", 1)[1])
-
-    def _verify(self, info: MediaInfo, plan: list[dict], sub: int = 1, coverage: str = "every frame"):
-        s = self.s
-        checks: list[dict] = []
-
-        def check(name: str, ok: bool, detail: str):
-            checks.append({"name": name, "ok": bool(ok), "detail": detail})
-
-        out = probe(self.temp_out)
-        tol = max(0.5, info.duration * 0.001)
-        check("duration", abs(out.duration - info.duration) <= tol, f"{out.duration:.2f}s vs {info.duration:.2f}s")
-        check("video codec", out.codec == CODEC_NAMES[s["codec"]], out.codec)
-        check("resolution", (out.width, out.height) == (info.width, info.height), f"{out.width}x{out.height}")
-        # The frame rate and the frame count are held against what the source decodes to: the pictures the
-        # encoder was given. A header can state a rate or a count the file does not have.
-        decoded = self._decoded_frames
-        measured_fps = decoded / info.duration if decoded and info.duration > 0 else 0.0
-        near = lambda a, b: abs(a - b) <= 0.01 * max(1.0, b)
-        header_fps_ok = near(out.fps, info.fps)
-        if measured_fps and not near(info.fps, measured_fps):
-            check("frame rate", header_fps_ok or near(out.fps, measured_fps),
-                  f"{out.fps:.3f} vs {measured_fps:.3f} measured ({decoded} frames in {info.duration:.2f}s); the header states {info.fps:.3f}")
-            self.warn("frame_mismatch", f"The file's header states {info.fps:.3f} frames per second, but it decodes to {decoded} frames in "
-                      f"{info.duration:.2f} seconds ({measured_fps:.3f} per second). The decoded figures were used.",
-                      {"stated_fps": round(info.fps, 3), "measured_fps": round(measured_fps, 3), "decoded_frames": decoded})
-        else:
-            check("frame rate", header_fps_ok, f"{out.fps:.3f} vs {info.fps:.3f}")
-        check("bit depth", out.bit_depth == 10, f"{out.bit_depth}-bit")
-        check("audio tracks", len(out.audio) == len(info.audio), f"{len(out.audio)} of {len(info.audio)}")
-        if len(out.audio) == len(info.audio):
-            for act, a_in, a_out in zip(plan, info.audio, out.audio):
-                same = (a_in.channels == a_out.channels and a_in.language == a_out.language
-                        and a_in.title == a_out.title and a_in.flags == a_out.flags)
-                if act["action"] == "copy":
-                    same = same and a_in.codec == a_out.codec and a_in.profile == a_out.profile
-                check(f"audio track {act['position'] + 1}", same, f"{a_out.codec} {a_out.channels}ch {a_out.language}")
-        checks.extend(getattr(self, "_audio_rows", []))
-        check("subtitle tracks", len(out.subtitles) == len(info.subtitles), f"{len(out.subtitles)} of {len(info.subtitles)}")
-        check("attachments", out.attachments == info.attachments, f"{out.attachments} of {info.attachments}")
-        check("chapters", out.chapters == info.chapters, f"{out.chapters} of {info.chapters}")
-        if self._carried is not None:
-            if info.hdr == "dv":
-                check("Dolby Vision signalling", (out.hdr, out.dv_profile, out.dv_compat) == ("dv", info.dv_profile, info.dv_compat),
-                      f"profile {out.dv_profile}.{out.dv_compat}" if out.hdr == "dv" else "missing")
-            checks.extend(dynamic.verify(self.temp_out, self._carried, os.path.join(self.workdir, "dynamic"), self.cancel))
-        if info.hdr != "sdr":
-            check("HDR signalling", (out.color_transfer, out.color_primaries) == (info.color_transfer, info.color_primaries),
-                  f"{out.color_transfer}/{out.color_primaries}")
-            if info.has_static_hdr_metadata:
-                check("HDR10 metadata", out.has_static_hdr_metadata, "present" if out.has_static_hdr_metadata else "missing")
-
-        score = None
-        if all(c["ok"] for c in checks):  # only spend the time on a full comparison when the structure is right
-            frames = quality.vmaf_frames(self.temp_out, info.path, info, self.workdir, subsample=sub,
-                                         on_progress=self._stage_progress, cancel=self.cancel,
-                                         duration=info.duration, ref_stream=str(info.v_index))
-            score = quality.pool(frames)
-            count = decoded or info.frames
-            if count:
-                # Every frame is decoded and counted even when only some are scored.
-                scored, expected = len(frames) * sub, quality.frames_fed(count, sub)
-                shown = scored if sub == 1 else f"about {round(scored * count / max(1, expected))}"
-                check("frame count", abs(scored - expected) <= max(2 * sub, count * 0.002),
-                      f"{shown} scored vs {count} {'decoded from the source' if decoded else 'stated by the source'}")
-                if decoded and info.frames and not info.frames_derived and abs(info.frames - decoded) > max(2, decoded * 0.002):
-                    self.warn("frame_mismatch", f"The file's header states {info.frames} frames, but it decodes to {decoded}. The decoded count was used.",
-                              {"stated_frames": info.frames, "decoded_frames": decoded})
-            check("quality coverage", True, coverage)
-            check("quality", score.passes(s["vmaf_target"], s["vmaf_floor"]),
-                  f"VMAF mean {score.mean:.2f} (target {s['vmaf_target']:g}), 1% low {score.p1:.2f} (floor {s['vmaf_floor']:g})")
-        return checks, score
 
     def _finalize(self, info: MediaInfo, dest: str, out_size: int, cand: Candidate, q: float, score) -> None:
         self.report("finalizing", 0, "Moving output into place")

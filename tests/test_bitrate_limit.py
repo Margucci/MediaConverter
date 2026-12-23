@@ -57,14 +57,6 @@ def test_quality_levels_are_written_without_a_needless_decimal():
     assert option(video_args(candidates("libsvtav1", "fast", False)[0], 30.0, info(1920, 1080, 24)).codec, "-crf") == "30"
 
 
-def test_the_preset_can_be_set_for_a_comparison():
-    """What it tests: the Test bench comparison changes the NVENC preset and nothing else."""
-    normal = video_args(candidates("hevc_nvenc", "fast", False)[0], 23, info(1920, 1080, 24)).codec
-    faster = video_args(candidates("hevc_nvenc", "fast", False, "p5")[0], 23, info(1920, 1080, 24)).codec
-    assert option(normal, "-preset") == "p7" and option(faster, "-preset") == "p5"
-    assert [a for a in normal if a != "p7"] == [a for a in faster if a != "p5"]
-    assert candidates("libx265", "fast", False, "p5")[0].preset == "", "a CPU encoder has presets of its own"
-
 
 def test_joined_samples_start_each_with_a_keyframe():
     """What it tests: when several samples are encoded as one stream, every join is forced to be a self-contained start."""
