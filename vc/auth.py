@@ -423,7 +423,7 @@ OPEN = {("POST", "/api/auth/login"), ("GET", "/api/health")}
 # Routes a signed-in user may always use, also before the default password is changed.
 OWN = {("GET", "/api/auth/me"), ("POST", "/api/auth/logout"), ("POST", "/api/auth/password")}
 ADMIN_PREFIXES = ("/api/users", "/api/settings", "/api/watch", "/api/ledger", "/api/statistics/reset",
-                  "/api/logs", "/api/import")
+                  "/api/logs", "/api/import", "/api/tests/profile")   # a test profile sets settings for its tests
 # The Issues list is read by every role and dismissed by operators and admins (the default for a change).
 
 

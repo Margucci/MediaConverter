@@ -23,7 +23,7 @@ DEFAULTS: dict = {
     "nvenc_preset": "p5",            # p5 | p6 | p7: speed against size on NVIDIA. p5 encodes 1.7 times as fast as p7 for about 2% more size (docs/tuning.md)
     "damaged_sources": "keep",       # keep | convert: what to do when the source's own data is damaged
     "min_savings_pct": 10.0,         # skip files whose predicted saving is below this
-    "verify_subsample": 1,           # score every Nth frame in the full-file check
+    "verify_subsample": 0,           # frames the full-file check scores: 0 = automatic (by the file's length), 1 = every frame
     "max_attempts": 3,               # full encodes per file before giving up
     "output_mode": "directory",      # directory | replace
     "output_dir": "/output",
@@ -64,7 +64,7 @@ CHOICES: dict = {
 }
 RANGES: dict = {
     "vmaf_target": (0, 100), "vmaf_floor": (0, 100), "sample_margin": (0, 10), "sample_seconds": (1, 60),
-    "min_savings_pct": (0, 100), "verify_subsample": (1, 30), "max_attempts": (1, 10), "concurrency": (1, 16),
+    "min_savings_pct": (0, 100), "verify_subsample": (0, 30), "max_attempts": (1, 10), "concurrency": (1, 16),
     "audio_offer_pct": (0, 100), "same_codec_min_bpp": (0, 10), "cpu_limit_pct": (0, 100), "cpu_scoring_reserve": (0, 64), "log_max_mb": (0, 100000), "log_max_days": (0, 3650),
 }
 TIMES = ("schedule_start", "schedule_end")
@@ -86,6 +86,17 @@ def job_options(options: dict, admin: bool = False) -> dict:
         raise ValueError("options must be an object")
     keep = DEFAULTS if admin else JOB_OPTIONS
     return {key: clean_setting(key, value) for key, value in options.items() if key in keep}
+
+
+def carried_over(key: str, value):
+    """A value stored or exported by an older version, as this version understands it.
+
+    Verification coverage used to be a spacing (1, 3 or 5). The spacing now follows the file's
+    length, so every choice other than "every frame" becomes "automatic".
+    """
+    if key == "verify_subsample" and value not in (0, 1):
+        return 0
+    return value
 
 
 def clean_setting(key: str, value):
@@ -114,7 +125,7 @@ def clean_setting(key: str, value):
         if isinstance(default, int):
             if number != int(number):
                 raise ValueError(f"{key} must be a whole number")
-            return int(number)
+            return carried_over(key, int(number))
         return number
     if not isinstance(value, str):
         raise ValueError(f"{key} must be text")

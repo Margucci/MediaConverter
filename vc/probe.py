@@ -94,6 +94,8 @@ class MediaInfo:
     # Set per job, not read from the file: decode on the GPU while encoding, and while measuring.
     gpu_decode: bool = False
     gpu_measure: bool = False
+    gpu_select: bool = False    # frames of a spaced quality check may be selected on the GPU (hardware.gpu_decode)
+    gpu_frames: bool = False    # the full encode may keep its frames on the GPU (hardware.gpu_decode)
     # Stream specifiers ("0:5", "0:t:1") of tracks that are left out of the output on the owner's
     # choice, because a Matroska file cannot hold them. They are no longer in the lists above.
     excluded: list[str] = field(default_factory=list)

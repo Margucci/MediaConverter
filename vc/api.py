@@ -15,7 +15,7 @@ from pydantic import BaseModel
 
 import threading
 
-from . import __version__, about, audio, audiocheck, auth, classify, config, hardware, issues, learn, log, scanner, telemetry, testbench, tools
+from . import __version__, about, audio, audiocheck, auth, classify, config, hardware, issues, learn, log, scanner, telemetry, testbench, testprofile, tools
 from .db import ACTIVE, FINISHED, Database
 from .probe import probe
 from .worker import Manager
@@ -326,7 +326,7 @@ def system(refresh: bool = False):
     return {"version": __version__, "encoders": encoders, "search_depths": _depths(encoders), "libvmaf": hardware.has_libvmaf(), "audio_metric": audiocheck.available(),
             "gpu_decode": hardware.gpu_decode(force=refresh),
             "half_steps": hardware.half_step_report(force=refresh),
-            "cpu": tools.configure(db.settings()).public(),
+            "cpu": tools.configure(db.settings()).public(), "defaults": dict(config.DEFAULTS),
             "gpus": hardware.gpu_stats(), "media_roots": config.MEDIA_ROOTS, "running": manager.running_ids()}
 
 
@@ -491,6 +491,33 @@ def tests_select(body: TestSelect):
     return result
 
 
+class ProfileText(BaseModel):
+    text: str = ""
+
+
+@app.post("/api/tests/profile/preview")
+def tests_profile_preview(body: ProfileText):
+    """What a pasted test profile would queue: its goal, the files found, what is missing, the settings that differ. Changes nothing."""
+    try:
+        return testprofile.public(testprofile.preview(db, body.text))
+    except testprofile.ProfileError as exc:
+        raise HTTPException(400, str(exc))
+
+
+@app.post("/api/tests/profile/queue")
+def tests_profile_queue(body: ProfileText, request: Request):
+    """Queue a pasted test profile's tests. Its settings apply to those tests only; originals are never modified."""
+    if testbench.state()["running"]:
+        raise HTTPException(409, "a scan is running; wait for it to finish")
+    try:
+        result = testprofile.queue(db, body.text)
+    except testprofile.ProfileError as exc:
+        raise HTTPException(400, str(exc))
+    log.log.info("Test profile imported by %s: %s, %d tests queued over %d run(s)", request.state.user["username"],
+                 json.dumps(result["name"]), result["queued"], len(result["runs"]))
+    return result
+
+
 @app.get("/api/tests")
 def tests():
     return {"selection": testbench.state(), "jobs": [summary(j) for j in db.list_jobs(None, 1000, 0, kind="test")]}
@@ -501,6 +528,14 @@ def tests_export(redact: bool = False):
     """Full detail of every test, for tuning. redact=true replaces file and folder names with codes and removes track titles."""
     data = {"version": __version__, "redacted": redact, "settings": db.settings(), "encoders": hardware.detect(),
             "coverage": db.meta("testbench_coverage"), "tests": db.list_jobs(None, 1000, 0, kind="test")}
+    # The test profiles these tests came from, so whoever reads the export knows what each run was for.
+    profiles: dict = {}
+    for job in data["tests"]:
+        name = job["options"].get("test_profile")
+        if name:
+            entry = profiles.setdefault(name, {"name": name, "goal": job["options"].get("test_goal", ""), "runs": {}})
+            entry["runs"][job["options"].get("test_run", "")] = entry["runs"].get(job["options"].get("test_run", ""), 0) + 1
+    data["profiles"] = list(profiles.values())
     if redact:
         from .redact import Redactor, coarse
         r = Redactor(about._user_roots(db))

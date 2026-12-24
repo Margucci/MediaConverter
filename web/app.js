@@ -474,7 +474,8 @@ function viewTests() {
     const d = j.detail, p = d.prediction || {}, tm = d.timing || {};
     return h("tr", { class: "click", onclick: () => showJob(j.id) },
       h("td", { class: "name" }, base(j.path)),
-      h("td", {}, j.options.test_group || "", j.options.test_extreme ? h("div", { class: "msg" }, j.options.test_extreme) : null),
+      h("td", {}, j.options.test_group || "", j.options.test_extreme ? h("div", { class: "msg" }, j.options.test_extreme) : null,
+        j.options.test_profile ? h("div", { class: "msg" }, `Profile: ${j.options.test_profile}${j.options.test_run ? ` · ${j.options.test_run}` : ""}`) : null),
       h("td", {}, p.encoder ? `${p.encoder} · ${p.config}` : ""),
       h("td", { class: "mono" }, p.q !== undefined ? p.q : ""),
       h("td", { class: "mono" }, vmaf(j) !== null ? vmaf(j).toFixed(1) : ""),
@@ -485,7 +486,9 @@ function viewTests() {
   return [
     h("section", { class: "panel block" },
       h("div", { class: "between" }, h("span", { class: "label" }, "Test bench"),
-        h("button", { need: "operator", onclick: scanNow, disabled: sel.running }, sel.running ? "Scanning…" : "Scan folders")),
+        h("div", { class: "actions" },
+          h("button", { need: "admin", class: "quiet", onclick: profileDialog, title: "Paste a described test run: its goal, files and settings" }, "Import profile"),
+          h("button", { need: "operator", onclick: scanNow, disabled: sel.running }, sel.running ? "Scanning…" : "Scan folders"))),
       h("div", { class: "msg", style: "padding:0 12px 12px" }, "A scan reads the header of every video file in the chosen folders and remembers it, so a later scan only reads files that are new or changed. The test set is then built from combinations of traits: every combination gets one test before any gets a second, and the rest follow how common each combination is. The largest file and the highest-bitrate file of each resolution are always included, so the bitrate the encoder needs can be measured where it is highest; tests encode with no bitrate limit in the way and record the average and peak they reach. Files the current settings would skip, HDR included, are left out. Originals are never modified and test outputs are deleted."),
       h("div", { class: "form" },
         h("div", { class: "field" }, h("span", { class: "label" }, "Folders to draw from"),
@@ -536,6 +539,53 @@ function viewTests() {
       t.jobs.length ? h("div", { class: "scroll" }, h("table", {}, h("thead", {}, h("tr", {}, ["File", "Source", "Chosen configuration", "q", "VMAF", "Saving", "Speed", "Status"].map((x) => h("th", { scope: "col" }, x)))), h("tbody", {}, rows)))
         : h("div", { class: "empty" }, "No tests yet.")),
   ];
+}
+
+// ---------- test profile import ----------
+// A profile is text written outside the app (docs/test-profiles.md): a goal, the media to test and the settings to test it with.
+// Pasting it shows what it would do; nothing is queued until Queue is pressed.
+function profileDialog() {
+  const box = h("textarea", { id: "profile-text", class: "mono profilebox", rows: 10, spellcheck: "false", "aria-label": "Test profile", placeholder: "Paste the test profile here" });
+  const out = h("div", { id: "profile-preview", "aria-live": "polite" });
+  const shown = (v) => (v === true ? "on" : v === false ? "off" : v === "" ? "empty" : String(v));
+  const preview = async () => {
+    let p;
+    try { p = await api("/tests/profile/preview", "POST", { text: box.value }); }
+    catch (e) { out.replaceChildren(h("div", { class: "st bad", style: "padding:10px 12px;margin-top:12px" }, e.message)); return; }
+    const text = box.value;
+    const queueNow = guard(async () => {
+      const done = await api("/tests/profile/queue", "POST", { text });
+      $("#dialog").close(); toast(done.message); refresh();
+    });
+    out.replaceChildren(
+      h("h3", { style: "margin:16px 0 4px" }, p.name),
+      h("p", { class: "msg", style: "margin:0 0 10px" }, p.goal),
+      kv([["Depth", p.depth === "full" ? "Full: every file is encoded and verified, then the output is discarded" : "Samples only"],
+        ["Tests", `${p.tests} (${p.files.length} file${p.files.length === 1 ? "" : "s"} × ${p.runs.length} run${p.runs.length === 1 ? "" : "s"})`]]),
+      h("div", { class: "label", style: "margin-top:12px" }, "Settings for these tests only"),
+      h("div", { class: "checks one", style: "margin-top:6px" }, p.runs.map((r) => h("div", {},
+        h("b", {}, r.label || "This run"), ": ", r.differs.length ? r.differs.map((d) => `${settingName(d.key)} ${shown(d.to)} (yours: ${shown(d.from)})`).join("; ") : "the same as your settings"))),
+      h("div", { class: "msg", style: "margin-top:6px" }, "Your saved settings are not changed. Tests never replace or change a file of the library."),
+      p.by_hand.length ? h("div", { class: "st skip", style: "padding:10px 12px;margin-top:10px" }, "Set by hand before you queue (these belong to the whole app, so a profile cannot change them): ",
+        p.by_hand.map((b) => `${b.name} ${shown(b.to)}${b.differs ? ` (now ${shown(b.from)})` : " (already so)"}`).join("; "), ".") : null,
+      h("div", { class: "label", style: "margin-top:12px" }, `Files found · ${p.files.length}`),
+      p.files.length ? h("div", { class: "scroll", style: "max-height:240px;overflow:auto" }, h("table", {}, h("thead", {}, h("tr", {}, ["File", "Named", "Source", "Minutes"].map((x) => h("th", { scope: "col" }, x)))),
+        h("tbody", {}, p.files.map((f) => h("tr", {}, h("td", { class: "name", title: f.path }, base(f.path)), h("td", {}, f.named), h("td", {}, f.about), h("td", { class: "mono" }, f.minutes))))))
+        : h("div", { class: "empty" }, "None of the profile's media was found."),
+      p.missing.length ? h("div", { style: "margin-top:10px" }, h("div", { class: "label" }, `Not found · ${p.missing.length}`),
+        h("div", { class: "checks one", style: "margin-top:6px" }, p.missing.map((m) => h("div", { class: "no" }, `Entry ${m.entry} (${m.what}): ${m.reason}`)))) : null,
+      p.skipped.length ? h("div", { style: "margin-top:10px" }, h("div", { class: "label" }, `Left out · ${p.skipped.length}`),
+        h("div", { class: "checks one", style: "margin-top:6px" }, p.skipped.map((m) => h("div", { class: "no" }, `${base(m.path)}: ${m.reason}`)))) : null,
+      p.too_many ? h("div", { class: "st bad", style: "padding:10px 12px;margin-top:10px" }, "That is more tests than one profile may queue (500).") : null,
+      h("div", { class: "actions", style: "margin-top:14px" },
+        h("button", { onclick: queueNow, disabled: !p.tests || p.too_many }, `Queue ${p.tests} test${p.tests === 1 ? "" : "s"}`)));
+  };
+  openDialog(h("h2", {}, "Import a test profile"),
+    h("p", { class: "msg" }, "Paste a test profile: a description of a test run with its goal, the files to test and the settings to test them with. Preview shows what it would do. Nothing is queued until you press Queue."),
+    box,
+    h("div", { class: "actions", style: "margin-top:10px" }, h("button", { onclick: preview }, "Preview")),
+    out);
+  box.focus();
 }
 
 // ---------- job detail dialog ----------
@@ -897,7 +947,8 @@ function usersPanel() {
 }
 
 // ---------- settings ----------
-const SETTINGS = [
+// Every setting once: [key, label, input, choices, full help]. Which page shows it is in SETTINGS_PAGES below.
+const SETTING_FIELDS = [
   ["Output", [
     ["codec", "Codec", "select", [["hevc", "HEVC (H.265)"], ["av1", "AV1"]], "AV1 needs an RTX 40-series, Intel Arc or Radeon RX 7000 or newer; otherwise the CPU encoder is used."],
     ["output_mode", "Output handling", "select", [["directory", "Write to output folder"], ["replace", "Replace original"]], "Replace swaps the original only after every verification check passes."],
@@ -911,7 +962,7 @@ const SETTINGS = [
     ["learned_start", "Start the quality search where similar earlier files ended", "checkbox", null, ""],
     ["nvenc_preset", "NVIDIA encoder preset", "select", [["p5", "p5: fastest (default)"], ["p6", "p6"], ["p7", "p7: smallest files"]], "Speed against size on NVIDIA cards; quality is held to the same target and the same checks either way. Measured on an RTX 3050: p5 encoded a 1080p episode 1.7 times as fast as p7 at practically the same size and quality; across samples of 11 files p5 came out about 2% larger and p6 about 0.5%. Not used by other encoders."],
     ["min_savings_pct", "Minimum saving (%)", "number", null, "Files predicted to save less than this are left untouched."],
-    ["verify_subsample", "Verification coverage", "select", [[1, "Full: every frame"], [3, "Moderate: every 3rd frame"], [5, "Fast: every 5th frame"]], "How many frames of the finished file are scored with VMAF. Fewer frames verify faster. With Moderate or Fast, a file whose sample result was within 1 point of the worst-1% floor, and every retry, is scored on every 3rd frame first and on every frame only when that result lands within 0.2 of a limit; such files under 10 minutes are scored on every frame straight away. Frame count and structural checks always cover the whole file."],
+    ["verify_subsample", "Verification coverage", "select", [[0, "Automatic: by the file's length"], [1, "Full: every frame"]], "Automatic scores every frame of a file under 10 minutes. A longer file is first scored at the widest spacing (every 12th, 6th or 3rd frame) that still scores 10,000 frames; a result within 0.3 of a limit is scored again at every 3rd frame, and one within 0.2 of a limit at every frame. Full scores every frame of every file, which takes several times as long on a film. Frame count and structural checks always cover the whole file."],
     ["max_attempts", "Encode attempts per file", "number", null, "After a whole file misses the target, the next attempt is sized to the miss: a setting already measured on the samples that covers it, or a step worked out from the file's own samples. A retry is skipped when it is predicted to save less than the minimum."],
     ["content_override", "Content type", "select", [["auto", "Detect automatically"], ["animation", "Animation"], ["live_action", "Live action"]], ""],
     ["damaged_sources", "Sources with damaged data", "select", [["keep", "Keep the original and report it"], ["convert", "Convert anyway"]], "While a file is encoded the decoder reports damaged picture or sound data. Converting such a file encodes the damage into the new file for good, so by default the original is kept and listed for replacement. GPU decoding does not report damage; use a thorough health check from the Library for that."],
@@ -925,18 +976,72 @@ const SETTINGS = [
     ["cpu_fallback", "Fall back to the CPU encoder when the GPU cannot reach the target", "checkbox", null, ""],
     ["hw_decode", "Decode on the GPU (NVIDIA)", "checkbox", null, "On by default. The GPU decodes the source for encodes and for quality measurement, which frees the CPU. It is used only if a self-test decodes test clips identically on the GPU and on the CPU. A GPU decoder does not report damaged data, so the damage check during conversion stops; the health check before converting replaces it."],
     ["source_check", "Health check before converting", "select", [["off", "Off"], ["quick", "Quick: read every packet"], ["thorough", "Thorough: decode everything on the CPU"]], "Runs before the quality search. A damaged file is handled as set under Sources with damaged data."],
+    ["cpu_limit_pct", "Max CPU usage (%)", "cpu", null, "The share of the server's CPU threads that video work may use: decoding, encoding on the CPU, quality scoring and audio checks. The web pages are not limited. Whole cores are used with both their threads, split evenly over the processors, and a few of them are kept free of scoring so the encoder is not held up. If the container itself has a CPU limit (Docker's --cpus), remove it or set it no lower than this: work that uses up the container's limit stalls everything in it."],
     ["concurrency", "Files analyzed at once", "number", null, "How many files have their settings searched at the same time. Analysis runs ahead of the encoder: one file encodes and one is verified at a time, up to 5 analyzed files wait to encode and up to 5 encoded files wait to be verified. Encoding also waits when the output folder is short of space for the next file while others are still to be verified."],
     ["queue_order", "Queue order", "select", [["added", "In the order added"], ["savings", "Biggest expected saving first"]], "Expected saving is the file's size times the share that similar earlier files saved (same codec, resolution, dynamic range and bitrate range). Before any file has finished, the largest files go first. Files the settings would leave untouched go last. It only ranks the queue; every file is still measured."],
     ["audio_mode", "Audio", "select", [["copy", "Copy untouched"], ["auto", "Automatic: decide per file by saving"], ["lossless", "Repack PCM as FLAC (bit-exact)"], ["transparent", "Lossless tracks to high-bitrate Opus"]], "Automatic re-encodes a file's lossless tracks to high-bitrate Opus only when that saves at least the threshold, and copies them otherwise. Every re-encoded track is measured against the source (FLAC bit for bit; Opus by perceptual score, level and sync) and the original track is kept if it fails. Atmos, DTS:X and already-lossy tracks are always copied, and channel count, language, title and flags are kept."],
     ["audio_offer_pct", "Audio saving threshold (% of file)", "number", null, "Automatic applies the audio change at or above this saving. Copy mode only reports it in the job details."],
   ]],
   ["Schedule and appearance", [
-    ["schedule_enabled", "Only run between these times", "checkbox", null, ""],
+    ["schedule_enabled", "Only run between these times", "checkbox", null, "New files start only in these hours. A file in progress finishes."],
     ["schedule_start", "Start", "time", null, ""],
     ["schedule_end", "End", "time", null, ""],
     ["theme", "Theme", "select", [["system", "Follow system"], ["dark", "Dark"], ["light", "Light"]], ""],
   ]],
 ];
+const FIELD = Object.fromEntries(SETTING_FIELDS.flatMap(([, fields]) => fields).map((f) => [f[0], f]));
+const settingName = (key) => (FIELD[key] ? (SHORT[key] && SHORT[key][1]) || FIELD[key][1] : key);
+
+// One short line of help per setting; the full text above is then behind "More". [short help, shorter label].
+const SHORT = {
+  codec: ["AV1 needs an RTX 40-series, Intel Arc, or Radeon RX 7000 or newer."],
+  output_mode: ["Replace swaps the original only after every check passes."],
+  output_dir: ["Folder structure is mirrored."],
+  backup_dir: ["Leave empty to delete originals after verification."],
+  vmaf_target: ["Average quality to reach. 96 looks the same as the source to most viewers."],
+  search_depth: ["Deeper takes longer and usually finds a smaller file."],
+  verify_subsample: ["How many frames of the finished file are scored."],
+  min_savings_pct: ["Files predicted to save less are left untouched."],
+  audio_mode: ["Automatic re-encodes lossless tracks only when it saves enough."],
+  cpu_limit_pct: ["Share of the server's threads for video work. 100 means no limit."],
+  concurrency: ["Searches run ahead of the one encode and one verification."],
+  queue_order: ["Ranks the queue only. Every file is still measured."],
+  vmaf_floor: ["Protects difficult scenes that an average would hide.", "VMAF floor (worst 1%)"],
+  max_attempts: ["Retries after a whole file misses the target."],
+  content_override: ["Overrides the animation detector."],
+  learned_start: ["Saves search time on files like ones already done.", "Start from similar earlier files"],
+  source_check: ["Runs before the quality search.", "Health check"],
+  damaged_sources: ["What to do when the source's own data is damaged.", "Damaged sources"],
+  unsupported_tracks: ["For tracks that cannot be copied into MKV.", "Tracks MKV cannot hold"],
+  skip_transcoded: ["Recognized by the encoder tag, such as hevc_nvenc or x265.", "Skip HEVC and AV1 files already transcoded"],
+  skip_same_codec: ["Leaves every such file unanalyzed.", "Skip files already in the target codec"],
+  same_codec_min_bpp: ["0 analyzes every file. 0.18 is about 9 Mb/s at 1080p24.", "Same-codec bitrate floor (bits/pixel)"],
+  audio_offer_pct: ["Automatic changes the audio at or above this saving.", "Audio saving threshold (%)"],
+  nvenc_preset: ["p5 encodes faster. p7 makes slightly smaller files.", "NVIDIA preset"],
+  cpu_fallback: ["Used when the GPU cannot reach the target.", "Fall back to the CPU encoder"],
+  hw_decode: ["Frees the CPU. Used only if its self-test passes."],
+};
+
+// The pages of the side menu. A setting is on one page only. `when` hides a field that does nothing under the current settings.
+const SETTINGS_PAGES = [
+  { id: "common", title: "Common", groups: [
+    ["Output", ["codec", "output_mode", "output_dir", "backup_dir"]],
+    ["Quality", ["vmaf_target", "search_depth", "verify_subsample"]],
+    ["Files and audio", ["min_savings_pct", "audio_mode"]],
+    ["Speed and hardware", ["cpu_limit_pct", "concurrency", "queue_order"]],
+    ["Schedule and appearance", ["schedule_enabled", "schedule_start", "schedule_end", "theme"]]] },
+  { id: "quality", title: "Quality details", groups: [["Quality details", ["vmaf_floor", "max_attempts", "content_override", "learned_start"]]] },
+  { id: "files", title: "Files and audio", groups: [["Files and audio", ["source_check", "damaged_sources", "unsupported_tracks", "skip_transcoded", "skip_same_codec", "same_codec_min_bpp", "audio_offer_pct"]]],
+    note: ["HDR sources", "HDR files (HDR10, HDR10+, HLG and Dolby Vision) are left untouched, because the quality measure is not proven for HDR. 10-bit 4K video labelled BT.2020 without a transfer label is left untouched as well: it may be HDR that is not labelled. Each such file says so in its result."] },
+  { id: "hardware", title: "Hardware", groups: [["Hardware", ["hardware", "nvenc_preset", "cpu_fallback", "hw_decode"]]] },
+  { id: "users", title: "Users", rule: true, admin: true },
+  { id: "system", title: "System" },
+];
+const SHOWN_WHEN = {
+  output_dir: (s) => s.output_mode === "directory", backup_dir: (s) => s.output_mode === "replace",
+  schedule_start: (s) => s.schedule_enabled, schedule_end: (s) => s.schedule_enabled,
+};
+const pageKeys = (page) => (page.groups || []).flatMap(([, keys]) => keys);
 
 // The log's size on disk, its limits and the purge, on the About page beside the log exports. Admin only.
 function logPanel() {
@@ -972,47 +1077,24 @@ function logPanel() {
 }
 
 const systemNotices = (s, sys) => [
+  sys && sys.cpu && sys.cpu.notice ? h("div", { class: "st bad", style: "padding:10px 12px" }, sys.cpu.notice) : null,
   sys && !sys.libvmaf ? h("div", { class: "st bad", style: "padding:10px 12px" }, "ffmpeg was built without libvmaf. Quality measurement will fail.") : null,
   sys && s.hw_decode && sys.gpu_decode && sys.gpu_decode.applicable && !(sys.gpu_decode.available && sys.gpu_decode.measure) ? h("div", { class: "st bad", style: "padding:10px 12px" }, `GPU decoding is on but ${sys.gpu_decode.available ? "only encodes use it" : "the CPU decoder is in use"}: ${sys.gpu_decode.detail}.`) : null,
   sys && sys.audio_metric === false ? h("div", { class: "st bad", style: "padding:10px 12px" }, "The audio quality metric (Zimtohrli) is not installed. Audio is copied instead of re-encoded to Opus.") : null].filter(Boolean);
 
-function viewSettings() {
-  const st = state.status;
-  if (!st) return [h("div", { class: "panel empty" }, "Connecting…")];
-  if (!state.system) api("/system").then((s) => { state.system = s; render(); }).catch((e) => toast(e.message));
+// Draw the settings page again although a field of it has the cursor, and put the cursor back.
+function redrawSettings() {
+  const id = document.activeElement && document.activeElement.id;
+  main.replaceChildren(...viewSettings().filter(Boolean));
+  const again = id && document.getElementById(id);
+  if (again) again.focus();
+}
+
+function cpuThreads(pct, total) { return pct > 0 && pct < 100 ? Math.max(1, Math.round(total * pct / 100)) : total; }
+
+function systemPanel(st, sys) {
   const s = st.settings;
-  const save = guard(async (key, value) => { await api("/settings", "PUT", { [key]: value }); await refresh(); toast("Saved.");
-    const box = document.getElementById("sysnotices");  // the page is not redrawn under the cursor, so refresh the notices alone
-    if (box) box.replaceChildren(...systemNotices(state.status.settings, state.system)); });
-  const depthFallback = { fast: [1, 4], balanced: [2, 6], extended: [3, 8], thorough: [null, 10] };
-  const depthLabel = (level, name) => {
-    const d = state.system && state.system.search_depths && state.system.search_depths.levels ? state.system.search_depths.levels[level] : null;
-    const [n, samples] = d ? [d.configurations, d.samples] : depthFallback[level];
-    return `${name}: ${n === null ? "all configurations" : n === 1 ? "1 configuration" : `${n} configurations`}, ${samples} samples`;
-  };
-  const locked = !can("admin");
-  const field = ([key, label, type, options, help]) => {
-    const id = "set-" + key;
-    if (type === "note") return h("div", { class: "field" }, h("span", { class: "label" }, label), h("span", { class: "help" }, help));
-    if (key === "search_depth") options = options.map(([v, t]) => [v, depthLabel(v, t)]);
-    if (type === "checkbox") return h("div", { class: "field check" }, h("input", { id, type, checked: s[key], disabled: locked, onchange: (e) => save(key, e.target.checked) }),
-      help ? h("div", { class: "checktext" }, h("label", { for: id }, label), h("span", { class: "help" }, help)) : h("label", { for: id }, label));
-    let input;
-    if (type === "select") {
-      const numeric = typeof options[0][0] === "number";
-      let opts = options;
-      // A value saved by an earlier version that is not on the list stays visible instead of being silently changed.
-      if (!opts.some(([v]) => String(v) === String(s[key]))) opts = [...opts, [s[key], `Custom: ${s[key]}`]];
-      input = h("select", { id, disabled: locked, onchange: (e) => save(key, numeric ? Number(e.target.value) : e.target.value) },
-        opts.map(([v, t]) => h("option", { value: v, selected: String(s[key]) === String(v) }, t)));
-    }
-    else input = h("input", { id, type, value: s[key], disabled: locked, step: type === "number" ? "any" : null, onchange: (e) => save(key, type === "number" ? Number(e.target.value) : e.target.value) });
-    return h("div", { class: "field" }, h("label", { for: id, class: "label" }, label), input, help ? h("span", { class: "help" }, help) : null);
-  };
-  const sections = [locked ? h("div", { class: "panel st skip", style: "padding:12px 16px" }, "Settings can be read here. Only an admin can change them.") : null, usersPanel()];
-  sections.push(...SETTINGS.map(([title, fields]) => h("section", { class: "panel block" }, h("div", { class: "between" }, h("span", { class: "label" }, title)), h("div", { class: "form" }, fields.map(field)))));
-  const sys = state.system;
-  sections.push(h("section", { class: "panel block" },
+  return h("section", { class: "panel block" },
     h("div", { class: "between" }, h("span", { class: "label" }, sys ? `System · version ${sys.version}` : "System"),
       h("button", { class: "quiet", onclick: guard(async () => { state.system = await api("/system?refresh=true"); render(); toast("Encoders re-tested."); }) }, "Re-test encoders")),
     sys ? h("div", { class: "scroll" }, h("table", { style: "min-width:520px" },
@@ -1026,8 +1108,93 @@ function viewSettings() {
         h("button", { need: "admin", class: "quiet small", onclick: guard(async () => { if (!confirm("Forget every analysis record? All files become eligible for analysis again.")) return; const r = await api("/ledger/clear", "POST"); toast(`${r.deleted} records forgotten.`); refresh(); }) }, "Forget all"))),
     sys && sys.half_steps && Object.keys(sys.half_steps).length ? h("div", { style: "padding:10px 12px" }, h("div", { class: "label" }, "Half steps of the quality level"),
       h("div", { class: "checks one", style: "margin-top:6px" }, Object.entries(sys.half_steps).map(([name, t]) => h("div", { class: t.usable ? "ok" : "no" }, `${name}: ${t.detail}`)))) : null,
-    h("div", { id: "sysnotices" }, systemNotices(s, sys))));
-  return sections;
+    sys && sys.gpu_decode && sys.gpu_decode.applicable ? h("div", { style: "padding:10px 12px" }, h("div", { class: "label" }, "GPU decoding self-test"),
+      h("div", { class: "checks one", style: "margin-top:6px" }, [
+        ["Decoding for encodes", sys.gpu_decode.available], ["Decoding for quality measurement", sys.gpu_decode.measure],
+        ["Selecting frames on the GPU for long files", sys.gpu_decode.select],
+        ["Encode frames kept on the GPU, 8-bit sources", (sys.gpu_decode.frames || {})[8]], ["Encode frames kept on the GPU, 10-bit sources", (sys.gpu_decode.frames || {})[10]],
+      ].map(([name, ok]) => h("div", { class: ok ? "ok" : "no" }, `${name}: ${ok ? "in use" : "not in use"}`))),
+      h("div", { class: "msg", style: "margin-top:6px" }, sys.gpu_decode.detail)) : null,
+    sys && sys.cpu ? h("div", { style: "padding:10px 12px" }, h("div", { class: "label" }, "CPU threads for video work"),
+      h("div", { class: "msg", style: "margin-top:6px" }, `${sys.cpu.threads} of ${sys.cpu.total} threads (${sys.cpu.percent ? `limit ${sys.cpu.percent}%` : "no limit"}); quality scoring uses ${sys.cpu.scoring_threads} of them`
+        + (sys.cpu.quota ? `. The container's own limit is ${sys.cpu.quota} CPUs.` : ". The container has no CPU limit of its own."))) : null);
+}
+
+function viewSettings() {
+  const st = state.status;
+  if (!st) return [h("div", { class: "panel empty" }, "Connecting…")];
+  if (!state.system) api("/system").then((s) => { state.system = s; if (state.view === "settings") redrawSettings(); }).catch((e) => toast(e.message));
+  const s = st.settings, sys = state.system;
+  const defaults = sys ? sys.defaults : null;
+  const locked = !can("admin");
+  const pages = SETTINGS_PAGES.filter((p) => !p.admin || !locked);
+  const page = pages.find((p) => p.id === state.settingsPage) || pages[0];
+  const changed = (key) => !!defaults && key in defaults && JSON.stringify(s[key]) !== JSON.stringify(defaults[key]);
+  const save = guard(async (key, value) => {
+    await api("/settings", "PUT", { [key]: value });
+    if (key === "cpu_limit_pct") state.system = await api("/system");   // the thread counts follow the limit
+    await refresh(); toast("Saved.");
+    if (state.view === "settings") redrawSettings();   // fields that depend on another, the Changed marks and the menu's counts
+  });
+  const depthFallback = { fast: [1, 4], balanced: [2, 6], extended: [3, 8], thorough: [null, 10] };
+  const depthLabel = (level, name) => {
+    const d = sys && sys.search_depths && sys.search_depths.levels ? sys.search_depths.levels[level] : null;
+    const [n, samples] = d ? [d.configurations, d.samples] : depthFallback[level];
+    return `${name}: ${n === null ? "all configurations" : n === 1 ? "1 configuration" : `${n} configurations`}, ${samples} samples`;
+  };
+  const helpFor = (key, full) => {
+    const short = SHORT[key] && SHORT[key][0];
+    if (!short) return full ? [h("span", { class: "help" }, full)] : [];
+    return [h("span", { class: "help" }, short), full && full !== short ? h("details", { class: "more" }, h("summary", {}, "More"), h("p", {}, full)) : null];
+  };
+  const field = (key) => {
+    if (SHOWN_WHEN[key] && !SHOWN_WHEN[key](s)) return null;
+    let [, label, type, options, full] = FIELD[key];
+    label = (SHORT[key] && SHORT[key][1]) || label;
+    const id = "set-" + key;
+    const mark = changed(key) ? h("span", { class: "chg", title: `Differs from the default (${defaults[key] === "" ? "empty" : key === "cpu_limit_pct" ? "no limit" : defaults[key]})` }, "Changed") : null;
+    if (key === "search_depth") options = options.map(([v, t]) => [v, depthLabel(v, t)]);
+    if (type === "checkbox") return h("div", { class: "field check" }, h("input", { id, type, checked: s[key], disabled: locked, onchange: (e) => save(key, e.target.checked) }),
+      h("div", { class: "checktext" }, h("div", { class: "lab" }, h("label", { for: id }, label), mark), helpFor(key, full)));
+    let input, beside = null;
+    if (type === "cpu") {
+      // Stored as 0 for "no limit"; shown as 100, which says the same and reads as a percentage.
+      const total = sys && sys.cpu ? sys.cpu.total : 0;
+      const said = (pct) => (total ? `${cpuThreads(pct, total)} of ${total} threads` : "");
+      beside = h("span", { class: "mono beside", id: id + "-threads" }, said(s[key]));
+      input = h("input", { id, type: "number", min: 1, max: 100, step: 1, value: s[key] || 100, disabled: locked,
+        oninput: (e) => { beside.textContent = said(Math.max(0, Math.min(100, Number(e.target.value) || 0))); },
+        onchange: (e) => { const v = Math.round(Number(e.target.value)); save(key, v >= 100 || v <= 0 ? 0 : v); } });
+      input = h("div", { class: "withnote" }, input, beside);
+    } else if (type === "select") {
+      const numeric = typeof options[0][0] === "number";
+      let opts = options;
+      // A value saved by an earlier version that is not on the list stays visible instead of being silently changed.
+      if (!opts.some(([v]) => String(v) === String(s[key]))) opts = [...opts, [s[key], `Custom: ${s[key]}`]];
+      input = h("select", { id, disabled: locked, onchange: (e) => save(key, numeric ? Number(e.target.value) : e.target.value) },
+        opts.map(([v, t]) => h("option", { value: v, selected: String(s[key]) === String(v) }, t)));
+    }
+    else input = h("input", { id, type, value: s[key], disabled: locked, step: type === "number" ? "any" : null, onchange: (e) => save(key, type === "number" ? Number(e.target.value) : e.target.value) });
+    return h("div", { class: "field" }, h("div", { class: "lab" }, h("label", { for: id, class: "label" }, label), mark), input, helpFor(key, full));
+  };
+  const menu = h("nav", { class: "panel setmenu", "aria-label": "Settings sections" }, pages.map((p) => {
+    const keys = pageKeys(p), differ = keys.filter(changed).length;
+    const count = p.id === "users" ? (state.users ? state.users.users.length : "") : keys.length || "";
+    return [p.rule ? h("hr", {}) : null,
+      h("a", { href: `#settings/${p.id}`, "aria-current": p.id === page.id ? "page" : null },
+        h("span", {}, p.title),
+        h("span", { class: "end" }, differ ? h("span", { class: "mk" }, `${differ} changed`) : null, h("span", { class: "cnt" }, count)))];
+  }));
+  let body;
+  if (page.id === "users") body = [usersPanel()];
+  else if (page.id === "system") body = [systemPanel(st, sys)];
+  else {
+    body = page.groups.map(([title, keys]) => h("section", { class: "panel block" }, h("h2", { class: "label", style: "margin:0" }, title), h("div", { class: "form" }, keys.map(field))));
+    if (page.note) body.push(h("section", { class: "panel block" }, h("h2", { class: "label", style: "margin:0" }, page.note[0]), h("div", { class: "msg" }, page.note[1])));
+  }
+  return [
+    locked ? h("div", { class: "panel st skip", style: "padding:12px 16px" }, "Settings can be read here. Only an admin can change them.") : null,
+    h("div", { class: "split" }, menu, h("div", { class: "setbody" }, h("div", { id: "sysnotices" }, systemNotices(s, sys)), body))];
 }
 
 // ---------- statistics ----------
@@ -1346,8 +1513,9 @@ async function refresh() {
 }
 
 function route() {
-  const view = location.hash.slice(1);
+  const [view, page] = location.hash.slice(1).split("/");
   state.view = VIEWS[view] ? view : "queue";
+  if (state.view === "settings") state.settingsPage = page || "common";   // each settings page has its own address, so a reload keeps it
   state.jobs = [];
   if (state.view === "watch") state.watches = null;
   if (state.view === "stats") state.statsAt = 0;

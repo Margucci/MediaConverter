@@ -14,6 +14,7 @@ import pytest
 from vc import pipeline, quality
 from vc.encoders import Candidate
 from vc.pipeline import EXTRA_SAMPLE_MARGIN, EXTRA_SAMPLES, LONG_FILE_SECONDS, Pipeline
+from vc.tools import Work
 from vc.probe import MediaInfo
 from vc.quality import Score, SearchResult, Trial
 
@@ -36,6 +37,7 @@ def bare(tmp_path, **settings):
     p.db, p.job, p.detail, p.cancel, p.workdir, p.test = NoDatabase(), {"id": 1, "path": "source.mkv"}, {}, None, str(tmp_path), False
     p._margin_missed, p._results, p._last_write, p._marked = None, [], 0.0, ""
     p._trial_state = {"method": "separate"}
+    p.work, p._rate_mark = Work(None, "test"), None
     return p
 
 

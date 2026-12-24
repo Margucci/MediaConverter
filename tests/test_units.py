@@ -487,7 +487,8 @@ def test_gpu_decoding_is_only_used_where_it_was_asked_for_and_proven(monkeypatch
     monkeypatch.setattr(hardware, "_decode", None)
     monkeypatch.setattr(hardware, "detect", lambda force=False: {"libx265": {"available": True}, "hevc_nvenc": {"available": False}})
     tested = hardware.gpu_decode()
-    assert tested == {"applicable": False, "available": False, "measure": False, "detail": "no working NVIDIA encoder on this system"}
+    assert tested == {"applicable": False, "available": False, "measure": False, "select": False, "frames": {8: False, 10: False},
+                      "detail": "no working NVIDIA encoder on this system"}
 
 
 def test_the_decode_self_test_compares_pictures_and_refuses_a_mismatch(monkeypatch):

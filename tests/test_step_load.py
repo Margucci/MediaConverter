@@ -11,6 +11,7 @@ import zipfile
 
 from vc import telemetry
 from vc.pipeline import Pipeline
+from vc.tools import Work
 
 
 def test_average_load_covers_only_the_samples_of_the_step(monkeypatch):
@@ -23,7 +24,7 @@ def test_average_load_covers_only_the_samples_of_the_step(monkeypatch):
 
 def test_a_step_records_its_times_and_the_load_while_it_ran(monkeypatch):
     p = Pipeline.__new__(Pipeline)
-    p.detail = {}
+    p.detail, p.work = {}, Work(None, "test")
     monkeypatch.setattr(telemetry, "average", lambda start, end: {"cpu_pct": 41.5, "gpu_encoder_pct": 88.0})
     before = time.time()
     with p._step("encode", attempt=2) as step:
@@ -38,7 +39,7 @@ def test_a_step_records_its_times_and_the_load_while_it_ran(monkeypatch):
 
 def test_a_step_that_fails_is_still_recorded(monkeypatch):
     p = Pipeline.__new__(Pipeline)
-    p.detail = {}
+    p.detail, p.work = {}, Work(None, "test")
     try:
         with p._step("score"):
             raise RuntimeError("the tool failed")
@@ -59,3 +60,38 @@ def test_the_log_export_carries_the_processor_in_both_forms(client):
         bundle = zipfile.ZipFile(io.BytesIO(c.get("/api/export/logs" + query).content))
         system = json.loads(bundle.read("system.json"))
         assert system["cpu"].get("threads", 0) >= 1, "thread count is in the export"
+
+
+def test_time_spent_paused_is_not_counted_as_the_steps_time(monkeypatch):
+    """What it tests: a step that stood paused for part of its span reports the time it worked, and how long it was paused."""
+    p = Pipeline.__new__(Pipeline)
+    p.detail, p.work = {}, Work(None, "test")
+    monkeypatch.setattr(telemetry, "average", lambda start, end: {})
+    with p._step("encode"):
+        time.sleep(0.2)
+        p.work.pause()
+        time.sleep(0.6)
+        p.work.resume()
+        time.sleep(0.2)
+    step = p.detail["timing"]["steps"][0]
+    assert 0.3 <= step["seconds"] <= 0.6 and 0.5 <= step["paused_seconds"] <= 0.8
+    assert step["end"] - step["start"] >= 0.9, "start and end still say when it began and ended"
+
+
+def test_the_speed_shown_after_a_pause_leaves_the_pause_out(monkeypatch):
+    """What it tests: ffmpeg averages over its whole run; after a pause the speed and frame rate shown are those of the time it worked."""
+    p = Pipeline.__new__(Pipeline)
+    p.detail, p.work, p._rate_mark = {}, Work(None, "test"), None
+    p.report = lambda *a, **k: None
+    now = [1000.0]
+    monkeypatch.setattr("vc.pipeline.time.monotonic", lambda: now[0])
+    monkeypatch.setattr("vc.tools.time.monotonic", lambda: now[0])
+    p._stage_progress(0.10, 100.0, 4.0)
+    assert p.detail["live"] == {"fps": 100.0, "speed": 4.0}
+    now[0] += 10
+    p.work.pause()
+    now[0] += 30
+    p.work.resume()
+    now[0] += 10                       # 50 seconds since the run began, 30 of them paused
+    p._stage_progress(0.20, 40.0, 1.6)   # what ffmpeg reports: its average over all 50 seconds
+    assert p.detail["live"] == {"fps": 100.0, "speed": 4.0}
