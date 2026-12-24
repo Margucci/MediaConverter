@@ -3,8 +3,8 @@
 What is tested:
   * samples that reach the quality target but not its 0.5 margin are no longer given up: the
     smallest such setting is encoded and the whole file decides (the 1% floor must still hold);
-  * before a long file is encoded on a close call, 25 other samples are scored at the chosen
-    setting, and the setting is lowered when they miss.
+  * before a long file at risk is encoded (sample 1% low less than 2.0 above the floor), 25 other
+    samples are scored at the chosen setting, and the setting is lowered when they miss.
 The encoder and the scoring are replaced by fixed numbers, so no ffmpeg is needed.
 """
 from types import SimpleNamespace as NS
@@ -13,7 +13,8 @@ import pytest
 
 from vc import pipeline, quality
 from vc.encoders import Candidate
-from vc.pipeline import EXTRA_SAMPLES, LONG_FILE_SECONDS, Pipeline
+from vc.pipeline import EXTRA_SAMPLE_MARGIN, EXTRA_SAMPLES, LONG_FILE_SECONDS, Pipeline
+from vc.tools import Work
 from vc.probe import MediaInfo
 from vc.quality import Score, SearchResult, Trial
 
@@ -36,6 +37,7 @@ def bare(tmp_path, **settings):
     p.db, p.job, p.detail, p.cancel, p.workdir, p.test = NoDatabase(), {"id": 1, "path": "source.mkv"}, {}, None, str(tmp_path), False
     p._margin_missed, p._results, p._last_write, p._marked = None, [], 0.0, ""
     p._trial_state = {"method": "separate"}
+    p.work, p._rate_mark = Work(None, "test"), None
     return p
 
 
@@ -95,8 +97,8 @@ def long_file(monkeypatch, tmp_path):
     return make
 
 
-def test_the_numbers_are_25_samples_for_files_of_30_minutes_or_more():
-    assert (EXTRA_SAMPLES, LONG_FILE_SECONDS) == (25, 1800)
+def test_the_numbers_are_25_samples_for_files_of_30_minutes_or_more_within_2_of_the_floor():
+    assert (EXTRA_SAMPLES, LONG_FILE_SECONDS, EXTRA_SAMPLE_MARGIN) == (25, 1800, 2.0)
 
 
 def test_further_samples_that_agree_leave_the_setting_alone(long_file):
@@ -124,8 +126,15 @@ def test_no_long_encode_is_started_when_no_setting_in_reach_passes(long_file):
 def test_a_short_file_or_a_comfortable_result_is_not_checked(long_file):
     p, info, best, asked = long_file({}, duration=1799.0)
     assert p._extra_samples(info, best) is best and asked["samples"] == []
-    p, info, best, asked = long_file({}, sample_p1=93.5)
+    p, info, best, asked = long_file({}, sample_p1=94.0)
     assert p._extra_samples(info, best) is best and asked["samples"] == [] and "extra_samples" not in p.detail
+
+
+def test_a_file_between_1_and_2_above_the_floor_is_checked_since_0_8_0(long_file):
+    """What it tests: 1.86 above the floor, the margin of the film that missed the floor on the whole file, now runs the step."""
+    p, info, best, asked = long_file({26: (97.0, 93.9, 2500)}, sample_p1=93.86)
+    assert p._extra_samples(info, best) is best and asked["samples"] == [(25, "extra")]
+    assert "less than 2 above the floor" in p.detail["extra_samples"]["reason"]
 
 
 def test_samples_that_missed_only_the_margin_are_checked_on_a_long_file(long_file):

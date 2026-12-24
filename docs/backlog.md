@@ -6,20 +6,27 @@ item here when it ships. Nothing is built until the owner says so (see AGENTS.md
 ## Next data to collect
 
 The owner runs the Test bench on their server and exports the results (tests and logs). The run of
-0.6.0 answered the ceiling, half-step, sample-method and preset questions (docs/tuning.md). The next run
-is planned on 0.7.0 over every type of SDR file, with a share at full depth. It answers:
+0.7.0 (7 files at full depth under a CPU limit) gave the figures behind 0.8.0 (docs/tuning.md). Since
+0.8.0 a run is described by a test profile that is pasted into the Test bench
+([test-profiles.md](test-profiles.md)). The next runs answer:
 
+- First: 3 to 5 HEVC files at 1080p and 2160p, one over 90 minutes, with "Full: every frame"
+  (`"verify_subsample": 1`). `detail.coverage_check` then holds every 3rd, 6th and 12th frame against
+  every frame on NVENC output, which is what the margins 0.3 and 0.2 and the 10,000 frames need.
+- Whether the GPU self-tests pass on the card (Settings > System, and the log): frames picked on the
+  GPU, encode frames kept on the GPU for 8-bit and 10-bit sources. Whether any job fell back
+  (`detail.decode`, the coverage notes).
+- Speed with the CPU limit set in Settings and no container limit: scoring frames per second, encode
+  speed beside a search, and CPU temperature under pinning.
+- The scoring reserve: runs of the same files with `cpu_scoring_reserve` 4, 8 and 12.
+- A hand check of Pause and Resume during a GPU encode and during verification.
 - What average and peak bitrate the largest and highest-bitrate files of each resolution really need.
-  The limits in `encoders.HEVC_LEVELS` are to be replaced by that need plus a buffer (2160p rests on one
-  file so far).
-- Whether every 3rd frame reads the whole-file 1% low within 0.2 of every frame on NVENC output
-  (`detail.coverage_check` of every job scored on every frame).
-- Encode speed at p5 on 2160p files, and the load per step (`detail.timing.steps`) with the queues running.
-- Whether the audio packet comparison holds on real tracks (the audio rows of the checks say "measured
-  before the encode" when it did).
+  The limits in `encoders.HEVC_LEVELS` are to be replaced by that need plus a buffer (2160p peak so far
+  69.9 Mb/s against a limit of 160).
+- Whether the audio packet comparison holds on more real tracks (it did in the 0.7.0 run).
 - How the files that failed or were skipped in the 0.6.0 run fare now: the variable frame rate source,
   the margin-only miss, the two files with a track Matroska cannot hold.
-- More sample-versus-whole-file pairs, to judge whether the 0.5 sample margin is more than long files need.
+- More sample-versus-whole-file pairs, to judge the 0.5 sample margin and the 2.0 of the extra samples.
 - Real values of the held-frame and grain measures, to finish calibrating the animation detector.
 - Entries on the Issues page: each one is a case the program did not handle well.
 - Later: one pass over the whole library for the best possible tuning.
@@ -27,8 +34,11 @@ is planned on 0.7.0 over every type of SDR file, with a share at full depth. It 
 ## Waiting on that data
 
 - Measured bitrate limits per resolution (above).
-- Margin on the sample-stage 1% low (docs/tuning.md, Quality target). Twenty pairs so far.
-- The 0.2 margin of the 3rd-frame-first rule, and the 30 minutes and 25 samples of the extra-samples step.
+- Margin on the sample-stage 1% low (docs/tuning.md, Quality target).
+- The verification spacing figures (10,000 frames, 0.3, 0.2) and the scoring reserve of 8.
+- The 2.0, the 30 minutes and the 25 samples of the extra-samples step.
+- A retry that overshot on one file in the 0.7.0 run: compare the predicted and the measured slope on
+  more files before changing the retry.
 - Animation detector: held-frame and grain limits, folder-name allowance.
 - Audio thresholds on real content.
 - Whether learned data may ever adjust quality margins. Not until the owner's data confirms the pattern.
@@ -49,20 +59,22 @@ is planned on 0.7.0 over every type of SDR file, with a share at full depth. It 
 - Stop a configuration when the 1% low stops responding to more bitrate, and record per-sample 1% low and
   the worst frames per trial. The six HDR cases and the one SDR case seen so far were probably the
   bitrate ceiling holding the hard scenes; check after a run on 0.6.0 before building anything.
-- HDR conversion. Needs a quality measure that can be trusted for HDR. The existing HDR10, Dolby Vision
-  and HDR10+ code is kept, unused, behind the hidden setting `hdr_sources`.
-- Dolby Vision and HDR10+ on real files, Intel and AMD encoders, AV1 on a GPU: never run on hardware.
+- HDR conversion. Needs a quality measure that can be trusted for HDR. The earlier HDR10, Dolby Vision
+  and HDR10+ code was removed in 0.8.0 (it is in the history up to 0.7.0); a new attempt starts from
+  scratch, by the owner's decision.
+- Intel and AMD encoders, AV1 on a GPU: never run on hardware.
 
 ## Ideas raised, not requested
 
 - Scoring the whole file while it is encoded (`tools.run_encode_into_score`), which would need no line
   for verification. Not chosen; the owner picked the two lines.
 - Keeping finished encodes across a restart. Today a file that waits in a line starts again from analysis.
-- The half-step test result in the export's `system.json`; one figure instead of identical encode and
-  measure seconds for the combined sample method.
-
+- One figure instead of identical encode and measure seconds for the combined sample method.
+- A source file that was deleted while its job ran should say "the source file no longer exists" and
+  stay off the Issues list.
+- A "pause all" in the header. Not built: the owner chose a Pause button on each file's card.
 - An opt-in CPU x265 retry when the GPU encoder cannot save space.
-- A weekly CI job that opens a pull request when ffmpeg, libvmaf or the Dolby Vision tools publish a new
+- A weekly CI job that opens a pull request when ffmpeg or libvmaf publish a new
   version, so updates are tested and chosen rather than automatic. Python packages, the base image and
   the CI actions already arrive that way; the two ffmpeg builds still follow their publishers' current
   release. Advised against updating components inside a running container. The owner wants to revisit this.
@@ -73,8 +85,8 @@ is planned on 0.7.0 over every type of SDR file, with a share at full depth. It 
 
 ## Planned changes of direction
 
-- The Test bench will be removed once tuning is done. Do not build other features on top of it. The
-  comparison option and `detail.coverage_check` exist only for tuning.
+- The Test bench will be removed once tuning is done. Do not build other features on top of it. Test
+  profiles and `detail.coverage_check` exist only for tuning.
 - After development ends, all learning must happen inside the app with no outside service.
 - Standalone Windows and macOS versions after the Docker version is complete. Not started.
 - A security test of a live installation before any exposure to the internet, only with the owner's
@@ -91,3 +103,5 @@ is planned on 0.7.0 over every type of SDR file, with a share at full depth. It 
 - Two verifications at once, or two scoring processes on one file. Scoring is limited by the CPU
   (docs/tuning.md, Queues).
 - Running the container as a non-root user. The owner does not need it.
+- A CPU temperature limit. Declined: the temperature drops at once when the load does; the CPU limit in
+  Settings is the control.

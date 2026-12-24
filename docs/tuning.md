@@ -13,8 +13,8 @@ marked *provisional* rest on too few files or on synthetic material and should b
 | Mean VMAF 96, worst 1% at least 92 | settings `vmaf_target`, `vmaf_floor` | Owner's requirement "visually indistinguishable"; conventional thresholds, not yet checked by eye on the owner's screens |
 | Sample margin 0.5 (samples must reach 96.5) | `sample_margin` | *Provisional.* One whole-file run: samples predicted a 1% low of 93.7 at the chosen level and the whole file measured 92.15, costing a second full encode. The mean was predicted well |
 | Samples that reach 96 but not 96.5 are encoded and the whole file decides | `pipeline._without_margin` | 0.6.0 run: one file's samples reached 96.1 to 96.2 in every configuration and the file was given up although the whole file would probably have passed. The owner accepted that some such encodes will fail the final check. The 1% floor has no margin and must still hold on the samples |
-| Close call: sample 1% low within 1.0 of the floor | `pipeline.CLOSE_CALL_MARGIN` | Sample against whole file, 1% low: -0.46 to +0.22 (10 files, 0.5.0) and -0.96 to +0.16 (10 files, 0.6.0). The mean moved -0.38 to +0.46 over both runs |
-| 25 more samples before the encode of a file of 30 minutes or more, on a close call or a margin-only miss; up to 3 rounds | `pipeline.EXTRA_SAMPLES`, `LONG_FILE_SECONDS`, `EXTRA_ROUNDS`, `_extra_samples` | 0.6.0 run: a 2160p film missed the floor by 0.90 on the whole file and the retry cost about two hours; both 2160p films measured so far missed on the first attempt. Estimated cost 3 to 4 minutes per 2160p film. *Provisional:* the 30 minutes and the 25 are judgement, not yet measured |
+| At risk: sample 1% low less than 2.0 above the floor | `pipeline.EXTRA_SAMPLE_MARGIN` | Sample against whole file, 1% low: -0.46 to +0.22 (10 files, 0.5.0) and -0.96 to +0.16 (10 files, 0.6.0), which gave the earlier 1.0. In the 0.7.0 run (7 files at full depth under a CPU limit) the samples read up to 2.12 above the whole file on files of 90 minutes or more, one file with a margin of 1.86 missed the floor by 0.26, and 4 of 7 first attempts missed (by 0.26 to 1.60; all passed on the second). *Provisional:* the 2.0 rests on those few files |
+| 25 more samples of 6 seconds before the encode of a file of 30 minutes or more that is at risk (row above) or missed only the margin; up to 3 rounds | `pipeline.EXTRA_SAMPLES`, `LONG_FILE_SECONDS`, `EXTRA_ROUNDS`, `_extra_samples` | 0.6.0 run: a 2160p film missed the floor by 0.90 on the whole file and the retry cost about two hours. 0.7.0 run, extra samples against the whole file on 4 files: -2.60, -0.54, +1.41, +2.00, so they do not predict the whole file reliably, but they probably prevented two misses. "Every file of 90 minutes or more" and 50 samples of 3 seconds were considered and not adopted. *Provisional:* the 30 minutes and the 25 are judgement |
 
 Observed: on animation the 1% floor is the binding limit; on low-bitrate live action the mean is.
 Sample-versus-whole-file pairs now exist for 20 files (above). They do not yet justify a different margin:
@@ -31,7 +31,7 @@ the 1% low of the whole file read up to 0.96 lower than the samples on one file 
 | Default depth Balanced | `config.DEFAULTS` | 44 files: 26% less search time than Extended for output 1.2% larger on average (worst file 13%), no file lost |
 | Stop when output bytes stop growing | `quality.search`, `CEILING_TOLERANCE` 0.01 | 2160p files on 0.2.0 and 0.4.0 produced identical bytes below about q 19. Cause found on 0.5.0, see "NVENC bitrate ceiling" below. Since 0.6.0 a ceiling ends the search for the file and is listed under Issues |
 | Half a step tried only when predicted to pass | `quality.half_step_likely` | A half step moves the mean about 0.15 and the 1% low about 0.33 (half the per-step medians above), close to measurement noise, so it is tried once, after the whole-level answer, and only when the passing trial and the failing trial around it put the half step above both limits |
-| One encode and one scoring process per trial | `quality._trial_combined`, setting `sample_method` | 0.5.0 run: a fit over 51 searches put the fixed cost at about 2.5 s of wall time per sample, estimated 20% of search time at 2160p and up to 50% at 1080p. Measured on the RTX 3050 in the 0.6.0 run: the separate method took 48% more time per trial for the same scores |
+| One encode and one scoring process per trial | `quality._trial_combined` (the setting `sample_method` was removed in 0.8.0; the separate method remains as the fallback) | 0.5.0 run: a fit over 51 searches put the fixed cost at about 2.5 s of wall time per sample, estimated 20% of search time at 2160p and up to 50% at 1080p. Measured on the RTX 3050 in the 0.6.0 run: the separate method took 48% more time per trial for the same scores |
 
 Time per trial on the test server with two jobs at once: about 70 s at 1080p and 200 to 270 s at 2160p.
 Before the 0.5.0 changes a 1080p file took 12 to 24 minutes to search at Thorough and a 2160p file 50 to
@@ -96,9 +96,8 @@ against 98 to 99.5 for a forced keyframe inside a running encoder), and with few
 first frames are the 1% low. So the combined method reads the sample 1% low somewhat higher than every
 earlier version did. The whole-file check is unchanged; the possible cost is an extra retry.
 On NVENC (0.6.0 run, comparison option) the two methods gave the same scores, with no offset in
-the 1% low, and the combined method was about a third faster per trial. The Test bench option "Compare
-sample methods and presets" records both methods and the other two presets for the same file in
-`detail.comparison`.
+the 1% low, and the combined method was about a third faster per trial. The Test bench option that
+recorded both methods for the same file was removed in 0.8.0, with the setting: the question is answered.
 
 ## NVENC preset
 
@@ -123,10 +122,26 @@ One file encodes and one is verified at a time; five may wait before each (`work
 
 | Value | Where | Basis |
 |---|---|---|
-| Close calls, retries and margin-only misses: every 3rd frame first; every frame only when mean or 1% low is within 0.2 of its limit | `pipeline.FIRST_PASS_SUBSAMPLE`, `FIRST_PASS_MARGIN`, `_coverage`, `_verify` | About 30% of files were sent to every frame before. On a public 720p film encoded with x265, every 3rd frame read the 1% low within 0.072 and the mean within 0.004 of every frame; on 60 excerpts of 2.8 to 5.6 minutes, 95% were within 0.19 and the worst 0.24. Scoring one 1080p episode took 326 s at every frame, estimated about 150 s at every 3rd. *Provisional: not measured on NVENC output or on the owner's files* |
-| Files under 10 minutes keep every frame | `FIRST_PASS_MIN_SECONDS` | The 1% low of a short file rests on few frames (the 0.24 above came from short excerpts) |
+| Files under 10 minutes: every frame | `pipeline.FIRST_PASS_MIN_SECONDS` | The 1% low of a short file rests on few frames. 0.7.0 run: every 3rd frame on a 66-second clip read the 1% low 0.89 and 1.44 low |
+| Longer files: the widest of every 12th, 6th or 3rd frame that still scores 10,000 frames | `quality.SPACINGS`, `MIN_SCORED`, `spacing_for`, `pipeline._coverage` | 0.7.0 run under a CPU limit of 28 of 72 threads: scoring took 10.0 hours and was the bottleneck; a 2160p film at 60 frames per second took 189 minutes at every 3rd frame. Decoding limits the gain: on the RTX 3050 every 12th scored 148 frame pairs per second against a decoder limit near 169, so nothing wider than 12 is offered. *Provisional:* the 10,000 is judgement (the 1% low then rests on 100 frames) |
+| Groups of three neighbouring frames, the middle one scored | `quality.GROUPS`, `group_select`, `scored_frames`; libvmaf `n_subsample=3` | VMAF's motion part compares a frame with the one before it, so a frame scored after a dropped neighbour reads differently. With whole groups the scores of the scored frames equal their every-frame scores exactly: difference 0.0 on CPU test clips here, and identical on all 218 frames of 40 seconds of a 2160p film on the RTX 3050 (hand test, simpler form of the command). Spacing 3 keeps the earlier method (every 3rd frame with one frame in 97 left out), which differs from every frame by up to 0.5 per frame |
+| Period of 97 frames | `quality.DRIFT_PERIOD` | A prime, so the kept positions do not line up with a repeating pattern in the source (duplicated frames of a pulldown, a fixed GOP). "Every 12th" keeps 8 groups in 97 frames and "every 6th" 16: `quality.scored_count` gives the real number |
+| Second pass at every 3rd frame when mean or 1% low is within 0.3 of its limit; every frame when within 0.2 | `pipeline.WIDE_PASS_MARGIN`, `FIRST_PASS_MARGIN`, `_verify` | The 0.2: on a public 720p film encoded with x265, every 3rd frame read the 1% low within 0.072 and the mean within 0.004 of every frame, and 0.24 at worst on excerpts of three to six minutes. The 0.3: the 1% low at spacing 6 and 12 was usually within 0.15 to 0.21 of every frame on one public film. *Provisional:* both, and neither is measured on NVENC output |
+| Frames picked on the GPU before the copy to memory | `quality.vmaf_frames`, `hardware.gpu_decode()["select"]` | RTX 3050, 40 seconds of a 59.5 frames-per-second 2160p film, 8-bit HEVC source against 10-bit output, one run each: every frame with 72 threads 121.1 s; every 3rd with 72 threads (0.7.0) 60.6 s; every 3rd with 28 threads 33.1 s; every 12th picked on the GPU with 28 threads 17.7 s. H.264 and 10-bit sources were not run; the shipped expression (shifting groups) has not run on a GPU |
 | The setting "every frame" stays every frame | `_coverage` | The owner's choice is not overridden toward fewer frames |
-| Both results recorded whenever every frame is scored | `detail.coverage_check`, `_as_every_third` | To check the 0.2 on real NVENC output: `every_3rd` is taken from the every-frame scores with the same frame selection a real pass uses (one frame in every `quality.DRIFT_PERIOD` left out first); `first_pass` is the real first pass when there was one |
+| All spacings recorded whenever every frame is scored | `detail.coverage_check` (`every_3rd`, `every_6th`, `every_12th`, `first_pass`, `earlier_passes`) | To measure the margins on real NVENC output: each figure is taken from the every-frame scores with the frame selection a real pass uses |
+
+Next data wanted: 3 to 5 HEVC files at 1080p and 2160p, one over 90 minutes, tested with "Full: every
+frame" (a test profile with `"verify_subsample": 1`), so `coverage_check` holds all three spacings against
+every frame on NVENC output.
+
+## CPU limit
+
+| Value | Where | Basis |
+|---|---|---|
+| Scoring threads equal to the CPUs it may use | `tools.scoring_threads`, `quality.vmaf_frames` | libvmaf was started with the machine's 72 threads under a container limit of 28. A container CPU limit is a time quota: the threads used it up and every process stalled. Same 1080p file: 68 frames per second encoding beside a search, 192 without; 2160p 25 to 29 against 49. With 28 threads the same scoring run took 33.1 s against 60.6 s |
+| Reserve of 8 threads for the encoder while scoring | setting `cpu_scoring_reserve`, `cpu.limits` | *Provisional, a guess.* Hidden setting so 4, 8 and 12 can be compared with a test profile (`runs`). Never more than a third of the limit |
+| Whole cores with both threads, alternating sockets | `cpu.pick` | Reasoning, not measurement: 14 cores with both threads should heat less than 28 separate cores, and both sockets share the load. Temperature under pinning has not been measured (86 C was seen with no limit, 65 C at a container limit of 30) |
 
 ## Audio check before the encode
 
@@ -200,7 +215,12 @@ Not converted (owner's decision). On the 0.4.0 run, 2160p HDR10 files were predi
 4.3 Mb/s, one from a 48 Mb/s source, which is not credible. Six 2160p HDR web files held a 1% low of 74
 to 91 across the whole quality range while bytes doubled, wasting 7.7 of 20.9 job-hours. The public VMAF
 models are trained on SDR. A stop rule for a 1% low that does not respond, and per-frame diagnostics, were
-proposed and are on hold because every such file was HDR.
+proposed and are on hold because every such file was HDR. The conversion code (HDR10, Dolby Vision,
+HDR10+) was removed in 0.8.0; only detection and the skip remain.
+
+10-bit 2160p video labelled BT.2020 with no transfer label is skipped as probable HDR
+(`probe.unlabelled_wide_colour`). Files with no colour labels at all stay SDR: the owner looked through
+the 42 such files a scan of their library found and judged them SDR.
 
 ## Audio
 

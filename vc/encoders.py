@@ -165,6 +165,10 @@ def candidates(encoder: str, depth: str, animation: bool, preset: str = "") -> l
 
 
 GPU_DECODE = ["-hwaccel", "cuda"]
+# Decoded on the GPU and left there: filters and the encoder then work on GPU frames. Unlike GPU_DECODE,
+# a source the GPU cannot decode does not fall back by itself, so every use has its own fallback.
+GPU_FRAMES = ["-hwaccel", "cuda", "-hwaccel_output_format", "cuda"]
+GPU_FRAME_FILTER = "scale_cuda=format=p010le"   # to 10-bit without leaving the GPU
 
 
 @dataclass
@@ -188,11 +192,21 @@ def video_args(cand: Candidate, q: float, info: MediaInfo, measuring: bool = Fal
     a: list[str] = ["-c:v:0", enc]
 
     if enc in ("hevc_nvenc", "av1_nvenc"):
-        if info.gpu_decode:
+        on_gpu = info.gpu_decode and info.gpu_frames
+        if on_gpu:
+            # Decoded on the GPU, made 10-bit there and encoded there: no frame passes through memory,
+            # which leaves the CPU to the quality scoring. Used only where a start-up test showed that
+            # the encoder is handed the same pictures as on the path below (hardware.gpu_decode), and
+            # the caller falls back to that path when a file does not decode on the GPU.
+            pre += GPU_FRAMES
+            vf += [GPU_FRAME_FILTER]
+        elif info.gpu_decode:
             # Decoded on the GPU and handed back as ordinary frames. A codec or profile the card
             # cannot decode falls back to the CPU decoder by itself, so every source still works.
             pre += GPU_DECODE
-        a += ["-preset", cand.preset or NVENC_PRESET, "-tune", "hq", "-rc", "vbr", "-cq", fmt_q(q), "-b:v", "0", "-pix_fmt", "p010le"]
+        a += ["-preset", cand.preset or NVENC_PRESET, "-tune", "hq", "-rc", "vbr", "-cq", fmt_q(q), "-b:v", "0"]
+        if not on_gpu:
+            a += ["-pix_fmt", "p010le"]
         limit = rate_limit(info, measuring)
         a += ["-maxrate", f"{limit['max_mbps']}M", "-bufsize", f"{2 * limit['max_mbps']}M"]
         if enc == "hevc_nvenc":

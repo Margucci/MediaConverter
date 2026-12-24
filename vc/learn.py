@@ -24,9 +24,8 @@ AGREEMENT = 2           # similar files agree when their levels are within this 
 
 CATEGORIES = (  # first match wins
     ("skipped", "Already converted by", "Already converted by this app"),
-    ("skipped", "dynamic metadata is not lost", "Dolby Vision or HDR10+ left untouched"),
-    ("skipped", "Dolby Vision", "Dolby Vision or HDR10+ not supported"),
-    ("skipped", "HDR10+", "Dolby Vision or HDR10+ not supported"),
+    ("skipped", "may be HDR that is not labelled", "Possibly HDR without a label"),
+    ("skipped", "HDR is not converted", "HDR left untouched"),
     ("skipped", "Interlaced", "Interlaced video"),
     ("skipped", "-bit video", "Unsupported bit depth"),
     ("skipped", "Source is AV1", "Already AV1"),
@@ -97,7 +96,7 @@ def record(db, job: dict, settings: dict) -> None:
         first_mean=first.get("mean"), first_p1=first.get("p1"), vmaf_mean=result.get("vmaf_mean"), vmaf_p1=result.get("vmaf_p1"),
         trials=sum(len(s.get("trials", [])) for s in d.get("search", [])), hinted=int(bool(d.get("learned_start"))),
         attempts=len(attempts), search_seconds=timing.get("search_seconds", 0), encode_seconds=timing.get("encode_seconds", 0),
-        verify_seconds=timing.get("verify_seconds", 0) + timing.get("metadata_seconds", 0), encode_fps=timing.get("encode_fps", 0))
+        verify_seconds=timing.get("verify_seconds", 0), encode_fps=timing.get("encode_fps", 0))
 
 
 # the learned start ------------------------------------------------------------

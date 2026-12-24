@@ -7,7 +7,7 @@ import threading
 
 import logging
 
-from .encoders import FRACTIONAL, GPU_DECODE, SPECS, VENDOR_PRIORITY, Candidate, video_args
+from .encoders import FRACTIONAL, GPU_DECODE, GPU_FRAME_FILTER, GPU_FRAMES, SPECS, VENDOR_PRIORITY, Candidate, video_args
 from .probe import MediaInfo
 from .tools import FFMPEG, FFMPEG_VMAF, ToolError, run
 
@@ -59,12 +59,32 @@ def _picture_hash(binary: str, pre: list[str], clip: str) -> str:
                 "-f", "md5", "-"], timeout=120).stdout.strip()
 
 
+def _filtered_hash(binary: str, pre: list[str], clip: str, filters: str) -> str:
+    """One hash over the pictures a filter chain lets through, as 10-bit 4:2:0."""
+    return run([binary, "-hide_banner", "-v", "error", *pre, "-i", clip, "-map", "0:v:0", "-vf", filters, "-fps_mode", "passthrough",
+                "-f", "md5", "-"], timeout=120).stdout.strip()
+
+
+def _last_line(exc: Exception) -> str:
+    return ((getattr(exc, "stderr", "") or str(exc)).strip().splitlines() or [str(exc)])[-1][:200]
+
+
 def gpu_decode(force: bool = False) -> dict:
     """Whether decoding on the NVIDIA GPU works here, tested once.
 
     A test clip is decoded on the CPU and on the GPU by each ffmpeg build, and the pictures
     must be identical bit for bit before GPU decoding is used for encodes ("available") or
     for quality measurement ("measure"). Any failure leaves the CPU decoder in use.
+
+    Two more uses are tested the same way, each only where the plain test passed:
+      "select"  frames of a spaced quality check are dropped while still on the GPU, so only the
+                kept ones are copied to memory. The kept pictures must equal those selected
+                after decoding.
+      "frames"  the full encode keeps its frames on the GPU from decoder to encoder. Per source
+                bit depth ({8: bool, 10: bool}): the pictures the encoder is handed must equal
+                those of the present path, where they pass through memory, and an encode that
+                way must run. Sample trials always take the present path, so this has to be exact
+                or the search would have tuned for other pictures than the encode gets.
     """
     global _decode
     import os
@@ -74,7 +94,7 @@ def gpu_decode(force: bool = False) -> dict:
             return _decode
     nvidia = [n for n, d in detect().items() if d["available"] and SPECS[n].vendor == "nvidia"]
     # "applicable" is False on a system without an NVIDIA encoder, where the setting simply does nothing.
-    result = {"applicable": bool(nvidia), "available": False, "measure": False, "detail": ""}
+    result = {"applicable": bool(nvidia), "available": False, "measure": False, "select": False, "frames": {8: False, 10: False}, "detail": ""}
     if not nvidia:
         result["detail"] = "no working NVIDIA encoder on this system"
     else:
@@ -84,9 +104,11 @@ def gpu_decode(force: bool = False) -> dict:
                 for name, codec in (("h264.mkv", ["-c:v", "libx264", "-pix_fmt", "yuv420p"]),
                                     ("hevc10.mkv", ["-c:v", "libx265", "-pix_fmt", "yuv420p10le", "-x265-params", "log-level=error"])):
                     clip = os.path.join(folder, name)
-                    run([FFMPEG, "-hide_banner", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=24:duration=2",
+                    # 5 seconds, so the selection test crosses a period of the grouped spacings (97 frames)
+                    run([FFMPEG, "-hide_banner", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=24:duration=5",
                          *codec, clip], timeout=120)
                     clips.append(clip)
+                depths = (8, 10)   # of the two clips, in order
                 notes = []
                 for key, binary in (("available", FFMPEG), ("measure", FFMPEG_VMAF)):
                     try:
@@ -99,10 +121,42 @@ def gpu_decode(force: bool = False) -> dict:
                         if not same:
                             notes.append(f"{'encode' if key == 'available' else 'measurement'} build: GPU and CPU pictures differ")
                     except Exception as exc:
-                        notes.append(f"{'encode' if key == 'available' else 'measurement'} build: {(getattr(exc, 'stderr', '') or str(exc)).strip().splitlines()[-1][:200]}")
-                result["detail"] = "; ".join(notes) or "GPU and CPU decoding give identical pictures in both ffmpeg builds"
+                        notes.append(f"{'encode' if key == 'available' else 'measurement'} build: {_last_line(exc)}")
+                if result["measure"]:
+                    from .quality import group_select
+                    try:
+                        keep = f"select='{group_select(12)}'"
+                        same = all(_filtered_hash(FFMPEG_VMAF, GPU_FRAMES, c, f"{keep},hwdownload,format={'p010le' if depth == 10 else 'nv12'},format=yuv420p10le")
+                                   == _filtered_hash(FFMPEG_VMAF, [], c, f"{keep},format=yuv420p10le") for c, depth in zip(clips, depths))
+                        result["select"] = same
+                        if not same:
+                            notes.append("frames selected on the GPU differ from those selected after decoding, so they are selected after decoding")
+                    except Exception as exc:
+                        notes.append(f"selecting frames on the GPU: {_last_line(exc)}")
+                if result["available"]:
+                    for clip, depth in zip(clips, depths):
+                        try:
+                            same = (_filtered_hash(FFMPEG, GPU_FRAMES, clip, f"{GPU_FRAME_FILTER},hwdownload,format=p010le")
+                                    == _filtered_hash(FFMPEG, GPU_DECODE, clip, "format=p010le"))
+                            if same:  # and the encode itself, that way
+                                info = MediaInfo(path="", size=0, duration=2, container="", fps=24, gpu_decode=True, gpu_frames=True, bit_depth=depth)
+                                va = video_args(Candidate(nvidia[0], "probe"), SPECS[nvidia[0]].q_start, info)
+                                run([FFMPEG, "-hide_banner", "-v", "error", *va.pre_input, "-i", clip, "-vf", ",".join(va.filters), *va.codec,
+                                     "-f", "null", "-"], timeout=120)
+                            result["frames"][depth] = same
+                            if not same:
+                                notes.append(f"{depth}-bit sources: frames kept on the GPU reach the encoder with other values than through memory, "
+                                             "so they go through memory")
+                        except Exception as exc:
+                            notes.append(f"keeping {depth}-bit frames on the GPU: {_last_line(exc)}")
+                result["detail"] = "; ".join(notes) or ("GPU and CPU decoding give identical pictures in both ffmpeg builds; frames can be selected "
+                                                         "on the GPU and kept there for the encode")
         except Exception as exc:
             result["detail"] = f"self-test could not run: {exc}"
+    if result["applicable"]:
+        _log.info("GPU decode self-test: encode %s, measurement %s, selecting frames on the GPU %s, frames kept on the GPU for the encode: "
+                  "8-bit %s, 10-bit %s. %s", *("yes" if x else "no" for x in (result["available"], result["measure"], result["select"],
+                                                                             result["frames"][8], result["frames"][10])), result["detail"])
     with _lock:
         _decode = result
     return result

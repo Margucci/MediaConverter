@@ -25,7 +25,7 @@ from __future__ import annotations
 import subprocess
 
 from .quality import sample_points
-from .tools import FFMPEG_VMAF, ToolError
+from .tools import FFMPEG_VMAF, ToolError, run
 
 WINDOWS = 6
 WINDOW_SECONDS = 8.0
@@ -48,7 +48,7 @@ def available() -> bool:
 
 def _decode(args: list[str], timeout: float = 900) -> bytes:
     # The measurement build is used on purpose, see _windows().
-    proc = subprocess.run([FFMPEG_VMAF, "-hide_banner", "-nostdin", "-v", "error", *args], capture_output=True, timeout=timeout)
+    proc = run([FFMPEG_VMAF, "-hide_banner", "-nostdin", "-v", "error", *args], timeout=timeout, text=False, check=False)
     if proc.returncode != 0:
         raise ToolError("ffmpeg could not decode the audio track", proc.stderr.decode(errors="replace")[-600:])
     return proc.stdout

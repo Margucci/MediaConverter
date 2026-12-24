@@ -177,7 +177,7 @@ class Database:
         values = dict(config.DEFAULTS)
         for row in self._exec("SELECT key, value FROM settings"):
             if row["key"] in values:
-                values[row["key"]] = json.loads(row["value"])
+                values[row["key"]] = config.carried_over(row["key"], json.loads(row["value"]))
         return values
 
     def update_settings(self, changes: dict) -> dict:
@@ -250,20 +250,26 @@ class Database:
         return job
 
     def add_job(self, path: str, root: str = "", options: dict | None = None, force: bool = False,
-                kind: str = "convert") -> int | None:
+                kind: str = "convert", run: str | None = None) -> int | None:
         """Queue a file.
 
         Returns None when it is already queued or running, or when the ledger shows this exact
         file (same path, size and modification time) was analyzed before. force skips the ledger.
+        `run` names a run of a test profile: the same file may then wait or run once for every
+        run, beside other tests of it, so one file can be tested under several settings. It still
+        never runs beside a conversion or a check of the same file.
         """
         try:
             st = os.stat(path)
         except OSError:
             return None
         with self._lock:
-            for row in self._exec("SELECT status FROM jobs WHERE path=? ORDER BY id DESC LIMIT 1", (path,)):
+            for row in self._exec("SELECT status, kind, options FROM jobs WHERE path=? ORDER BY id DESC", (path,)):
                 if row["status"] == "queued" or row["status"] in ACTIVE:
-                    return None
+                    theirs = json.loads(row["options"] or "{}")
+                    their_run = f"{theirs['test_profile']}\x1f{theirs.get('test_run', '')}" if "test_profile" in theirs else None
+                    if run is None or kind != "test" or row["kind"] != "test" or their_run == run:
+                        return None
             if kind == "convert" and not force and self.ledger_seen(path, st.st_size, st.st_mtime):
                 return None
             cur = self._exec(

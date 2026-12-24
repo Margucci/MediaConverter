@@ -66,7 +66,8 @@ WEIGHTS = {"codec": 4.0, "resolution": 2.0, "range": 2.0, "bitrate": 1.5, "conta
 # What the support check reads. Kept with each scanned file so a later change of settings is
 # applied without reading the file again.
 CHECK_FIELDS = ("duration", "codec", "width", "height", "bit_depth", "fps", "interlaced", "video_bitrate", "hdr", "dv_profile",
-                "dv_compat", "dv_el", "hdr10plus", "extra_video", "video_encoder", "converted_by")
+                "dv_compat", "dv_el", "hdr10plus", "extra_video", "video_encoder", "converted_by",
+                "color_transfer", "color_primaries", "color_space")   # the last three since 0.8.0: files scanned before are read again
 
 
 def _audio_format(track) -> str:
@@ -116,15 +117,15 @@ def describe(info: MediaInfo) -> str:
 def left_out(info: MediaInfo, settings: dict) -> str:
     """Why a test of this file would teach nothing under these settings; empty when it is usable."""
     from .pipeline import Failed, Skip, check_supported
-    if info.hdr != "sdr" and settings.get("hdr_sources", "skip") != "convert":
+    if info.hdr != "sdr":
         return "HDR"
     try:
         check_supported(info, settings, test=True)
     except (Skip, Failed) as exc:
         text = str(exc)
         for marker, label in (("Interlaced", "interlaced"), ("-bit video", "more than 10-bit"), ("more than one video", "several video streams"),
-                              ("Shorter", "under 20 seconds"), ("bitrate", "bitrate unknown"), ("Dolby Vision", "Dolby Vision or HDR10+"),
-                              ("HDR10+", "Dolby Vision or HDR10+"), ("Source is AV1", "AV1 source")):
+                              ("Shorter", "under 20 seconds"), ("bitrate", "bitrate unknown"), ("Source is AV1", "AV1 source"),
+                              ("may be HDR", "possibly HDR without a label")):
             if marker in text:
                 return label
         return "skipped by the current settings"
@@ -223,7 +224,8 @@ def scan(db, paths: list[str]) -> None:
                 continue
             present.add(path)
             old = known.get(path)
-            if old is None or old["size"] != stat.st_size or abs(old["mtime"] - stat.st_mtime) > 1:
+            if (old is None or old["size"] != stat.st_size or abs(old["mtime"] - stat.st_mtime) > 1
+                    or (old["facts"] and any(name not in old["facts"] for name in CHECK_FIELDS))):
                 todo.append((path, stat.st_size, stat.st_mtime))
         db.catalog_forget([path for path in known if path not in present])
         _set(files=len(present), pool=len(todo),

@@ -94,6 +94,8 @@ class MediaInfo:
     # Set per job, not read from the file: decode on the GPU while encoding, and while measuring.
     gpu_decode: bool = False
     gpu_measure: bool = False
+    gpu_select: bool = False    # frames of a spaced quality check may be selected on the GPU (hardware.gpu_decode)
+    gpu_frames: bool = False    # the full encode may keep its frames on the GPU (hardware.gpu_decode)
     # Stream specifiers ("0:5", "0:t:1") of tracks that are left out of the output on the owner's
     # choice, because a Matroska file cannot hold them. They are no longer in the lists above.
     excluded: list[str] = field(default_factory=list)
@@ -225,6 +227,24 @@ def probe(path: str) -> MediaInfo:
     if info.color_transfer == "smpte2084":
         _inspect_first_frame(info)
     return info
+
+
+UNLABELLED = ("", "unknown", "unspecified", "reserved")
+WIDE_COLOUR = ("bt2020", "bt2020nc", "bt2020c")
+
+
+def unlabelled_wide_colour(info: MediaInfo) -> bool:
+    """10-bit 2160p video labelled BT.2020 (primaries or matrix) whose transfer curve is not labelled.
+
+    Wide colour at that size and depth is how HDR is delivered, and the transfer label is the only
+    thing that marks a file as HDR here, so such a file is probably HDR with a label missing. A file
+    with no colour labels at all is not matched: those were checked by eye in one library (42 files)
+    and were SDR. Neither is a file whose transfer is labelled, whatever it says.
+    """
+    from .learn import resolution
+    return (info.hdr == "sdr" and info.bit_depth >= 10 and resolution(info.width, info.height) == "2160p"
+            and info.color_transfer in UNLABELLED
+            and (info.color_primaries in WIDE_COLOUR or info.color_space in WIDE_COLOUR))
 
 
 def _inspect_first_frame(info: MediaInfo) -> None:

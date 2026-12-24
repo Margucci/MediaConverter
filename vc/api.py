@@ -15,7 +15,7 @@ from pydantic import BaseModel
 
 import threading
 
-from . import __version__, about, audio, audiocheck, auth, classify, config, dynamic, hardware, issues, learn, log, scanner, telemetry, testbench
+from . import __version__, about, audio, audiocheck, auth, classify, config, hardware, issues, learn, log, scanner, telemetry, testbench, testprofile, tools
 from .db import ACTIVE, FINISHED, Database
 from .probe import probe
 from .worker import Manager
@@ -35,6 +35,7 @@ async def lifespan(app: FastAPI):
     log.setup()
     db = Database()
     _apply_log_limits()
+    _apply_cpu_limit()
     accounts = auth.Accounts(db)
     if accounts.ensure_default():
         log.log.info('No user accounts yet: created the default admin "%s". It must set a new password at first sign-in.', auth.DEFAULT_USER)
@@ -251,6 +252,13 @@ def _apply_log_limits() -> None:
     log.configure(settings["log_max_mb"], settings["log_max_days"])
 
 
+def _apply_cpu_limit() -> None:
+    """Work that belongs to no job follows the saved CPU limit; every job reads it when it starts."""
+    limits = tools.configure(db.settings())
+    log.log.info("CPU limit: %s, %d of %d threads for video work, %d of them for scoring%s", "none" if not limits.percent else f"{limits.percent}%",
+                 len(limits.all), limits.total, len(limits.scoring), f". {limits.notice}" if limits.notice else "")
+
+
 def job_options(options: dict, admin: bool = False) -> dict:
     """Per-job overrides from a request, limited to what a job may override and checked like settings."""
     try:
@@ -316,8 +324,9 @@ def _depths(encoders: dict) -> dict:
 def system(refresh: bool = False):
     encoders = hardware.detect(force=refresh)
     return {"version": __version__, "encoders": encoders, "search_depths": _depths(encoders), "libvmaf": hardware.has_libvmaf(), "audio_metric": audiocheck.available(),
-            "dynamic_tools_missing": dynamic.missing_tools(), "gpu_decode": hardware.gpu_decode(force=refresh),
+            "gpu_decode": hardware.gpu_decode(force=refresh),
             "half_steps": hardware.half_step_report(force=refresh),
+            "cpu": tools.configure(db.settings()).public(), "defaults": dict(config.DEFAULTS),
             "gpus": hardware.gpu_stats(), "media_roots": config.MEDIA_ROOTS, "running": manager.running_ids()}
 
 
@@ -327,7 +336,7 @@ def status():
     system = sampler.snapshot()
     return {"stats": db.stats(), "ledger": db.ledger_stats(), "gpus": system["gpus"], "system": system, "settings": db.settings(),
             "issues": db.issue_count(),
-            "active": [db.get_job(i) for i in manager.running_ids()], "time": time.time()}
+            "active": [db.get_job(i) for i in manager.running_ids()], "paused": manager.paused_ids(), "time": time.time()}
 
 
 @app.get("/api/system/history")
@@ -383,6 +392,21 @@ def cancel(job_id: int):
     return {"ok": True}
 
 
+@app.post("/api/jobs/{job_id}/pause")
+def pause_job(job_id: int):
+    """Stop a running file's work where it is. It keeps its place in line; a restart of the app forgets the pause."""
+    if not manager.pause(job_id):
+        raise HTTPException(409, "job is not running")
+    return {"ok": True}
+
+
+@app.post("/api/jobs/{job_id}/resume")
+def resume_job(job_id: int):
+    if not manager.resume(job_id):
+        raise HTTPException(409, "job is not running")
+    return {"ok": True}
+
+
 @app.post("/api/jobs/{job_id}/retry")
 def retry(job_id: int):
     found = db.get_job(job_id)
@@ -424,11 +448,9 @@ class TestScan(BaseModel):
 class TestSelect(BaseModel):
     paths: list[str] = []
     count: int = 50
-    full_share: int | None = None   # percent of the set run as a full encode and verification
-    depth: str = "samples"          # older clients: "full" means a share of 100
+    full_share: int = 0             # percent of the set run as a full encode and verification
     seed: int | None = None         # from a preview, so the same set is queued
     options: dict = {}
-    compare: bool = False           # also search each file with the other sample method and encoder presets
 
 
 def _test_folders(paths: list[str]) -> list[str]:
@@ -436,12 +458,10 @@ def _test_folders(paths: list[str]) -> list[str]:
 
 
 def _test_request(body: TestSelect) -> tuple:
-    if body.depth not in ("samples", "full"):
-        raise HTTPException(400, "depth must be samples or full")
-    share = body.full_share if body.full_share is not None else (100 if body.depth == "full" else 0)
+    share = body.full_share
     if not 0 <= share <= 100:
         raise HTTPException(400, "full_share must be between 0 and 100")
-    options = {"search_depth": "thorough", **job_options(body.options), **({"test_compare": True} if body.compare else {})}
+    options = {"search_depth": "thorough", **job_options(body.options)}
     return _test_folders(body.paths), max(1, min(body.count, 500)), share, options, body.seed
 
 
@@ -471,6 +491,33 @@ def tests_select(body: TestSelect):
     return result
 
 
+class ProfileText(BaseModel):
+    text: str = ""
+
+
+@app.post("/api/tests/profile/preview")
+def tests_profile_preview(body: ProfileText):
+    """What a pasted test profile would queue: its goal, the files found, what is missing, the settings that differ. Changes nothing."""
+    try:
+        return testprofile.public(testprofile.preview(db, body.text))
+    except testprofile.ProfileError as exc:
+        raise HTTPException(400, str(exc))
+
+
+@app.post("/api/tests/profile/queue")
+def tests_profile_queue(body: ProfileText, request: Request):
+    """Queue a pasted test profile's tests. Its settings apply to those tests only; originals are never modified."""
+    if testbench.state()["running"]:
+        raise HTTPException(409, "a scan is running; wait for it to finish")
+    try:
+        result = testprofile.queue(db, body.text)
+    except testprofile.ProfileError as exc:
+        raise HTTPException(400, str(exc))
+    log.log.info("Test profile imported by %s: %s, %d tests queued over %d run(s)", request.state.user["username"],
+                 json.dumps(result["name"]), result["queued"], len(result["runs"]))
+    return result
+
+
 @app.get("/api/tests")
 def tests():
     return {"selection": testbench.state(), "jobs": [summary(j) for j in db.list_jobs(None, 1000, 0, kind="test")]}
@@ -481,6 +528,14 @@ def tests_export(redact: bool = False):
     """Full detail of every test, for tuning. redact=true replaces file and folder names with codes and removes track titles."""
     data = {"version": __version__, "redacted": redact, "settings": db.settings(), "encoders": hardware.detect(),
             "coverage": db.meta("testbench_coverage"), "tests": db.list_jobs(None, 1000, 0, kind="test")}
+    # The test profiles these tests came from, so whoever reads the export knows what each run was for.
+    profiles: dict = {}
+    for job in data["tests"]:
+        name = job["options"].get("test_profile")
+        if name:
+            entry = profiles.setdefault(name, {"name": name, "goal": job["options"].get("test_goal", ""), "runs": {}})
+            entry["runs"][job["options"].get("test_run", "")] = entry["runs"].get(job["options"].get("test_run", ""), 0) + 1
+    data["profiles"] = list(profiles.values())
     if redact:
         from .redact import Redactor, coarse
         r = Redactor(about._user_roots(db))
@@ -606,6 +661,8 @@ def put_settings(changes: dict, request: Request):
     log.log.info("Settings changed by %s: %s", request.state.user["username"], ", ".join(f"{k}={json.dumps(saved[k])}" for k in changes))
     if {"log_max_mb", "log_max_days"} & set(changes):
         _apply_log_limits()
+    if {"cpu_limit_pct", "cpu_scoring_reserve"} & set(changes):
+        _apply_cpu_limit()
     return saved
 
 
@@ -641,6 +698,7 @@ def import_settings(body: SettingsImport, request: Request):
         return {**report, "applied": False}
     if report["changes"]:
         db.update_settings({c["key"]: c["to"] for c in report["changes"]})
+        _apply_cpu_limit()
     for folder in report["watch_folders"]["add"]:
         db.add_watch(folder["path"], folder["interval_minutes"], folder["options"])
         if not folder["enabled"]:

@@ -10,36 +10,51 @@ import time
 from contextlib import contextmanager
 from dataclasses import replace
 
-from . import __version__, audio, audiocheck, classify, config, dynamic, hardware, health, issues, learn, quality, telemetry
+from . import __version__, audio, audiocheck, classify, config, cpu, hardware, health, issues, learn, quality, telemetry
 from .db import ACTIVE
 from .encoders import SPECS, Candidate, candidates, fmt_q, rate_limit, video_args
 from .log import log
 from .redact import quote
-from .probe import TAG_MARKER, MediaInfo, previously_transcoded, probe
+from .probe import TAG_MARKER, MediaInfo, previously_transcoded, probe, unlabelled_wide_colour
 from .quality import whole
-from .tools import Cancelled, ErrorLines, Stalled, ToolError, run_ffmpeg
+from .tools import Cancelled, ErrorLines, Stalled, ToolError, Work, run_ffmpeg, working
 
 CODEC_NAMES = {"hevc": "hevc", "av1": "av1"}
+
+
+def spaced(spacing: int) -> str:
+    """A scoring spacing in words: "every frame", "every 3rd frame", "every 12th frame"."""
+    return "every frame" if spacing <= 1 else f"every {spacing}{'rd' if spacing == 3 else 'th'} frame"
 STALE_TAGS = ("BPS", "NUMBER_OF_BYTES", "NUMBER_OF_FRAMES", "DURATION", "_STATISTICS_WRITING_APP",
               "_STATISTICS_WRITING_DATE_UTC", "_STATISTICS_TAGS")
 
 
-# A sample 1%-low closer than this to the floor makes the file a close call: more samples are scored
-# before a long encode, and the full-file check is not left at the selected coverage.
-CLOSE_CALL_MARGIN = 1.0
-# Close calls and retries are scored on every 3rd frame first. That result stands when the mean and
-# the 1% low are both at least this far from their limits, or one of them is below its limit by more
-# than this; anything nearer is settled by every frame. On a public 720p film every 3rd frame read the
-# 1% low within 0.07 of every frame, and within 0.19 on 95% of excerpts of 3 to 6 minutes (worst 0.24),
-# which is also why files under FIRST_PASS_MIN_SECONDS keep every frame. Not yet measured on NVENC
-# output: the Test bench records both results whenever every frame is scored (docs/tuning.md).
+# The whole-file quality check. With verification coverage on "Automatic", a file of ten minutes or
+# more is first scored at the widest spacing (every 12th, 6th or 3rd frame) that still scores 10,000
+# frames (quality.spacing_for). A result at every 6th or 12th frame that is within WIDE_PASS_MARGIN of
+# a limit is followed by every 3rd frame, which scores other frames; a result at every 3rd frame within
+# FIRST_PASS_MARGIN of a limit is settled by every frame. A result that is clear of both limits, or
+# clearly below one, stands. Shorter files keep every frame: it is cheap there, and on a 66-second
+# file every 3rd frame read the 1% low 0.89 and 1.44 lower than every frame.
+# What the numbers rest on (docs/tuning.md): on a public 720p film every 3rd frame read the 1% low
+# within 0.07 of every frame and within 0.19 on 95% of excerpts of 3 to 6 minutes (worst 0.24); every
+# 6th and 12th frame were measured on that one film only (within 0.15 to 0.21), with a CPU encoder.
+# No whole-file result of the owner's own runs has yet fallen within 0.2 of a limit, so both margins
+# are provisional: the Test bench records what every spacing would have said whenever every frame is
+# scored (detail.coverage_check).
 FIRST_PASS_SUBSAMPLE = 3
 FIRST_PASS_MARGIN = 0.2
+WIDE_PASS_MARGIN = 0.3
 FIRST_PASS_MIN_SECONDS = 600
-# Before a file at least this long is encoded on a close call, EXTRA_SAMPLES other samples are scored
-# at the chosen setting and the setting is lowered if they miss. A missed full encode of a long file
-# costs far more than the few minutes this takes (two 2160p films lost about 2 hours each).
+# Before a file at least this long is encoded with a sample 1% low less than EXTRA_SAMPLE_MARGIN
+# above the floor, EXTRA_SAMPLES other samples are scored at the chosen setting and the setting is
+# lowered if they miss. A missed full encode of a long file costs far more than the few minutes this
+# takes (two 2160p films lost about 2 hours each). The margin was 1.0 until 0.8.0. In the 0.7.0 run
+# the samples read the 1% low up to 2.12 above the whole file, a film with 1.86 of margin missed the
+# floor by 0.26, and files 2.3 and 3.1 above the floor passed without the step, hence 2.0. Rests on
+# four files with extra samples and a whole-file result (docs/tuning.md).
 LONG_FILE_SECONDS = 1800
+EXTRA_SAMPLE_MARGIN = 2.0
 EXTRA_SAMPLES = 25
 EXTRA_ROUNDS = 3
 # Free space asked for in the output folder before an encode starts while other outputs wait there:
@@ -85,16 +100,12 @@ def check_supported(info: MediaInfo, s: dict, test: bool = False) -> None:
         raise Skip(f"The picture size could not be read from the file (it states {info.width}x{info.height}), so it cannot be converted; original kept")
     if info.converted_by and not test:
         raise Skip(f"Already converted by MediaConverter {info.converted_by}")
-    if info.hdr != "sdr" and s.get("hdr_sources", "skip") != "convert":
+    if info.hdr != "sdr":
+        # Not a setting: the quality measure (VMAF) is built on SDR, so an HDR result could not be trusted.
         raise Skip(f"{HDR_NAMES.get(info.hdr, 'HDR')} source; HDR is not converted, because the quality measure is not proven for HDR. Original kept")
-    if dynamic.present(info):
-        kind = dynamic.describe(info)
-        if s["dynamic_hdr"] != "carry":
-            raise Skip(f"{kind} source; original kept so the dynamic metadata is not lost. "
-                       f"Converting these files can be turned on in Settings")
-        reason = dynamic.unsupported(info, codec)
-        if reason:
-            raise Skip(f"{reason}; original kept")
+    if unlabelled_wide_colour(info):
+        raise Skip("10-bit 2160p video labelled BT.2020 without a transfer label: it may be HDR that is not labelled, "
+                   "and HDR is not converted. Original kept")
     if info.interlaced:
         raise Skip("Interlaced video is not supported yet")
     if info.bit_depth > 10:
@@ -131,7 +142,7 @@ def purge_leftovers(db) -> int:
     A job normally removes its own work folder and unfinished output when it ends. A
     container restart or crash in the middle of a job skips that, so the next start does it:
     every work folder under the temp folder, and the unfinished output of each job that was
-    running, with the intermediate files beside it. Returns the number of items removed.
+    running, with the audio file beside it. Returns the number of items removed.
     """
     removed = 0
     try:
@@ -154,9 +165,6 @@ def purge_leftovers(db) -> int:
             if os.path.isfile(path):
                 os.remove(path)
                 removed += 1
-        if os.path.isdir(temp + ".dyn"):
-            shutil.rmtree(temp + ".dyn", ignore_errors=True)
-            removed += 1
     if removed:
         log.info("Startup: removed %d leftover temp item(s) from an interrupted run", removed)
     return removed
@@ -184,6 +192,15 @@ class Pipeline:
         self.job = job
         self.s = {**settings, **{k: v for k, v in job["options"].items() if k in config.DEFAULTS}}
         self.cancel = cancel
+        # The CPU limit in Settings is the ceiling for every job: a job's own value (a test profile's run, a
+        # watch folder) may lower it and never raise it, whatever was saved when the job was queued.
+        total = len(cpu.available())
+        saved = int(settings.get("cpu_limit_pct", 0) or 0)
+        if cpu.threads_for(int(self.s.get("cpu_limit_pct", 0) or 0), total) > cpu.threads_for(saved, total):
+            self.s["cpu_limit_pct"] = saved
+        # This job's processes: the CPUs they may use under its settings, and the handle a pause stops them by (tools.Work).
+        self.work = Work(cpu.limits(self.s), f"job {job['id']}")
+        self._rate_mark: tuple[float, float, float] | None = None   # see _stage_progress
         # Test jobs measure and report. They never write to the library, the ledger or the savings totals.
         self.test = job.get("kind") == "test"
         self.test_full = self.test and job["options"].get("test_depth") == "full"
@@ -193,17 +210,16 @@ class Pipeline:
         self.workdir = os.path.join(config.TEMP_DIR, f"job_{job['id']}")
         self.temp_out = ""
         self._last_write = 0.0
-        self._carried: dynamic.Carried | None = None  # Dolby Vision / HDR10+ metadata lifted from the source
         self._results: list[quality.SearchResult] = []   # every search of this job, for choosing a retry
         self._decoded_frames = 0                         # pictures the last full encode was given: what the source decodes to
+        self._encoded_packets = 0                        # video frames in the last full encode's output, from its packet listing
         self._out_rates: dict = {}                       # average and peak bitrate of the last full encode's video
         self._extra_stats = True                         # write per-packet figures during a full encode (switched off if the tool refuses)
         self._held_back: list[tuple] = []                # handled warnings: listed as issues only if the job does not finish
         self._audio_rows: list[dict] = []                # verification rows of the converted audio tracks
         self._audio_stats: dict[int, str] = {}           # packet listing of each converted audio track from the last full encode
         self._convert_audio: set[int] = set()            # audio tracks that cannot be copied and are packed as FLAC instead
-        self._trial_state = {"method": "separate" if self.s.get("sample_method") == "separate" else "combined",
-                             "on_fallback": self._sampling_fell_back}
+        self._trial_state = {"method": "combined", "on_fallback": self._sampling_fell_back}
 
     # issues and warnings ------------------------------------------------------
     def issue(self, kind: str, message: str, data: dict | None = None) -> None:
@@ -235,13 +251,17 @@ class Pipeline:
         Steps of different files overlap, so the load is the whole machine's; the start and end
         times say which steps ran side by side.
         """
-        start = time.time()
+        start, paused_before = time.time(), self.work.paused_seconds()
         entry = {"step": name, "start": round(start, 1), **facts}
         try:
             yield entry
         finally:
-            end = time.time()
-            entry.update(end=round(end, 1), seconds=round(end - start, 1), **telemetry.average(start, end))
+            end, paused = time.time(), self.work.paused_seconds() - paused_before
+            # Time the job stood paused is not time the step took. The load averages still cover the
+            # whole span, so a paused step says how long it was paused.
+            entry.update(end=round(end, 1), seconds=round(max(0.0, end - start - paused), 1), **telemetry.average(start, end))
+            if paused >= 0.05:
+                entry["paused_seconds"] = round(paused, 1)
             self.detail.setdefault("timing", {}).setdefault("steps", []).append(entry)
 
     def _sampling_fell_back(self, reason: str) -> None:
@@ -269,6 +289,18 @@ class Pipeline:
         self.db.update_job(self.job["id"], **fields)
 
     def _stage_progress(self, fraction: float, fps: float, speed: float):
+        paused, now = self.work.paused_seconds(), time.monotonic()
+        mark = self._rate_mark
+        if mark is None or fraction < mark[2]:      # a new ffmpeg run starts its averages again
+            mark = (now, paused, fraction)
+        self._rate_mark = (mark[0], mark[1], fraction)
+        stood = paused - mark[1]
+        if stood > 0:
+            # ffmpeg averages over its whole run, the time it stood paused included. Take that time out,
+            # or the speed and the time left would stay wrong long after a resume.
+            ran = now - mark[0]
+            if ran - stood > 1:
+                fps, speed = fps * ran / (ran - stood), speed * ran / (ran - stood)
         self.detail["live"] = {"fps": round(fps, 1), "speed": round(speed, 2)}
         self.report(progress=fraction, force=False)
 
@@ -278,7 +310,8 @@ class Pipeline:
         log.info("Job %d started%s: %s", job_id, " (test)" if self.test else "", quote(self.job["path"]))
         try:
             os.makedirs(self.workdir, exist_ok=True)
-            self._run()
+            with working(self.work):
+                self._run()
         except Skip as exc:
             if self.remember:
                 self.db.ledger_put(self.job["path"], "kept", str(exc), __version__)
@@ -307,8 +340,6 @@ class Pipeline:
             shutil.rmtree(self.workdir, ignore_errors=True)
             if self.temp_out and os.path.exists(self.temp_out):
                 os.remove(self.temp_out)
-            if self.temp_out:
-                shutil.rmtree(self.temp_out + ".dyn", ignore_errors=True)
             done = self.db.get_job(job_id) or {}
             if done.get("status") == "done":
                 try:  # this file ran clean: close what earlier runs of it recorded
@@ -337,8 +368,12 @@ class Pipeline:
         if s["hw_decode"]:
             tested = hardware.gpu_decode()
             info.gpu_decode, info.gpu_measure = tested["available"], tested["measure"]
+            info.gpu_select = tested["measure"] and tested.get("select", False)
+            info.gpu_frames = tested["available"] and bool(tested.get("frames", {}).get(10 if info.bit_depth >= 10 else 8))
             if tested["applicable"]:
-                self.detail["decode"] = {"encode": "GPU" if info.gpu_decode else "CPU", "measure": "GPU" if info.gpu_measure else "CPU", "self_test": tested["detail"]}
+                self.detail["decode"] = {"encode": "GPU" if info.gpu_decode else "CPU", "measure": "GPU" if info.gpu_measure else "CPU",
+                                         "select_on_gpu": info.gpu_select, "encode_frames": "kept on the GPU" if info.gpu_frames else "through memory",
+                                         "self_test": tested["detail"]}
         if s["source_check"] in ("quick", "thorough") and not self.test:
             self.report("analyzing", 0, "Checking the source for damage" + (" (full decode)" if s["source_check"] == "thorough" else ""))
             report = health.check(info, s["source_check"], self.cancel, self._stage_progress)
@@ -420,8 +455,6 @@ class Pipeline:
             self.detail.setdefault("timing", {})["search_seconds"] = round(time.time() - started, 1)
             if best is None:
                 continue
-            if self.test and self.job["options"].get("test_compare"):
-                self._compare_methods(encoder, samples, info, animation)
             predicted_video = src_video_bytes * best.sample_bytes / sample_bytes
             predicted_total = max(0.0, info.size - src_video_bytes + predicted_video - audio_saved)
             saving = 100 * (1 - predicted_total / info.size)
@@ -761,14 +794,10 @@ class Pipeline:
         target, floor = s["vmaf_target"] + s["sample_margin"], s["vmaf_floor"]
         cands = candidates(encoder, s["search_depth"], animation, s.get("nvenc_preset", ""))
         label = SPECS[encoder].label
-        fine = False
-        if s.get("half_steps", True):
-            tested = hardware.half_steps(encoder)
-            fine = tested["usable"]
-            self.detail["quality_step"] = {"encoder": encoder, "step": 0.5 if fine else 1, "test": tested["detail"]}
-            log.info("Job %d: quality steps of %s with %s (%s)", self.job["id"], "0.5" if fine else "1", label, tested["detail"])
-        else:
-            self.detail["quality_step"] = {"encoder": encoder, "step": 1, "test": "half steps are switched off in the settings"}
+        tested = hardware.half_steps(encoder)   # decided by a test at start-up, per encoder
+        fine = tested["usable"]
+        self.detail["quality_step"] = {"encoder": encoder, "step": 0.5 if fine else 1, "test": tested["detail"]}
+        log.info("Job %d: quality steps of %s with %s (%s)", self.job["id"], "0.5" if fine else "1", label, tested["detail"])
         limit = rate_limit(info, self.test) if SPECS[encoder].vendor == "nvidia" else None
         if limit:
             self.detail["rate_limit"] = limit
@@ -872,41 +901,6 @@ class Pipeline:
                  "so the whole file decides", self.job["id"], margin, fmt_q(trial.q), trial.score.mean, trial.score.p1)
         return replace(result, q=trial.q, score=trial.score, sample_bytes=trial.bytes)
 
-    def _compare_methods(self, encoder: str, samples: list[quality.Sample], info: MediaInfo, animation: bool) -> None:
-        """Test bench: search the same samples again with other encoder presets and with the other sample method.
-
-        Every variant looks for its own smallest setting that meets the target, so the rows compare
-        size and time at equal quality. The first configuration only, and nothing is kept.
-        """
-        s = self.s
-        target, floor = s["vmaf_target"] + s["sample_margin"], s["vmaf_floor"]
-        fine = bool(self.detail.get("quality_step", {}).get("step") == 0.5)
-        own = s.get("nvenc_preset") or "p5"
-        variants = [(own, "combined"), (own, "separate")]
-        if SPECS[encoder].vendor == "nvidia":
-            variants += [(preset, "combined") for preset in ("p7", "p6", "p5") if preset != own]
-        rows = []
-        for number, (preset, method) in enumerate(variants):
-            cand = candidates(encoder, "fast", animation, preset)[0]
-            name = (f"preset {preset}, " if SPECS[encoder].vendor == "nvidia" else "") + ("one process per trial" if method == "combined" else "one process per sample")
-            self.report(progress=number / len(variants), message=f"Comparison {number + 1} of {len(variants)}: {name}")
-            state = {"method": method}
-            row = {"name": name, "preset": preset if SPECS[encoder].vendor == "nvidia" else "", "method": method}
-            try:
-                found = quality.search(samples, cand, info, self.workdir, target, floor, cancel=self.cancel, half_steps=fine,
-                                       state=state, measuring=True)
-                row.update(method_used=found.method, q=None if found.q is None else whole(found.q), sample_bytes=found.sample_bytes,
-                           vmaf=round(found.score.mean, 2) if found.score else None, p1=round(found.score.p1, 2) if found.score else None,
-                           trials=len(found.trials), seconds=round(found.seconds, 1), ceiling=found.ceiling,
-                           **({"fallback": state["fallback"]} if state.get("fallback") else {}))
-            except Stalled:
-                raise
-            except ToolError as exc:
-                row["error"] = (exc.stderr or str(exc)).splitlines()[-3:]
-            rows.append(row)
-            self.detail["comparison"] = rows
-        self.report(progress=1, message="Comparison finished")
-
     def _temp_path(self, dest: str) -> str:
         os.makedirs(os.path.dirname(dest), exist_ok=True)
         return temp_name(dest)
@@ -939,21 +933,10 @@ class Pipeline:
             spec = cand.spec
             tried.add((cand.label, float(q)))
             self._take_encode_place(again=attempt > 1)
-            if dynamic.present(info) and self._carried is None:
-                # Read once, before the first full encode: if it cannot be read there is no point encoding.
-                self.report("analyzing", 0, f"Reading {dynamic.describe(info)} metadata from the source")
-                self._carried = dynamic.extract(info, os.path.join(self.workdir, "dynamic"), self.cancel)
-                self.detail["dynamic_hdr"] = {"kind": dynamic.describe(info), "dolby_vision_frames": self._carried.rpu_frames,
-                                              "hdr10plus_frames": self._carried.hdr10plus_frames}
             self.report("encoding", 0, f"Encoding with {spec.label}, {cand.label}, q {fmt_q(q)} (attempt {attempt})")
             with self._step("encode", attempt=attempt) as encoded:
                 self._encode_full(info, cand, q, plan)
             took_audio = self._confirm_audio(info, plan)
-            if self._carried is not None:
-                t2 = time.time()
-                self.report("encoding", 1, f"Putting the {dynamic.describe(info)} metadata into the encoded video")
-                dynamic.inject(self.temp_out, self._carried, self.cancel)
-                self.detail.setdefault("timing", {})["metadata_seconds"] = round(time.time() - t2, 1)
             self.report("encoding", 1, "Encoded")
             self._take_verify_place()
             t3 = time.time()
@@ -1094,23 +1077,23 @@ class Pipeline:
                 os.remove(fixed)
 
     def _extra_samples(self, info: MediaInfo, best):
-        """Before a long encode on a close call: score more samples at the chosen setting and lower it if they miss.
+        """Before a long encode of a file at risk: score more samples at the chosen setting and lower it if they miss.
 
         Returns the result to encode with (the same one when the samples agree, or nothing was
         checked), or None when no setting within reach met the target on the further samples.
         """
         s = self.s
         target, floor = float(s["vmaf_target"]), float(s["vmaf_floor"])
-        close = best.score.p1 - floor < CLOSE_CALL_MARGIN
+        close = best.score.p1 - floor < EXTRA_SAMPLE_MARGIN
         if info.duration < LONG_FILE_SECONDS or not (close or self._margin_missed):
             return best
-        why = (f"the sample 1% low ({best.score.p1:.2f}) is within {CLOSE_CALL_MARGIN:g} of the floor" if close
+        why = (f"the sample 1% low ({best.score.p1:.2f}) is less than {EXTRA_SAMPLE_MARGIN:g} above the floor" if close
                else "the samples reached the target without its margin")
         cand, q = best.candidate, best.q
         record = {"reason": why, "samples": 0, "rounds": []}
         self.detail["extra_samples"] = record
         with self._step("extra_samples"):
-            self.report("sampling", 0, f"A long file and a close call ({why}): cutting {EXTRA_SAMPLES} more samples before the encode")
+            self.report("sampling", 0, f"A long file at risk ({why}): cutting {EXTRA_SAMPLES} more samples before the encode")
             more = quality.extract_samples(info, self.workdir, EXTRA_SAMPLES, float(s["sample_seconds"]), cancel=self.cancel, prefix="extra",
                                            on_sample=lambda done, count: self.report(progress=0.2 * done / count, force=False))
             record["samples"] = len(more)
@@ -1146,53 +1129,30 @@ class Pipeline:
         record["q"] = None
         return None
 
-    def _coverage(self, info: MediaInfo, best, attempt: int) -> tuple[int, str, bool]:
-        """How many frames the full-file quality check scores, why, and whether every frame may have to follow.
+    def _coverage(self, info: MediaInfo) -> tuple[int, str]:
+        """The spacing of the first whole-file scoring pass, and the reason in words.
 
-        The search always picks the smallest output that still passes, so the chosen setting sits
-        close to a limit by design. When that limit is the worst-1% floor there is no margin, and a
-        tail statistic is the one that fewer frames estimate worst. Those files, and every retry,
-        used to be scored on every frame. Now they are scored on every 3rd frame first and on every
-        frame only when that result is within FIRST_PASS_MARGIN of a limit (see _verify); files
-        under ten minutes keep every frame, which is cheap there and where the estimate is weakest.
-        Files limited by the mean keep the sample margin and are checked at the selected coverage.
-        A selected coverage of every frame is always every frame.
+        A setting of every frame is always every frame, and so is a file under ten minutes. Any
+        other file starts at the widest spacing that still scores quality.MIN_SCORED frames; a
+        result near a limit is then scored again more densely (see _verify).
         """
-        sub = max(1, int(self.s["verify_subsample"]))
-        if sub == 1:
-            return 1, "every frame", False
-        chosen = f"every {sub}{'rd' if sub == 3 else 'th'} frame"
-        margin = best.score.p1 - float(self.s["vmaf_floor"])
-        if attempt > 1:
-            why = "retry after a failed quality check"
-        elif margin < CLOSE_CALL_MARGIN:
-            why = f"the sample 1% low was {best.score.p1:.2f}, within {CLOSE_CALL_MARGIN:g} of the floor"
-        elif self._margin_missed:
-            why = "the samples reached the target without its margin"
-        else:
-            return sub, chosen, False
+        if int(self.s["verify_subsample"]) == 1:
+            return 1, "every frame (your setting)"
         if info.duration < FIRST_PASS_MIN_SECONDS:
-            return 1, f"every frame: {why}, and the file is under {FIRST_PASS_MIN_SECONDS // 60} minutes (setting: {chosen})", False
-        return FIRST_PASS_SUBSAMPLE, f"every {FIRST_PASS_SUBSAMPLE}rd frame first: {why} (setting: {chosen})", True
-
-    @staticmethod
-    def _as_every_third(frames: list[float]) -> list[float]:
-        """What a pass on every 3rd frame would have scored, taken from the scores of every frame.
-
-        It follows the real pass: one frame in every DRIFT_PERIOD is left out, then every 3rd of
-        the rest is kept. The scores themselves come from the every-frame run, so this is the same
-        selection of frames, not a second measurement.
-        """
-        fed = [score for n, score in enumerate(frames) if n % quality.DRIFT_PERIOD != quality.DRIFT_PERIOD - 1]
-        return fed[::FIRST_PASS_SUBSAMPLE]
+            return 1, f"every frame: the file is under {FIRST_PASS_MIN_SECONDS // 60} minutes"
+        count = self._decoded_frames or info.frames
+        spacing = quality.spacing_for(count)
+        if quality.scored_count(count, spacing) >= quality.MIN_SCORED:
+            return spacing, f"{spaced(spacing)} first: the widest spacing that still scores {quality.MIN_SCORED:,} of the file's {count:,} frames"
+        return spacing, f"{spaced(spacing)} first: the file has {count:,} frames"
 
     def _verify(self, info: MediaInfo, plan: list[dict], best, attempt: int = 1):
         """Structural checks, then the whole-file quality check. Returns the checks, the score and the scoring passes."""
         s = self.s
         checks: list[dict] = []
         passes: list[dict] = []
-        sub, coverage, may_follow = self._coverage(info, best, attempt)
-        self.report("verifying", 0, f"Verifying output, {coverage.split(':')[0]}")
+        sub, coverage = self._coverage(info)
+        self.report("verifying", 0, f"Verifying output, {coverage.split(':')[0].split(' (')[0]}")
 
         def check(name: str, ok: bool, detail: str):
             checks.append({"name": name, "ok": bool(ok), "detail": detail})
@@ -1238,16 +1198,6 @@ class Pipeline:
         check("chapters", out.chapters == info.chapters, f"{out.chapters} of {info.chapters}")
         if info.excluded:
             check("tracks left out", True, "; ".join(self.detail.get("dropped_tracks", [])) + " (your setting for tracks a Matroska file cannot hold)")
-        if self._carried is not None:
-            if info.hdr == "dv":
-                check("Dolby Vision signalling", (out.hdr, out.dv_profile, out.dv_compat) == ("dv", info.dv_profile, info.dv_compat),
-                      f"profile {out.dv_profile}.{out.dv_compat}" if out.hdr == "dv" else "missing")
-            checks.extend(dynamic.verify(self.temp_out, self._carried, os.path.join(self.workdir, "dynamic"), self.cancel))
-        if info.hdr != "sdr":
-            check("HDR signalling", (out.color_transfer, out.color_primaries) == (info.color_transfer, info.color_primaries),
-                  f"{out.color_transfer}/{out.color_primaries}")
-            if info.has_static_hdr_metadata:
-                check("HDR10 metadata", out.has_static_hdr_metadata, "present" if out.has_static_hdr_metadata else "missing")
 
         score = None
         if all(c["ok"] for c in checks):  # only spend the time on a full comparison when the structure is right
@@ -1255,44 +1205,67 @@ class Pipeline:
             count = decoded or info.frames
 
             def scored(step: int) -> tuple[list[float], quality.Score]:
-                with self._step("score", attempt=attempt, frames="every frame" if step == 1 else f"every {step}rd frame" if step == 3 else f"every {step}th frame") as took:
+                note: dict = {}
+                with self._step("score", attempt=attempt, frames=spaced(step)) as took:
                     frames = quality.vmaf_frames(self.temp_out, info.path, info, self.workdir, subsample=step,
                                                  on_progress=self._stage_progress, cancel=self.cancel,
-                                                 duration=info.duration, ref_stream=str(info.v_index))
+                                                 duration=info.duration, ref_stream=str(info.v_index), note=note)
                     result = quality.pool(frames)
-                    took.update(vmaf=round(result.mean, 2), p1=round(result.p1, 2), frames_scored=len(frames))
-                passes.append({"subsample": step, "vmaf": round(result.mean, 2), "p1": round(result.p1, 2), "seconds": took["seconds"]})
+                    took.update(vmaf=round(result.mean, 2), p1=round(result.p1, 2), frames_scored=len(frames), **note)
+                if note.get("fallback"):
+                    log.info("Job %d: frames could not be selected on the GPU for this file (%s); they were selected after decoding",
+                             self.job["id"], note["fallback"])
+                passes.append({"subsample": step, "vmaf": round(result.mean, 2), "p1": round(result.p1, 2), "seconds": took["seconds"],
+                               "frames_scored": len(frames), **note})
                 return frames, result
 
+            def near(result: quality.Score, margin: float) -> bool:
+                """Too close to a limit for this spacing to decide: not clear of both, and not clearly below one."""
+                clear_pass = result.mean >= target + margin and result.p1 >= floor + margin
+                clear_miss = result.mean < target - margin or result.p1 < floor - margin
+                return not (clear_pass or clear_miss)
+
             frames, score = scored(sub)
-            if may_follow:
-                clear_pass = score.mean >= target + FIRST_PASS_MARGIN and score.p1 >= floor + FIRST_PASS_MARGIN
-                clear_miss = score.mean < target - FIRST_PASS_MARGIN or score.p1 < floor - FIRST_PASS_MARGIN
-                if clear_pass or clear_miss:
+            # Each denser pass follows only when the one before it could not decide.
+            for margin, wide, denser in ((WIDE_PASS_MARGIN, True, FIRST_PASS_SUBSAMPLE), (FIRST_PASS_MARGIN, False, 1)):
+                if sub == 1 or (sub > FIRST_PASS_SUBSAMPLE) != wide:
+                    continue
+                if not near(score, margin):
                     coverage += (f". That result stood: mean {score.mean:.2f} and 1% low {score.p1:.2f}, "
-                                 + (f"both at least {FIRST_PASS_MARGIN:g} above their limits" if clear_pass
-                                    else f"one of them more than {FIRST_PASS_MARGIN:g} below its limit"))
-                else:
-                    first = score
-                    self.report("verifying", 0, f"Verifying output, every frame: every {sub}rd frame gave mean {first.mean:.2f} and 1% low "
-                                                f"{first.p1:.2f}, within {FIRST_PASS_MARGIN:g} of a limit")
-                    sub = 1
-                    frames, score = scored(1)
-                    coverage += (f". Then every frame: the first result (mean {first.mean:.2f}, 1% low {first.p1:.2f}) was within "
-                                 f"{FIRST_PASS_MARGIN:g} of a limit")
+                                 + (f"both at least {margin:g} above their limits" if score.passes(target, floor)
+                                    else f"one of them more than {margin:g} below its limit"))
+                    break
+                before, was = score, sub
+                self.report("verifying", 0, f"Verifying output, {spaced(denser)}: {spaced(was)} gave mean {before.mean:.2f} and 1% low "
+                                            f"{before.p1:.2f}, within {margin:g} of a limit")
+                sub = denser
+                frames, score = scored(denser)
+                coverage += (f". Then {spaced(denser)}: the result at {spaced(was)} (mean {before.mean:.2f}, 1% low {before.p1:.2f}) "
+                             f"was within {margin:g} of a limit")
             if sub == 1 and len(frames) >= 300:
-                # Free with every frame scored: what every 3rd frame would have said, to hold the rule above against real files.
-                third = quality.pool(self._as_every_third(frames))
-                self.detail.setdefault("coverage_check", []).append({
-                    "attempt": attempt, "every_frame": {"vmaf": round(score.mean, 3), "p1": round(score.p1, 3)},
-                    "every_3rd": {"vmaf": round(third.mean, 3), "p1": round(third.p1, 3), "from": "the every-frame scores"},
-                    **({"first_pass": passes[0]} if len(passes) > 1 else {})})
+                # Free with every frame scored: what each spacing would have said, to hold the rule above against real files.
+                record = {"attempt": attempt, "every_frame": {"vmaf": round(score.mean, 3), "p1": round(score.p1, 3)}}
+                for spacing, name in ((3, "every_3rd"), (6, "every_6th"), (12, "every_12th")):
+                    kept = quality.as_spaced(frames, spacing)
+                    if kept:
+                        pooled = quality.pool(kept)
+                        record[name] = {"vmaf": round(pooled.mean, 3), "p1": round(pooled.p1, 3), "frames": len(kept), "from": "the every-frame scores"}
+                if len(passes) > 1:
+                    record["first_pass"] = passes[0]
+                    record["earlier_passes"] = passes[:-1]
+                self.detail.setdefault("coverage_check", []).append(record)
             if count:
-                # Every frame is decoded and counted even when only some are scored.
-                got, expected = len(frames) * sub, quality.frames_fed(count, sub)
-                shown = got if sub == 1 else f"about {round(got * count / max(1, expected))}"
-                check("frame count", abs(got - expected) <= max(2 * sub, count * 0.002),
-                      f"{shown} scored vs {count} {'decoded from the source' if decoded else 'stated by the source'}")
+                # The scored frames are held against the number this spacing scores of a file with as many
+                # frames as the encoder was given: a picture missing on either side ends the scoring early.
+                got, expected = len(frames), quality.scored_count(count, sub)
+                shown = got if sub == 1 else f"{got} of the {expected} that {spaced(sub)} scores"
+                ok = abs(got - expected) <= max(2, expected * 0.002)
+                said = f"{shown} scored vs {count} {'decoded from the source' if decoded else 'stated by the source'}"
+                if self._encoded_packets:
+                    # And the encode's own figures, which do not depend on how many frames were scored.
+                    ok = ok and abs(self._encoded_packets - count) <= max(2, count * 0.002)
+                    said += f"; the output holds {self._encoded_packets} video frames"
+                check("frame count", ok, said)
                 if decoded and info.frames and not info.frames_derived and abs(info.frames - decoded) > max(2, decoded * 0.002):
                     self.warn("frame_mismatch", f"The file's header states {info.frames} frames, but it decodes to {decoded}. The decoded count was used.",
                               {"stated_frames": info.frames, "decoded_frames": decoded})
@@ -1312,10 +1285,9 @@ class Pipeline:
                            message=f"Test (full): verified, {saving:.0f}% saving at q {fmt_q(q)}, VMAF {score.mean:.1f}. Output discarded")
 
     def _encode_full(self, info: MediaInfo, cand: Candidate, q: float, plan: list[dict]) -> None:
-        va = video_args(cand, q, info, measuring=self.test)
         out_stats, src_stats = os.path.join(self.workdir, "encoded_packets.txt"), os.path.join(self.workdir, "source_packets.txt")
 
-        def command(stats: bool) -> list[str]:
+        def command(stats: bool, va) -> list[str]:
             cmd = [*va.pre_input, "-i", info.path, "-map", f"0:{info.v_index}", "-map", "0:a?", "-map", "0:s?", "-map", "0:t?",
                    *[x for spec_ in info.excluded for x in ("-map", "-" + spec_)],  # tracks left out on the owner's choice
                    "-map_metadata", "0", "-map_chapters", "0", "-ignore_unknown"]
@@ -1346,23 +1318,45 @@ class Pipeline:
                 cmd += ["-map", f"0:{info.v_index}", "-c", "copy", "-f", "framecrc", src_stats]
             return cmd
 
-        errors = ErrorLines()
-        self._out_rates = {}
+        self._out_rates, self._encoded_packets = {}, 0
         self._audio_stats = {a["position"]: os.path.join(self.workdir, f"audio_{a['position']}_encoded.packets")
                              for a in plan if a["action"] != "copy" and a.get("packets")}
+
+        def encode(va) -> tuple[dict, ErrorLines]:
+            errors = ErrorLines()
+            try:
+                return run_ffmpeg(command(self._extra_stats, va), duration=info.duration, on_progress=self._stage_progress,
+                                  cancel=self.cancel, errors=errors), errors
+            except Stalled:
+                raise
+            except ToolError as exc:
+                if not self._extra_stats or errors.position > 0 or info.gpu_frames:
+                    raise
+                # It failed before the first picture: perhaps this ffmpeg build refuses the extra figures. Once more without them.
+                log.warning("Job %d: the encode failed at once with the bitrate figures switched on (%s); trying without them",
+                            self.job["id"], ((exc.stderr or "").strip().splitlines() or [str(exc)])[-1][:200])
+                self._extra_stats = False
+                errors = ErrorLines()
+                return run_ffmpeg(command(False, va), duration=info.duration, on_progress=self._stage_progress,
+                                  cancel=self.cancel, errors=errors), errors
+
+        va = video_args(cand, q, info, measuring=self.test)
         try:
-            ran = run_ffmpeg(command(self._extra_stats), duration=info.duration, on_progress=self._stage_progress, cancel=self.cancel, errors=errors)
+            ran, errors = encode(va)
         except Stalled:
             raise
         except ToolError as exc:
-            if not self._extra_stats or errors.position > 0:
+            if not info.gpu_frames:
                 raise
-            # It failed before the first picture: perhaps this ffmpeg build refuses the extra figures. Once more without them.
-            log.warning("Job %d: the encode failed at once with the bitrate figures switched on (%s); trying without them",
-                        self.job["id"], ((exc.stderr or "").strip().splitlines() or [str(exc)])[-1][:200])
-            self._extra_stats = False
-            errors = ErrorLines()
-            ran = run_ffmpeg(command(False), duration=info.duration, on_progress=self._stage_progress, cancel=self.cancel, errors=errors)
+            # Frames kept on the GPU: a source this card cannot decode, or one that changes on the way, fails
+            # there. The path through memory handles those, and hands the encoder the same pictures.
+            why = ((exc.stderr or "").strip().splitlines() or [str(exc)])[-1][:200]
+            log.warning("Job %d: the encode with its frames kept on the GPU failed (%s); encoding again with the frames passed through memory",
+                        self.job["id"], why)
+            info.gpu_frames = False
+            self.detail.setdefault("decode", {})["encode_frames"] = f"through memory, after the encode on the GPU's own frames failed: {why}"
+            va = video_args(cand, q, info, measuring=self.test)
+            ran, errors = encode(va)
         self._decoded_frames = int(ran.get("frames") or 0)
         if ran.get("stalls"):
             self.warn("stall", "The full encode stopped making progress once and was started again; the second run finished.")
@@ -1382,6 +1376,7 @@ class Pipeline:
                     except (ValueError, IndexError):
                         continue
             self._out_rates = quality._profile(rows)
+            self._encoded_packets = len(rows)
             source_bytes = 0
             with open(src_stats, errors="replace") as fh:
                 for line in fh:  # "stream, dts, pts, duration, size, checksum"; lines beginning "#" describe the stream

@@ -20,27 +20,24 @@ DEFAULTS: dict = {
     "search_depth": "balanced",      # fast | balanced | extended | thorough
     "learned_start": True,           # begin the quality search where similar earlier files ended
     "sample_seconds": 6,
-    "sample_method": "combined",     # combined | separate: one encoder and one scoring process per trial, or one of each per sample
-    "half_steps": True,              # try half a step of the quality level where the encoder is shown to act on it
     "nvenc_preset": "p5",            # p5 | p6 | p7: speed against size on NVIDIA. p5 encodes 1.7 times as fast as p7 for about 2% more size (docs/tuning.md)
     "damaged_sources": "keep",       # keep | convert: what to do when the source's own data is damaged
     "min_savings_pct": 10.0,         # skip files whose predicted saving is below this
-    "verify_subsample": 1,           # score every Nth frame in the full-file check
+    "verify_subsample": 0,           # frames the full-file check scores: 0 = automatic (by the file's length), 1 = every frame
     "max_attempts": 3,               # full encodes per file before giving up
     "output_mode": "directory",      # directory | replace
     "output_dir": "/output",
     "backup_dir": "",                # replace mode: move originals here instead of deleting
     "hw_decode": True,               # decode on the NVIDIA GPU for encodes and quality measurement (used only if its self-test passes)
     "source_check": "off",           # off | quick | thorough: health check before a file is converted
+    "cpu_limit_pct": 0,              # share of the container's CPU threads video work may use, 1 to 100; 0 = no limit (vc/cpu.py)
+    "cpu_scoring_reserve": 8,        # CPUs of that share kept free of scoring and sample trials, for the encoder. Not offered in the
+                                     # UI: 8 is a first guess to be compared with 4 and 12 on real files (docs/tuning.md)
     "concurrency": 1,                # files analyzed (and their settings searched) at once. One file encodes and one is verified at a time
-    "lookahead": True,               # no longer used (0.7.0: analysis always runs ahead); kept so older settings files still import
     "unsupported_tracks": "skip",    # skip | convert | drop: an audio, subtitle or attachment track a Matroska file cannot hold as it is
     "queue_order": "added",          # added | savings (biggest expected saving first)
     "audio_mode": "copy",            # copy | auto | lossless | transparent
     "audio_offer_pct": 5.0,          # share of the file audio re-encoding must save: applied in auto mode, offered in copy mode
-    "hdr_sources": "skip",           # skip | convert: HDR10, HLG, Dolby Vision and HDR10+ sources. Not offered in the UI: the quality
-                                     # measure (VMAF) is trained on SDR and has not been shown to hold for HDR, so HDR is left alone
-    "dynamic_hdr": "skip",           # skip | carry: Dolby Vision and HDR10+ sources are left alone, or converted with the metadata carried across
     "content_override": "auto",      # auto | animation | live_action
     "skip_same_codec": False,        # skip every source already in the target codec
     "skip_transcoded": False,        # skip sources that an earlier lossy transcode produced (ENCODER tag)
@@ -59,17 +56,16 @@ DEFAULTS: dict = {
 CHOICES: dict = {
     "codec": ("hevc", "av1"), "hardware": ("auto", "nvidia", "intel", "vaapi", "cpu"),
     "search_depth": ("fast", "balanced", "extended", "thorough"), "damaged_sources": ("keep", "convert"),
-    "sample_method": ("combined", "separate"), "nvenc_preset": ("p5", "p6", "p7"),
+    "nvenc_preset": ("p5", "p6", "p7"),
     "unsupported_tracks": ("skip", "convert", "drop"),
     "output_mode": ("directory", "replace"), "source_check": ("off", "quick", "thorough"),
     "queue_order": ("added", "savings"), "audio_mode": ("copy", "auto", "lossless", "transparent"),
-    "hdr_sources": ("skip", "convert"), "dynamic_hdr": ("skip", "carry"),
     "content_override": ("auto", "animation", "live_action"), "theme": ("system", "dark", "light"),
 }
 RANGES: dict = {
     "vmaf_target": (0, 100), "vmaf_floor": (0, 100), "sample_margin": (0, 10), "sample_seconds": (1, 60),
-    "min_savings_pct": (0, 100), "verify_subsample": (1, 30), "max_attempts": (1, 10), "concurrency": (1, 16),
-    "audio_offer_pct": (0, 100), "same_codec_min_bpp": (0, 10), "log_max_mb": (0, 100000), "log_max_days": (0, 3650),
+    "min_savings_pct": (0, 100), "verify_subsample": (0, 30), "max_attempts": (1, 10), "concurrency": (1, 16),
+    "audio_offer_pct": (0, 100), "same_codec_min_bpp": (0, 10), "cpu_limit_pct": (0, 100), "cpu_scoring_reserve": (0, 64), "log_max_mb": (0, 100000), "log_max_days": (0, 3650),
 }
 TIMES = ("schedule_start", "schedule_end")
 
@@ -90,6 +86,17 @@ def job_options(options: dict, admin: bool = False) -> dict:
         raise ValueError("options must be an object")
     keep = DEFAULTS if admin else JOB_OPTIONS
     return {key: clean_setting(key, value) for key, value in options.items() if key in keep}
+
+
+def carried_over(key: str, value):
+    """A value stored or exported by an older version, as this version understands it.
+
+    Verification coverage used to be a spacing (1, 3 or 5). The spacing now follows the file's
+    length, so every choice other than "every frame" becomes "automatic".
+    """
+    if key == "verify_subsample" and value not in (0, 1):
+        return 0
+    return value
 
 
 def clean_setting(key: str, value):
@@ -118,7 +125,7 @@ def clean_setting(key: str, value):
         if isinstance(default, int):
             if number != int(number):
                 raise ValueError(f"{key} must be a whole number")
-            return int(number)
+            return carried_over(key, int(number))
         return number
     if not isinstance(value, str):
         raise ValueError(f"{key} must be text")

@@ -105,16 +105,23 @@ def test_test_jobs_measure_without_touching_anything(env):
     assert len(db.list_jobs(kind="test")) == 2
 
 
-def test_automatic_audio_and_partial_verification(env):
+def test_automatic_audio_and_partial_verification(env, monkeypatch):
+    """What it tests: a whole conversion whose verification scores a spaced pass (groups of three, every 12th frame)
+    on real video, together with automatic audio. The clip is short, so the limits that keep short files on every
+    frame are lowered for this test; the rule itself is tested in test_verification_passes.py."""
     src, out, _ = env
+    from vc import pipeline, quality
     from vc.probe import probe
-    # The low floor leaves a wide margin, so the selected coverage is used instead of being overridden.
+    monkeypatch.setattr(pipeline, "FIRST_PASS_MIN_SECONDS", 0)
+    monkeypatch.setattr(quality, "MIN_SCORED", 30)
+    # The low floor leaves a wide margin, so the first pass stands and no denser pass follows.
     _, job = run_job(src, {"output_dir": str(out), "audio_mode": "auto", "audio_offer_pct": 0.01,
-                           "verify_subsample": 3, "vmaf_floor": 60.0})
+                           "verify_subsample": 0, "vmaf_floor": 60.0})
     assert job["status"] == "done", job["message"]
     checks = {c["name"]: c for c in job["detail"]["checks"]}
     assert all(c["ok"] for c in checks.values()), checks
-    assert checks["quality coverage"]["detail"] == "every 3rd frame"
+    assert checks["quality coverage"]["detail"].startswith("every 12th frame"), checks["quality coverage"]
+    assert "the output holds" in checks["frame count"]["detail"], "the frame count covers the whole file whatever was scored"
     # The FLAC track's bitrate is not stated in the file, so it had to be measured to plan anything.
     assert [a["action"] for a in job["detail"]["audio_plan"]] == ["opus", "copy"]
     assert "re-encoded" in job["detail"]["audio_note"]

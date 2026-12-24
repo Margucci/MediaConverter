@@ -9,7 +9,7 @@ from . import config, learn, scanner
 from .log import log
 from .pipeline import Failed, HealthCheck, Pipeline, Skip, check_supported, purge_leftovers
 from .probe import probe
-from .tools import Cancelled
+from .tools import Cancelled, Work
 
 # How many analyzed files may wait for the encoder, and how many finished encodes may wait for
 # verification. One file encodes and one is verified at a time; a stage pauses when the line after
@@ -18,7 +18,7 @@ ENCODE_QUEUE = 5
 VERIFY_QUEUE = 5
 
 # Settings that decide whether a waiting file would be skipped outright. A change makes the queue look again.
-ESTIMATE_BASIS = ("codec", "dynamic_hdr", "skip_transcoded", "skip_same_codec", "same_codec_min_bpp")
+ESTIMATE_BASIS = ("codec", "skip_transcoded", "skip_same_codec", "same_codec_min_bpp")
 
 
 def look(job: dict, settings: dict) -> dict:
@@ -56,6 +56,7 @@ class Manager:
         self._stop = threading.Event()
         self._lock = threading.Lock()
         self._running: dict[int, threading.Event] = {}  # job id -> cancel event
+        self._works: dict[int, Work] = {}               # job id -> its processes, for pause and resume
         # Where each running job is: "search" (analysis and the sample search), "encode_wait", "encode",
         # "verify_wait" or "verify". A job is in "search" until it asks for the encoder.
         self._stage: dict[int, str] = {}
@@ -87,18 +88,50 @@ class Manager:
         with self._lock:
             for event in self._running.values():
                 event.set()
+            works = list(self._works.values())
+        for work in works:
+            work.resume()   # a stopped process cannot end; let it run so it can be stopped for good
 
     def cancel(self, job_id: int) -> bool:
         with self._lock:
-            event = self._running.get(job_id)
+            event, work = self._running.get(job_id), self._works.get(job_id)
         if event:
             event.set()
+            if work:
+                work.resume()   # a paused job is let go first, or its processes could not act on the cancel
             return True
         job = self.db.get_job(job_id)
         if job and job["status"] == "queued":
             self.db.update_job(job_id, status="cancelled", message="Cancelled", finished=time.time())
             return True
         return False
+
+    def pause(self, job_id: int) -> bool:
+        """Stop this file's processes where they are. It keeps its place, so files behind it at the same step wait.
+
+        False when the file is not running. Nothing is written anywhere: a restart forgets the pause,
+        as it forgets the work in progress.
+        """
+        with self._lock:
+            work = self._works.get(job_id)
+        if work is None:
+            return False
+        if work.pause():
+            log.info("Job %d paused", job_id)
+        return True
+
+    def resume(self, job_id: int) -> bool:
+        with self._lock:
+            work = self._works.get(job_id)
+        if work is None:
+            return False
+        if work.resume():
+            log.info("Job %d resumed after %.0f s paused in total", job_id, work.paused_seconds())
+        return True
+
+    def paused_ids(self) -> list[int]:
+        with self._lock:
+            return [job_id for job_id, work in self._works.items() if work.paused]
 
     def running_ids(self) -> list[int]:
         with self._lock:
@@ -250,8 +283,10 @@ class Manager:
 
     def _run_job(self, job: dict, settings: dict, cancel: threading.Event) -> None:
         try:
-            runner = HealthCheck if job.get("kind") == "check" else Pipeline
-            runner(self.db, job, settings, cancel, stages=self).run()
+            runner = (HealthCheck if job.get("kind") == "check" else Pipeline)(self.db, job, settings, cancel, stages=self)
+            with self._lock:
+                self._works[job["id"]] = runner.work
+            runner.run()
         except Exception as exc:
             log.exception("Job %d stopped by an internal error", job["id"])
             self.db.update_job(job["id"], status="failed", message=f"internal error: {exc!r}", finished=time.time())
@@ -263,4 +298,5 @@ class Manager:
                     self.db.update_job(job["id"], status="queued", progress=0, message="", finished=None)
             with self._lock:
                 self._running.pop(job["id"], None)
+                self._works.pop(job["id"], None)
                 self._stage.pop(job["id"], None)

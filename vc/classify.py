@@ -32,7 +32,7 @@ import re
 import subprocess
 
 from .probe import MediaInfo
-from .tools import FFMPEG
+from .tools import FFMPEG, run
 
 W, H = 320, 180
 FLAT_SURE = 0.42    # at or above: animation on flat colour alone (1080p and below)
@@ -42,7 +42,6 @@ HELD_DIFF = 0.35    # mean difference, in 8-bit levels, under which two frames a
 HINT_ALLOWANCE = 0.10
 PAIRS = 4           # consecutive frame pairs read at each point
 PATH_HINT = re.compile(r"(anime|animation|animated|cartoon)", re.I)
-FLAT_THRESHOLD = FLAT_SURE  # kept for callers that name the old constant
 
 
 def flat_ratio(frame: bytes) -> float | None:
@@ -101,10 +100,10 @@ def measure(info: MediaInfo, points: int = 16) -> dict:
     for i in range(points):
         t = info.duration * (0.08 + 0.84 * (i + 0.5) / points)
         try:
-            proc = subprocess.run(
+            proc = run(
                 [FFMPEG, "-v", "error", "-nostdin", "-ss", f"{t:.2f}", "-i", info.path, "-map", f"0:{info.v_index}",
                  "-frames:v", str(PAIRS + 1), "-vf", graph, "-f", "rawvideo", "-"],
-                capture_output=True, timeout=120)
+                timeout=120, text=False, check=False)
         except subprocess.TimeoutExpired:
             continue
         data = proc.stdout

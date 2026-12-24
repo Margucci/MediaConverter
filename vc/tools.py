@@ -1,12 +1,19 @@
-"""Locations of external binaries and a small subprocess helper."""
+"""Locations of external binaries, and how every process of a job is started, limited, paused and stopped."""
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import logging
 import os
 import shutil
+import signal
 import subprocess
 import tempfile
+import threading
 import time
+import weakref
+
+from . import cpu
 
 _log = logging.getLogger("mediaconverter")
 TAIL_LINES = 40  # lines of a failed tool's output that are kept for the job and the log
@@ -16,13 +23,6 @@ FFPROBE = os.environ.get("VC_FFPROBE", "ffprobe")
 # Quality measurement may use a different ffmpeg build: the hardware-enabled
 # build in the image has no libvmaf, so a second static build provides it.
 FFMPEG_VMAF = os.environ.get("VC_FFMPEG_VMAF", FFMPEG)
-# Dolby Vision and HDR10+ metadata is carried across an encode with these. All optional:
-# without them such sources are left alone.
-DOVI_TOOL = os.environ.get("VC_DOVI_TOOL", "dovi_tool")
-HDR10PLUS_TOOL = os.environ.get("VC_HDR10PLUS_TOOL", "hdr10plus_tool")
-MKVMERGE = os.environ.get("VC_MKVMERGE", "mkvmerge")
-MKVEXTRACT = os.environ.get("VC_MKVEXTRACT", "mkvextract")
-MKVPROPEDIT = os.environ.get("VC_MKVPROPEDIT", "mkvpropedit")
 
 
 def installed(binary: str) -> bool:
@@ -35,82 +35,207 @@ class ToolError(RuntimeError):
         self.stderr = stderr
 
 
-def run(cmd: list[str], timeout: float | None = None) -> subprocess.CompletedProcess:
-    """Run a command, raising ToolError with the tail of stderr on failure."""
-    proc = subprocess.run(cmd, capture_output=True, text=True, errors="replace", timeout=timeout)
-    if proc.returncode != 0:
-        tail = "\n".join(proc.stderr.strip().splitlines()[-TAIL_LINES:])
-        raise ToolError(f"{cmd[0]} exited with code {proc.returncode}", tail)
-    return proc
-
-
 class Cancelled(Exception):
     pass
 
 
-def _tail(stream) -> str:
-    stream.seek(0)
-    # Progress bars redraw one line with carriage returns; keep what a terminal would show last.
-    lines = [line.split("\r")[-1] for line in stream.read().strip().splitlines()]
-    return "\n".join(line for line in lines if line.strip())[-4000:].strip()
+# Work: one job's hold on its processes ------------------------------------------------------
+#
+# Every process started for a job goes through spawn(). That is the one place where the CPU limit
+# is applied (the child inherits the CPUs its starting thread is pinned to), where a paused job
+# waits before it starts anything new, and where the process is noted so that a pause can stop it
+# and a resume can let it go on. Work that belongs to no job (self-tests at start-up, a Test bench
+# scan) uses the limits of the saved settings and cannot be paused.
+
+_work: contextvars.ContextVar["Work | None"] = contextvars.ContextVar("vc_work", default=None)
+_default_limits: cpu.Limits | None = None
+_scoring: "weakref.WeakSet[Work]" = weakref.WeakSet()   # works that have started a scoring process
+_scoring_lock = threading.Lock()
 
 
-def _wait(procs: list[subprocess.Popen], cancel) -> None:
-    """Wait for every process, stopping them all when cancel is set."""
-    try:
-        while any(p.poll() is None for p in procs):
+def configure(settings: dict) -> cpu.Limits:
+    """Take the CPU limit from the saved settings for work that belongs to no job. Called at start-up and on every change."""
+    global _default_limits
+    _default_limits = cpu.limits(settings)
+    return _default_limits
+
+
+class Work:
+    """The processes of one job: which CPUs they may use, and whether they are paused."""
+
+    def __init__(self, limits: cpu.Limits | None = None, label: str = ""):
+        self.limits, self.label = limits, label
+        self._lock = threading.Lock()
+        self._procs: list[tuple[subprocess.Popen, bool]] = []   # (process, is scoring)
+        self._go = threading.Event()
+        self._go.set()
+        self._paused_at: float | None = None
+        self._paused_total = 0.0
+
+    @property
+    def paused(self) -> bool:
+        return not self._go.is_set()
+
+    def paused_seconds(self) -> float:
+        """Time spent paused so far, the present pause included. Steps subtract it from their own time."""
+        with self._lock:
+            return self._paused_total + (time.monotonic() - self._paused_at if self._paused_at is not None else 0.0)
+
+    def _signal(self, sig: int) -> None:
+        for proc, _ in self._procs:
+            if proc.poll() is None:
+                try:
+                    os.kill(proc.pid, sig)
+                except OSError:
+                    pass  # it ended in between
+
+    def pause(self) -> bool:
+        """Stop every running process where it is. They keep their memory, their files and their GPU session."""
+        with self._lock:
+            if self._paused_at is not None:
+                return False
+            self._paused_at = time.monotonic()
+            self._go.clear()
+            self._signal(signal.SIGSTOP)
+            return True
+
+    def resume(self) -> bool:
+        with self._lock:
+            if self._paused_at is None:
+                return False
+            self._paused_total += time.monotonic() - self._paused_at
+            self._paused_at = None
+            self._signal(signal.SIGCONT)
+            self._go.set()
+            return True
+
+    def wait_while_paused(self, cancel=None) -> None:
+        """Called before a process is started: a paused job starts nothing new. A cancelled one raises."""
+        while not self._go.wait(0.25):
             if cancel is not None and cancel.is_set():
                 raise Cancelled()
-            try:
-                procs[-1].wait(timeout=0.25)
-            except subprocess.TimeoutExpired:
-                pass
-            if procs[-1].poll() is not None:  # the reader is gone; a writer still running is blocked on the pipe
-                for p in procs[:-1]:
-                    try:
-                        p.wait(timeout=10)
-                    except subprocess.TimeoutExpired:
-                        p.terminate()
-    finally:
-        for p in procs:
-            if p.poll() is None:
-                p.terminate()
+
+    def add(self, proc: subprocess.Popen, scoring: bool) -> None:
+        with self._lock:
+            self._procs = [(p, s) for p, s in self._procs if p.poll() is None] + [(proc, scoring)]
+            if self._paused_at is not None:  # paused between the wait and the start
                 try:
-                    p.wait(timeout=10)
-                except subprocess.TimeoutExpired:
-                    p.kill()
-                    p.wait()
+                    os.kill(proc.pid, signal.SIGSTOP)
+                except OSError:
+                    pass
+        if scoring:
+            with _scoring_lock:
+                _scoring.add(self)
+
+    def scoring_now(self) -> bool:
+        with self._lock:
+            return any(s and p.poll() is None for p, s in self._procs)
 
 
-def run_tool(cmd: list[str], cancel=None, ok: tuple[int, ...] = (0,)) -> str:
-    """Run a long command that can be cancelled. Returns what it printed."""
-    with tempfile.TemporaryFile(mode="w+", errors="replace") as out:
-        proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT)
-        _wait([proc], cancel)
-        text = _tail(out)
-        if proc.returncode not in ok:
-            raise ToolError(f"{os.path.basename(cmd[0])} exited with code {proc.returncode}", "\n".join(text.splitlines()[-TAIL_LINES:]))
-        return text
+def current() -> "Work | None":
+    return _work.get()
 
 
-def run_piped(producer: list[str], consumer: list[str], cancel=None) -> str:
-    """producer | consumer, without a shell. Returns what the consumer printed."""
-    with tempfile.TemporaryFile(mode="w+", errors="replace") as err, tempfile.TemporaryFile(mode="w+", errors="replace") as out:
-        first = subprocess.Popen(producer, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=err)
+@contextlib.contextmanager
+def working(work: "Work | None"):
+    """Everything started inside belongs to `work` (in this thread, and in threads started through carried()).
+
+    The thread itself is held to the job's CPUs as well, so work done inside the app for the job
+    (the audio measure, reading scores) keeps to the limit like the processes it starts.
+    """
+    token = _work.set(work)
+    try:
+        with _pinned(work.limits.all if work is not None and work.limits is not None else None):
+            yield work
+    finally:
+        _work.reset(token)
+
+
+def carried(fn):
+    """`fn`, to be run in another thread, with this thread's job."""
+    context = contextvars.copy_context()
+    return lambda *args, **kwargs: context.run(fn, *args, **kwargs)
+
+
+def _limits() -> cpu.Limits | None:
+    work = _work.get()
+    return work.limits if work is not None and work.limits is not None else _default_limits
+
+
+def scoring_threads() -> int:
+    """Threads a scoring process should start now: the scoring CPUs, shared with the other jobs that are scoring.
+
+    The count is fixed when a process starts, so a verification that started alone keeps its
+    threads when a search begins beside it. Both stay on the scoring CPUs whatever they start.
+    """
+    limits, mine = _limits(), _work.get()
+    budget = len(limits.scoring) if limits is not None else (os.cpu_count() or 2)
+    with _scoring_lock:
+        others = sum(1 for work in _scoring if work is not mine and work.scoring_now())
+    return max(cpu.MIN_SCORING_THREADS, budget // (others + 1))
+
+
+@contextlib.contextmanager
+def _pinned(cpus):
+    """Pin the calling thread for the moment a process is started: the child inherits the CPUs and keeps them."""
+    if not cpus or not hasattr(os, "sched_setaffinity"):
+        yield
+        return
+    try:
+        before = os.sched_getaffinity(0)
+        os.sched_setaffinity(0, cpus)
+    except OSError:
+        yield  # CPUs this container no longer has: start unpinned
+        return
+    try:
+        yield
+    finally:
         try:
-            second = subprocess.Popen(consumer, stdin=first.stdout, stdout=out, stderr=subprocess.STDOUT)
+            os.sched_setaffinity(0, before)
         except OSError:
-            first.kill()
-            first.wait()
-            raise
-        first.stdout.close()  # type: ignore[union-attr]  # the consumer holds the only read end now
-        _wait([first, second], cancel)
-        text = _tail(out)
-        if second.returncode != 0:
-            raise ToolError(f"{os.path.basename(consumer[0])} exited with code {second.returncode}", "\n".join(text.splitlines()[-TAIL_LINES:]))
-        if first.returncode != 0:
-            raise ToolError(f"{os.path.basename(producer[0])} exited with code {first.returncode}", "\n".join(_tail(err).splitlines()[-TAIL_LINES:]))
-        return text
+            pass
+
+
+def spawn(cmd: list[str], scoring: bool = False, cancel=None, **options) -> subprocess.Popen:
+    """Start a process for the current job. `scoring` marks quality scoring and sample trials, which keep off the reserved CPUs."""
+    work, limits = _work.get(), _limits()
+    if work is not None:
+        work.wait_while_paused(cancel)
+    with _pinned((limits.scoring if scoring else limits.all) if limits is not None else None):
+        proc = subprocess.Popen(cmd, **options)
+    if work is not None:
+        work.add(proc, scoring)
+    return proc
+
+
+def run(cmd: list[str], timeout: float | None = None, text: bool = True, check: bool = True) -> subprocess.CompletedProcess:
+    """Run a command and return what it printed, raising ToolError with the tail of stderr on failure.
+
+    `timeout` does not run while the job is paused. With check=False a failure is returned, not raised.
+    subprocess.TimeoutExpired is raised as usual when the time is up.
+    """
+    work = _work.get()
+    proc = spawn(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                 **({"text": True, "errors": "replace"} if text else {}))
+    left = timeout
+    while True:
+        began = time.monotonic()
+        try:
+            out, err = proc.communicate(timeout=None if left is None else min(left, 1.0))
+            break
+        except subprocess.TimeoutExpired:
+            if work is not None and work.paused:
+                continue
+            left -= time.monotonic() - began  # type: ignore[operator]
+            if left <= 0:
+                proc.kill()
+                proc.communicate()
+                raise subprocess.TimeoutExpired(cmd, timeout) from None  # type: ignore[arg-type]
+    done = subprocess.CompletedProcess(cmd, proc.returncode, out, err)
+    if check and proc.returncode != 0:
+        said = err if text else err.decode("utf-8", "replace")
+        raise ToolError(f"{cmd[0]} exited with code {proc.returncode}", "\n".join(said.strip().splitlines()[-TAIL_LINES:]))
+    return done
 
 
 class ErrorLines:
@@ -165,8 +290,8 @@ class _Watch:
     """Stops processes when the job is cancelled or when nothing has moved for STALL_SECONDS."""
 
     def __init__(self, procs: list[subprocess.Popen], cancel):
-        import threading
         self.procs, self.cancel = procs, cancel
+        self.work = _work.get()   # the watching thread is not the job's thread, so the job is noted here
         self.last = time.monotonic()
         self.stalled = False
         self._seen: dict = {}
@@ -185,6 +310,11 @@ class _Watch:
             if all(p.poll() is not None for p in self.procs):
                 return
             cancelled = self.cancel is not None and self.cancel.is_set()
+            if self.work is not None and self.work.paused:
+                if not cancelled:
+                    self.last = time.monotonic()   # a paused job is not a stalled one: the clock starts again on resume
+                    continue
+                self.work.resume()                 # a stopped process acts on a request to end only once it runs again
             if not cancelled and time.monotonic() - self.last <= STALL_SECONDS:
                 continue
             self.stalled = not cancelled
@@ -199,18 +329,19 @@ class _Watch:
 
 
 def run_ffmpeg(args: list[str], duration: float = 0.0, on_progress=None, cancel=None, binary: str | None = None,
-               errors: ErrorLines | None = None) -> dict:
+               errors: ErrorLines | None = None, scoring: bool = False) -> dict:
     """Run ffmpeg with machine-readable progress. Returns {"frames": frames written, "stalls": times it was restarted}.
 
     on_progress(fraction, fps, speed) is called about once a second.
     cancel is a threading.Event; when set the process is terminated and Cancelled raised.
     errors, when given, collects every error-level line, also from a run that succeeds.
+    scoring marks quality scoring, which stays off the CPUs reserved for the encoder (vc/cpu.py).
     A run that makes no progress for STALL_SECONDS is stopped and started once more; if that
     one stalls too, Stalled is raised.
     """
     for attempt in (1, 2):
         try:
-            result = _ffmpeg_once(args, duration, on_progress, cancel, binary, errors)
+            result = _ffmpeg_once(args, duration, on_progress, cancel, binary, errors, scoring)
             result["stalls"] = attempt - 1
             return result
         except Stalled as exc:
@@ -222,13 +353,12 @@ def run_ffmpeg(args: list[str], duration: float = 0.0, on_progress=None, cancel=
     raise AssertionError("unreachable")
 
 
-def _ffmpeg_once(args: list[str], duration: float, on_progress, cancel, binary: str | None, errors: ErrorLines | None) -> dict:
-    import threading
-
+def _ffmpeg_once(args: list[str], duration: float, on_progress, cancel, binary: str | None, errors: ErrorLines | None,
+                 scoring: bool = False) -> dict:
     cmd = [binary or FFMPEG, "-hide_banner", "-nostdin", "-y", "-v", "error", "-nostats", "-progress", "pipe:1", *args]
     with tempfile.TemporaryFile(mode="w+", errors="replace") as err:
-        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE if errors is not None else err,
-                                text=True, errors="replace")
+        proc = spawn(cmd, scoring=scoring, cancel=cancel, stdout=subprocess.PIPE, stderr=subprocess.PIPE if errors is not None else err,
+                     text=True, errors="replace")
         watch = _Watch([proc], cancel)
         reader = None
         if errors is not None:  # read as it arrives, so each line can be given the time the run had reached
@@ -288,14 +418,12 @@ def run_encode_into_score(encode: list[str], score: list[str], expected_frames: 
     to that file. on_progress(fraction) follows the frames scored out of `expected_frames`.
     Returns {"bytes", "encoded": frames the encoder wrote, "scored": frames the scorer compared}.
     """
-    import threading
-
-    producer = subprocess.Popen([FFMPEG, "-hide_banner", "-nostdin", "-y", "-v", "error", "-nostats", "-progress", "pipe:2", *encode],
-                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    producer = spawn([FFMPEG, "-hide_banner", "-nostdin", "-y", "-v", "error", "-nostats", "-progress", "pipe:2", *encode],
+                     scoring=True, cancel=cancel, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     try:
-        consumer = subprocess.Popen([FFMPEG_VMAF, "-hide_banner", "-y", "-v", "error", "-nostats", "-progress", "pipe:1", *score],
-                                    stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-    except OSError:
+        consumer = spawn([FFMPEG_VMAF, "-hide_banner", "-y", "-v", "error", "-nostats", "-progress", "pipe:1", *score],
+                         scoring=True, cancel=cancel, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    except (OSError, Cancelled):
         producer.kill()
         producer.wait()
         raise

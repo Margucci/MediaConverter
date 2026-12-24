@@ -9,11 +9,11 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, replace
 
-from .encoders import FRACTIONAL, GPU_DECODE, NVENC_PRESET, Candidate, video_args
+from .encoders import FRACTIONAL, GPU_DECODE, GPU_FRAMES, NVENC_PRESET, Candidate, video_args
 from .probe import MediaInfo
-from .tools import FFMPEG_VMAF, FFPROBE, Cancelled, ToolError, run, run_encode_into_score, run_ffmpeg
+from .tools import (FFMPEG_VMAF, FFPROBE, Cancelled, Stalled, ToolError, carried, run, run_encode_into_score, run_ffmpeg,
+                    scoring_threads)
 
-THREADS = max(1, (os.cpu_count() or 2))
 
 
 @dataclass
@@ -32,6 +32,72 @@ class Score:
 
 DRIFT_PERIOD = 97  # prime, so it shares no factor with any encoder frame pattern
 
+# Long files are scored on fewer frames: the widest of these spacings that still scores MIN_SCORED
+# frames (pipeline._coverage). At 6 and 12 the unscored frames are not even prepared: only groups
+# of three neighbouring frames are kept, and the middle one of each group is scored, so the frame
+# before and the frame after it are its real neighbours (libvmaf's motion measure needs both).
+# Measured on an RTX 3050 with a 4K 59.94 fps HEVC film under a 28-thread limit: every 12th frame
+# this way took 17.7 s for 40 s of film against 60.6 s for every 3rd frame the old way, and each
+# of the 218 frames scored got the same score as in an every-frame run (docs/tuning.md).
+SPACINGS = (12, 6, 3)
+MIN_SCORED = 10_000
+# Groups per period at each grouped spacing. A period is groups x spacing + 1 frames = DRIFT_PERIOD,
+# so the scored frames move along by one frame every period and land on every position of an
+# encoder's frame pattern equally often, as the drift drop does for every 3rd frame.
+GROUPS = {6: 16, 12: 8}
+
+
+def spacing_for(frames: int) -> int:
+    """The widest spacing that still scores MIN_SCORED frames of a file this long; 3 when none does."""
+    return next((n for n in SPACINGS if scored_count(frames, n) >= MIN_SCORED), SPACINGS[-1])
+
+
+def scored_count(total: int, spacing: int) -> int:
+    """How many frames a pass at this spacing scores out of `total` (a little fewer than total / spacing: see GROUPS)."""
+    return len(scored_frames(total, spacing))
+
+
+def group_select(spacing: int) -> str:
+    """The select expression that keeps the groups of three for a grouped spacing.
+
+    Within a period of M x N + 1 frames (r counts from 0): frames r = kN and kN + 1 for k < M
+    (a middle frame and the frame after it), frames r = kN - 1 for 0 < k < M (the frame before
+    a middle frame) and the period's last frame r = MN (the frame before the next period's
+    first middle frame). That is 3M frames a period, in the order middle, after, before-the-next,
+    so libvmaf's n_subsample=3 scores exactly the middle frames and each has both neighbours.
+    """
+    n, m = spacing, GROUPS[spacing]
+    r = f"mod(n\\,{m * n + 1})"
+    return (f"lt(mod({r}\\,{n})\\,2)*lt({r}\\,{m * n})+eq(mod({r}\\,{n})\\,{n - 1})*lt({r}\\,{m * n - 1})+eq({r}\\,{m * n})")
+
+
+def _in_group(frame: int, spacing: int) -> bool:
+    """group_select in Python: whether a frame number is kept."""
+    n, m = spacing, GROUPS[spacing]
+    r = frame % (m * n + 1)
+    return (r % n < 2 and r < m * n) or (r % n == n - 1 and r < m * n - 1) or r == m * n
+
+
+def scored_frames(total: int, spacing: int) -> list[int]:
+    """The frame numbers, out of `total`, that a pass at this spacing scores."""
+    if spacing <= 1:
+        return list(range(total))
+    if spacing in GROUPS:
+        kept = [n for n in range(total) if _in_group(n, spacing)]
+    else:
+        kept = [n for n in range(total) if n % DRIFT_PERIOD != DRIFT_PERIOD - 1]   # the drift drop
+        return kept[::spacing]
+    return kept[::3]
+
+
+def as_spaced(frames: list[float], spacing: int) -> list[float]:
+    """What a pass at this spacing would have scored, taken from the scores of every frame.
+
+    The same selection of frames as the real pass makes, with the scores of the every-frame
+    run: not a second measurement, but what the wider spacing would have decided.
+    """
+    return [frames[n] for n in scored_frames(len(frames), spacing)]
+
 
 def frames_fed(total: int, subsample: int) -> int:
     """Frames that reach libvmaf out of `total` once the drift drop is applied."""
@@ -48,36 +114,74 @@ def pool(frame_scores: list[float]) -> Score:
 
 def vmaf_frames(distorted: str, reference: str, info: MediaInfo, workdir: str,
                 subsample: int = 1, on_progress=None, cancel=None, duration: float = 0.0,
-                ref_stream: str = "v:0", ref_start: float = 0.0) -> list[float]:
+                ref_stream: str = "v:0", ref_start: float = 0.0, note: dict | None = None) -> list[float]:
     """Per-frame VMAF of `distorted` against `reference` (both decoded from frame 0).
 
-    `ref_start` drops reference frames before that time (seconds, by timestamp), for a
-    distorted file encoded from the same reference with the same trim (see Sample).
+    `subsample` is the spacing of the scored frames: 1 every frame, 3 every 3rd, 6 and 12 the
+    grouped spacings (see SPACINGS). `ref_start` drops reference frames before that time
+    (seconds, by timestamp), for a distorted file encoded from the same reference with the same
+    trim (see Sample). `note`, when given, is told where the frames of a grouped pass were
+    selected ("selected": "on the GPU" or "after decoding") and why the GPU was not used.
     """
     log = os.path.join(workdir, f"vmaf_{os.getpid()}_{abs(hash((distorted, reference))) % 10**8}.json")
     model = ":model=version=vmaf_4k_v0.6.1" if info.height >= 1800 or info.width >= 3200 else ""
-    opts = f"log_fmt=json:log_path={_esc(log)}:n_threads={THREADS}:n_subsample={max(1, subsample)}{model}"
+    grouped = subsample in GROUPS
+    step = 3 if grouped else max(1, subsample)
     # Frames are paired by index, not by timestamp: container timestamp rounding
     # (Matroska stores milliseconds) would otherwise pair neighbouring frames.
     retime = "settb=AVTB,setpts=N*40000"
-    if subsample > 1:
-        # libvmaf scores frame indexes that are multiples of n_subsample. Encoders repeat
-        # a short frame pattern (5 B-frames is a 6-frame pattern), so a fixed stride can
-        # land on the same, better-coded, frame types every time and read high. Dropping
-        # one frame in every DRIFT_PERIOD from both inputs moves the stride along by one
-        # each time, so every position in the pattern is sampled equally. (Keeping every
-        # Nth frame with a select filter instead is wrong: libvmaf would measure motion
-        # between frames N apart and score several points high.)
-        retime = f"select='not(eq(mod(n\\,{DRIFT_PERIOD})\\,{DRIFT_PERIOD - 1}))'," + retime
-    graph = (
-        f"[0:v:0]{retime},format=yuv420p10le[d];"
-        f"[1:{ref_stream}]{trim_filter(ref_start) + ',' if ref_start else ''}{retime},format=yuv420p10le[r];"
-        f"[d][r]libvmaf={opts}"
-    )
+    cut = trim_filter(ref_start) + "," if ref_start else ""
+
+    def graph(select: str, get_d: str = "", get_r: str = "") -> str:
+        # n_threads is read here, when the run starts: it is this job's share of the scoring CPUs at that moment.
+        opts = f"log_fmt=json:log_path={_esc(log)}:n_threads={scoring_threads()}:n_subsample={step}{model}"
+        return (f"[0:v:0]{select}{get_d}{retime},format=yuv420p10le[d];"
+                f"[1:{ref_stream}]{cut}{select}{get_r}{retime},format=yuv420p10le[r];"
+                f"[d][r]libvmaf={opts}")
+
+    def score(decode: list[str], lavfi: str) -> None:
+        run_ffmpeg([*decode, "-i", distorted, *decode, "-i", reference, "-lavfi", lavfi, "-f", "null", "-"],
+                   duration=duration, on_progress=on_progress, cancel=cancel, binary=FFMPEG_VMAF, scoring=True)
+
+    decode = GPU_DECODE if info.gpu_measure else []  # decoders are exact, so the scores do not depend on where they run
     try:
-        decode = GPU_DECODE if info.gpu_measure else []  # decoders are exact, so the scores do not depend on where they run
-        run_ffmpeg([*decode, "-i", distorted, *decode, "-i", reference, "-lavfi", graph, "-f", "null", "-"],
-                   duration=duration, on_progress=on_progress, cancel=cancel, binary=FFMPEG_VMAF)
+        if grouped:
+            select = f"select='{group_select(subsample)}',"
+            on_gpu = info.gpu_select and info.gpu_measure and not ref_start
+            if on_gpu:
+                # The frames stay on the GPU until the unwanted ones are dropped, so only one frame in
+                # spacing / 3 is copied to memory and converted. The output is always 10-bit; the
+                # source is downloaded in its own depth. A source the GPU cannot decode, or one in a
+                # layout this chain does not expect, fails at once and is then selected after decoding.
+                source_format = "p010le" if info.bit_depth >= 10 else "nv12"
+                try:
+                    score(GPU_FRAMES, graph(select, "hwdownload,format=p010le,", f"hwdownload,format={source_format},"))
+                except (Cancelled, Stalled):
+                    raise
+                except ToolError as exc:
+                    on_gpu = False
+                    why = ((exc.stderr or "").strip().splitlines() or [str(exc)])[-1][:200]
+                    if note is not None:
+                        note["fallback"] = why
+                    if os.path.exists(log):
+                        os.remove(log)
+                    score(decode, graph(select))
+            else:
+                score(decode, graph(select))
+            if note is not None:
+                note["selected"] = "on the GPU" if on_gpu else "after decoding"
+        elif subsample > 1:
+            # libvmaf scores frame indexes that are multiples of n_subsample. Encoders repeat
+            # a short frame pattern (5 B-frames is a 6-frame pattern), so a fixed stride can
+            # land on the same, better-coded, frame types every time and read high. Dropping
+            # one frame in every DRIFT_PERIOD from both inputs moves the stride along by one
+            # each time, so every position in the pattern is sampled equally. (Keeping single
+            # frames N apart with a select filter instead is wrong: libvmaf would measure motion
+            # between frames N apart and score several points high. The grouped spacings keep
+            # each scored frame's real neighbours for that reason.)
+            score(decode, graph(f"select='not(eq(mod(n\\,{DRIFT_PERIOD})\\,{DRIFT_PERIOD - 1}))',"))
+        else:
+            score(decode, graph(""))
         with open(log) as fh:
             data = json.load(fh)
     finally:
@@ -179,13 +283,14 @@ def _as_sample(s) -> Sample:
 
 def encode_video_only(src: str, dst: str, cand: Candidate, q: float, info: MediaInfo, cancel=None,
                       start: float = 0.0, measuring: bool = False) -> int:
-    va = video_args(cand, q, info, measuring=measuring)
+    # A sample trial never keeps its frames on the GPU: the excerpt is cut by timestamp first.
+    va = video_args(cand, q, replace(info, gpu_frames=False), measuring=measuring)
     cmd = [*va.pre_input, "-i", src, "-map", "0:v:0"]
     filters = ([trim_filter(start)] if start else []) + va.filters
     if filters:
         cmd += ["-vf", ",".join(filters)]
     cmd += [*va.codec, "-fps_mode", "passthrough", "-an", "-sn", dst]
-    run_ffmpeg(cmd, cancel=cancel)
+    run_ffmpeg(cmd, cancel=cancel, scoring=True)   # a sample trial: kept off the CPUs reserved for the full encode
     return os.path.getsize(dst)
 
 
@@ -472,7 +577,7 @@ def _trial_combined(samples: list[Sample], cand: Candidate, q: float, info: Medi
     retime = "settb=AVTB,setpts=N*40000,format=yuv420p10le"
     # shortest: scoring ends with the shorter side, so a missing picture on either side shows in the count
     graph = (f"[0:v:0]{retime}[d];{_segments(1, samples)},{retime}[r];"
-             f"[d][r]libvmaf=log_fmt=json:log_path={_esc(log)}:n_threads={THREADS}:n_subsample=1{model}:shortest=1")
+             f"[d][r]libvmaf=log_fmt=json:log_path={_esc(log)}:n_threads={scoring_threads()}:n_subsample=1{model}:shortest=1")
     score = [*(GPU_DECODE if info.gpu_measure else []), "-f", "matroska", "-i", "pipe:0"]
     for s in samples:
         score += ["-i", s.path]
@@ -518,6 +623,7 @@ def _trial_separate(samples: list[Sample], cand: Candidate, q: float, info: Medi
     total = 0
     peaks, seconds = [], 0.0
     with ThreadPoolExecutor(max_workers=1) as ahead:
+        encode = carried(encode)   # the helper thread works for the same job: same CPUs, same pause
         pending = ahead.submit(encode, 0)
         try:
             for i in range(n):

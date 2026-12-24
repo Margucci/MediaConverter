@@ -18,6 +18,7 @@ positions it as a Tdarr alternative fitted to their own needs.
 | [docs/tuning.md](docs/tuning.md) | Every tuned number, the data behind it, and results from real hardware |
 | [docs/testing.md](docs/testing.md) | How to test, what the tests cover, and what has never been tested |
 | [docs/backlog.md](docs/backlog.md) | Work that is queued, on hold, or decided against |
+| [docs/test-profiles.md](docs/test-profiles.md) | The format of a test profile: how a test run is described and pasted into the Test bench |
 | [docs/data/](docs/data/README.md) | Anonymized Test bench results the tuning rests on |
 | [CHANGELOG.md](CHANGELOG.md) | What changed in each version |
 
@@ -83,7 +84,7 @@ Release checklist:
 3. Update `README.md` (feature list, status table, anything a user does differently).
 4. Update this file and `docs/`: move shipped items out of the backlog, record new findings and new gaps.
 5. Run the full test suite. Check changed pages in a browser.
-6. Push to `develop`, open the pull request, wait for CI (the Dolby Vision tests only run there), merge.
+6. Push to `develop`, open the pull request, wait for CI (it runs the whole suite on Python 3.12), merge.
 7. Review the GitHub "About" description and topics against what the program now does.
 
 ## Conventions
@@ -91,7 +92,9 @@ Release checklist:
 - Plain, specific wording in the UI, logs and messages. A skipped or failed file always says why.
 - Every path written to the log goes through `redact.quote()`, so redacted exports can find it.
 - Settings live in `vc/config.py` (`DEFAULTS`, with allowed values in `CHOICES` and `RANGES`). A new
-  setting needs a default there, a field in the Settings page, and a changelog line.
+  setting needs a default there, a field in `SETTING_FIELDS` and a place on one page of `SETTINGS_PAGES`
+  (`web/app.js`; a short line in `SHORT`, and `SHOWN_WHEN` if it applies only sometimes), and a changelog
+  line. A value an older version stored that no longer exists is mapped in `config.carried_over`.
 - Every `/api` route needs a signed-in session. Which role may call what is decided in one place,
   `vc/auth.py` (`required_role`, `allowed`). A new route that changes something must be covered there,
   and `tests/test_auth.py` walks every route to check it.
@@ -101,7 +104,23 @@ Release checklist:
   use `request.url`.
 - User-supplied paths are checked with `api.checked()` (inside the media folders, resolved through links)
   before anything touches them. Commands are run as argument lists, never through a shell.
-- Never subsample frames with a `select` filter when measuring VMAF: it breaks frame pairing.
+- Never drop single frames with a `select` filter when measuring VMAF: the motion part of the score
+  needs each scored frame's true neighbour. Wider spacing keeps groups of three neighbouring frames and
+  lets libvmaf score the middle one (`quality.group_select`, `n_subsample=3`); both inputs must get the
+  same expression. `tests/test_grouped_spacing.py` holds the result against every-frame scores.
+- Every process for video work is started through `tools.run`, `tools.run_ffmpeg`, `tools.spawn` or
+  `tools.run_encode_into_score`, inside the job's `tools.working(work)`. That is what pins it to the CPU
+  limit, lets Pause stop it and Cancel reach it. Never call `subprocess` directly for such work. A
+  thread a job starts must wrap its function in `tools.carried()` so it belongs to the same job.
+- Thread counts for scoring come from `tools.scoring_threads()`, never from `os.cpu_count()`: the
+  machine's count ignores the limit in Settings and a container quota (`vc/cpu.py`).
+- Anything that waits on a process with a timeout must leave paused time out (`Work.paused_seconds()`,
+  `Work.wait_while_paused()`), or a paused file is treated as stalled.
+- A GPU path (decode, picking frames, encode frames kept on the GPU) is used only where its self-test in
+  `hardware.gpu_decode()` passed, and falls back per file to the path without it, with the reason in
+  the job's details.
+- A test profile may set only the settings in `testprofile.ALLOWED`. A new setting is added there only
+  if it is safe for one test to carry it; app-wide settings go in `testprofile.APP_WIDE`.
 - A result that means the program should change is recorded with `issues.record()` or, for a job that
   goes on, `Pipeline.warn()`. Every kind is named once in `vc/issues.py` (`KINDS`). A damaged file or a
   "nothing saved" result is not an issue.

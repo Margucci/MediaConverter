@@ -54,11 +54,15 @@ def test_the_setting_is_one_of_three_and_a_stored_choice_is_kept(client):
     assert c.put("/api/settings", json={"nvenc_preset": "p4"}).status_code == 400
 
 
-def test_an_older_settings_file_with_the_retired_look_ahead_setting_still_imports(client):
+def test_an_older_settings_file_with_retired_settings_still_imports(client):
+    """What it tests: names this version no longer has are reported as unknown and the rest of the file is applied."""
     c, _ = client
     from vc import api
     exported = c.get("/api/export/settings").json()
-    assert "lookahead" in exported["settings"], "kept so files exported by earlier versions are accepted"
-    exported["settings"].update(lookahead=False, nvenc_preset="p6")
+    retired = {"lookahead": False, "sample_method": "separate", "half_steps": False, "hdr_sources": "convert", "dynamic_hdr": "carry"}
+    assert not set(retired) & set(exported["settings"]), "retired settings are no longer exported"
+    exported["settings"].update(retired, nvenc_preset="p6")
+    plan = c.post("/api/import/settings", json={"data": exported, "apply": False}).json()
+    assert sorted(plan["unknown"]) == sorted(retired)
     assert c.post("/api/import/settings", json={"data": exported, "apply": True}).status_code == 200
-    assert api.db.settings()["nvenc_preset"] == "p6"
+    assert api.db.settings()["nvenc_preset"] == "p6" and not set(retired) & set(api.db.settings())

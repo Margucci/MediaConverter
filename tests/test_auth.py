@@ -159,6 +159,8 @@ def test_roles_limit_what_each_user_can_do(client):
     assert operator.post("/api/checks", json=folder).status_code == 200
     assert operator.post("/api/jobs/clear?which=queued").status_code == 200
     assert operator.put("/api/settings", json={"paused": False}).status_code == 200, "pausing and resuming is running work"
+    for what in ("pause", "resume"):   # one file's own pause: allowed, and refused only because that file is not running
+        assert operator.post(f"/api/jobs/1/{what}").status_code == 409, what
     # ...but not settings, watch folders, records, logs or users.
     assert operator.put("/api/settings", json={"vmaf_target": 80}).status_code == 403
     assert operator.put("/api/settings", json={"paused": True, "vmaf_target": 80}).status_code == 403
@@ -183,6 +185,7 @@ def test_every_changing_route_has_a_role_rule():
         assert auth.required_role(method, path) == "admin", (method, path)
     assert auth.required_role("POST", "/api/watch/2/scan") == "operator"
     assert auth.required_role("POST", "/api/jobs") == "operator" and auth.required_role("GET", "/api/jobs") == "viewer"
+    assert auth.required_role("POST", "/api/jobs/7/pause") == "operator" and auth.required_role("POST", "/api/jobs/7/resume") == "operator"
     assert auth.required_role("PUT", "/api/settings") == "admin"
 
 
@@ -302,7 +305,7 @@ def test_an_operator_cannot_rewrite_the_rules_through_job_options(client):
     assert c.post("/api/auth/password", json={"current": "temporary pass 2", "new": "operator pass 3"}).status_code == 200
     res = c.post("/api/jobs", json={"paths": [str(media)], "options": {
         "codec": "av1", "output_mode": "replace", "output_dir": "/etc", "backup_dir": "/tmp", "vmaf_target": 10, "min_savings_pct": -50,
-        "hdr_sources": "convert", "cpu_fallback": True, "skip_same_codec": False, "paused": False}})
+        "nvenc_preset": "p7", "cpu_fallback": True, "skip_same_codec": False, "paused": False}})
     assert res.status_code == 200 and res.json()["added"] == 1
     assert api.db.list_jobs(None, 10, 0)[0]["options"] == {"codec": "av1"}, "only what a job may override is kept"
     assert c.post("/api/jobs", json={"paths": [str(media)], "options": {"codec": "h266"}}).status_code == 400
@@ -392,6 +395,8 @@ def test_odd_input_is_refused_not_crashed_on(client):
         assert c.get(path).status_code in (200, 400, 404, 422), path
     assert c.delete("/api/users/99999999999999999999999").status_code in (400, 404)
     assert c.post("/api/jobs/99999999999999999999999/cancel").status_code in (400, 404, 409)
+    assert c.post("/api/jobs/99999999999999999999999/pause").status_code in (400, 404, 409)
+    assert c.post("/api/jobs/99999999999999999999999/resume").status_code in (400, 404, 409)
     for password in ("password", "PASSWORD", "username", "Username", "newuser1"):
         assert c.post("/api/users", json={"username": "newuser1", "password": password, "role": "viewer"}).status_code == 400, password
     # A user name is matched whole: nothing after a NUL or another control character is ignored.
