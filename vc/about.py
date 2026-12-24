@@ -11,7 +11,7 @@ import zipfile
 from importlib import metadata
 
 from . import __version__, audiocheck, config, hardware, log, telemetry
-from .tools import DOVI_TOOL, FFMPEG, FFMPEG_VMAF, HDR10PLUS_TOOL, MKVMERGE, installed, run
+from .tools import FFMPEG, FFMPEG_VMAF, installed, run
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 REPOSITORY = "https://github.com/Margucci/MediaConverter"
@@ -85,9 +85,6 @@ def components() -> list[dict]:
     rows += [
         {"name": "libvmaf (inside FFmpeg)", "version": "available" if hardware.has_libvmaf() else "not available", "license": "BSD-2-Clause-Patent"},
         {"name": "Zimtohrli", "version": _package("zimtohrli") if audiocheck.available() else "not installed", "license": "Apache-2.0"},
-        {"name": "dovi_tool (Dolby Vision metadata)", "version": _tool(DOVI_TOOL), "license": "MIT"},
-        {"name": "hdr10plus_tool (HDR10+ metadata)", "version": _tool(HDR10PLUS_TOOL), "license": "MIT"},
-        {"name": "MKVToolNix", "version": _tool(MKVMERGE), "license": "GPL-2.0"},
         {"name": "Python", "version": platform.python_version(), "license": "PSF-2.0"},
         {"name": "FastAPI", "version": _package("fastapi"), "license": "MIT"},
         {"name": "Uvicorn", "version": _package("uvicorn"), "license": "BSD-3-Clause"},

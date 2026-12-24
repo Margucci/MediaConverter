@@ -432,7 +432,7 @@ function viewTests() {
   const tb = state.tb;
   const keep = (key) => (e) => { tb[key] = e.target.value; };
   const request = () => ({ paths: tb.paths, count: Math.max(1, Math.min(Number(tb.count) || 50, 500)),
-    full_share: Math.max(0, Math.min(Number(tb.share) || 0, 100)), options: { codec: tb.codec }, compare: !!tb.compare });
+    full_share: Math.max(0, Math.min(Number(tb.share) || 0, 100)), options: { codec: tb.codec } });
   // The preview belongs to one set of inputs and one scan. Anything else means it is fetched again.
   const wanted = JSON.stringify([request(), sel.scanned_at, sel.running]);
   if (can("operator") && !sel.running && tb.planFor !== wanted) {
@@ -480,9 +480,6 @@ function viewTests() {
         h("div", { class: "field" }, h("label", { class: "label", for: "tb-count" }, "Files to test"), h("input", { id: "tb-count", type: "number", min: 1, max: 500, value: tb.count, onchange: (e) => { tb.count = e.target.value; render(); } })),
         h("div", { class: "field" }, h("label", { class: "label", for: "tb-share" }, "Share run at full depth (%)"), h("input", { id: "tb-share", type: "number", min: 0, max: 100, step: 5, value: tb.share, onchange: (e) => { tb.share = e.target.value; render(); } }),
           h("span", { class: "help" }, "Full depth encodes and verifies the whole file, which is slow and needs temp space. The rest run on samples only. Full-depth tests are spread over different combinations.")),
-        h("div", { class: "field check" }, h("input", { id: "tb-compare", type: "checkbox", checked: !!tb.compare, onchange: (e) => { tb.compare = e.target.checked; render(); } }),
-          h("div", { class: "checktext" }, h("label", { for: "tb-compare" }, "Also compare encoder presets and sample methods on these files"),
-            h("span", { class: "help" }, "Off by default. Each file's samples are searched again with the one-process-per-sample method and, on NVIDIA, with the two presets you have not selected, so size and time can be compared at equal quality. About four times the search time: use it with a small number of files."))),
         h("div", { class: "field" }, h("label", { class: "label", for: "tb-codec" }, "Codec"), h("select", { id: "tb-codec", onchange: (e) => { tb.codec = e.target.value; render(); } }, h("option", { value: "hevc", selected: tb.codec === "hevc" }, "HEVC"), h("option", { value: "av1", selected: tb.codec === "av1" }, "AV1")))),
       sel.message ? h("div", { class: "msg", style: "padding:0 12px 12px" }, sel.running && sel.pool ? `${sel.message} (${sel.probed.toLocaleString()} read)` : sel.message) : null),
     plan && !plan.files ? h("section", { class: "panel empty" }, "These folders have not been scanned yet. Press Scan folders to see what they hold.") : null,
@@ -578,13 +575,6 @@ const showJob = guard(async (id) => {
     const method = (d.timing || {}).sample_method;
     if (method) parts.push(h("div", { class: "msg" }, method === "combined" ? "Samples were encoded as one stream and scored while it was produced (one process per trial)." : `Each sample was encoded and scored on its own (one process per sample)${d.sampling_fallback ? `: ${d.sampling_fallback}` : ""}.`));
   }
-  if (d.comparison && d.comparison.length) {
-    parts.push(h("h3", {}, "Method comparison"), h("div", { class: "scroll" }, h("table", { style: "min-width:520px" },
-      h("thead", {}, h("tr", {}, ["Method", "q", "Sample size", "VMAF mean / 1% low", "Trials", "Time"].map((t) => h("th", { scope: "col" }, t)))),
-      h("tbody", {}, d.comparison.map((c) => h("tr", {}, h("td", {}, c.name + (c.fallback ? " (fell back to one process per sample)" : "")),
-        h("td", { class: "mono" }, c.error ? "error" : c.q === null || c.q === undefined ? "not reached" : c.q), h("td", { class: "mono" }, c.sample_bytes ? bytes(c.sample_bytes) : ""),
-        h("td", { class: "mono" }, c.vmaf ? `${c.vmaf} / ${c.p1}` : ""), h("td", { class: "mono" }, c.trials || ""), h("td", { class: "mono" }, c.seconds ? `${c.seconds} s` : "")))))));
-  }
   if (d.timing) {
     const tm = d.timing, secs = (n) => n >= 90 ? `${(n / 60).toFixed(1)} min` : `${Math.round(n)} s`, rows = [];
     if (tm.search_seconds) {
@@ -596,7 +586,6 @@ const showJob = guard(async (id) => {
     }
     if (tm.wait_seconds) rows.push(["Waiting to encode", secs(tm.wait_seconds)]);
     if (tm.encode_seconds) rows.push(["Encode", secs(tm.encode_seconds) + (tm.encode_fps ? ` at ${tm.encode_fps} fps` : "")]);
-    if (tm.metadata_seconds) rows.push(["Dynamic metadata", secs(tm.metadata_seconds)]);
     if (tm.verify_wait_seconds) rows.push(["Waiting to be verified", secs(tm.verify_wait_seconds)]);
     if (tm.verify_seconds) rows.push(["Verification", secs(tm.verify_seconds) + (tm.score_seconds ? `, of which ${secs(tm.score_seconds)} scoring the picture` : "")]);
     if (rows.length) parts.push(h("h3", {}, "Time"), kv(rows));
@@ -902,14 +891,11 @@ const SETTINGS = [
     ["vmaf_floor", "VMAF floor (worst 1% of frames)", "number", null, "Protects difficult scenes that an average would hide."],
     ["search_depth", "Search depth", "select", [["fast", "Fast"], ["balanced", "Balanced"], ["extended", "Extended"], ["thorough", "Thorough"]], "More configurations (B-frames, AQ) and samples take longer and usually find a smaller file. Counts are for the encoder in use."],
     ["learned_start", "Start the quality search where similar earlier files ended", "checkbox", null, ""],
-    ["half_steps", "Use half steps of the quality level", "checkbox", null, "Used only where a test at start-up showed that the encoder acts on half a step; the result is in the log and under System below. A half step is tried after the whole-step search, and retries are sized to how far the whole file missed."],
     ["nvenc_preset", "NVIDIA encoder preset", "select", [["p5", "p5: fastest (default)"], ["p6", "p6"], ["p7", "p7: smallest files"]], "Speed against size on NVIDIA cards; quality is held to the same target and the same checks either way. Measured on an RTX 3050: p5 encoded a 1080p episode 1.7 times as fast as p7 at practically the same size and quality; across samples of 11 files p5 came out about 2% larger and p6 about 0.5%. Not used by other encoders."],
-    ["sample_method", "How samples are encoded and scored", "select", [["combined", "One process per trial (faster)"], ["separate", "One process per sample (the method before 0.6.0)"]], "One process per trial encodes all samples as one stream and scores it while it is produced. If the pictures encoded and scored ever differ in number, the file falls back to one process per sample and appears on the Issues page."],
     ["min_savings_pct", "Minimum saving (%)", "number", null, "Files predicted to save less than this are left untouched."],
     ["verify_subsample", "Verification coverage", "select", [[1, "Full: every frame"], [3, "Moderate: every 3rd frame"], [5, "Fast: every 5th frame"]], "How many frames of the finished file are scored with VMAF. Fewer frames verify faster. With Moderate or Fast, a file whose sample result was within 1 point of the worst-1% floor, and every retry, is scored on every 3rd frame first and on every frame only when that result lands within 0.2 of a limit; such files under 10 minutes are scored on every frame straight away. Frame count and structural checks always cover the whole file."],
     ["max_attempts", "Encode attempts per file", "number", null, "After a whole file misses the target, the next attempt is sized to the miss: a setting already measured on the samples that covers it, or a step worked out from the file's own samples. A retry is skipped when it is predicted to save less than the minimum."],
     ["content_override", "Content type", "select", [["auto", "Detect automatically"], ["animation", "Animation"], ["live_action", "Live action"]], ""],
-    ["hdr_sources", "HDR sources", "note", null, "HDR10, HLG, Dolby Vision and HDR10+ files are left untouched in this version. The quality measure (VMAF) is built on SDR and is not proven for HDR, so a result could not be trusted."],
     ["damaged_sources", "Sources with damaged data", "select", [["keep", "Keep the original and report it"], ["convert", "Convert anyway"]], "While a file is encoded the decoder reports damaged picture or sound data. Converting such a file encodes the damage into the new file for good, so by default the original is kept and listed for replacement. GPU decoding does not report damage; use a thorough health check from the Library for that."],
     ["unsupported_tracks", "Tracks an MKV file cannot hold", "select", [["skip", "Skip the file and name the track"], ["convert", "Convert the audio track to FLAC"], ["drop", "Leave the track out"]], "Some audio, subtitle or attachment tracks cannot be copied into a Matroska (MKV) file as they are. The file is skipped by default and the track is named in the reason. Convert decodes such an audio track and packs it as FLAC, which loses nothing but is larger, and measures it like any converted track; a subtitle or attachment cannot be converted. Leave out removes the track from the output: that is a loss, so it only happens when chosen here, and the job says which track was left out."],
     ["skip_transcoded", "Skip HEVC and AV1 files that were already transcoded (encoder tag such as hevc_nvenc or x265)", "checkbox", null, "Off: such files are analyzed once and re-encoded only if a verified saving exists."],

@@ -10,7 +10,7 @@ import time
 from contextlib import contextmanager
 from dataclasses import replace
 
-from . import __version__, audio, audiocheck, classify, config, dynamic, hardware, health, issues, learn, quality, telemetry
+from . import __version__, audio, audiocheck, classify, config, hardware, health, issues, learn, quality, telemetry
 from .db import ACTIVE
 from .encoders import SPECS, Candidate, candidates, fmt_q, rate_limit, video_args
 from .log import log
@@ -85,16 +85,9 @@ def check_supported(info: MediaInfo, s: dict, test: bool = False) -> None:
         raise Skip(f"The picture size could not be read from the file (it states {info.width}x{info.height}), so it cannot be converted; original kept")
     if info.converted_by and not test:
         raise Skip(f"Already converted by MediaConverter {info.converted_by}")
-    if info.hdr != "sdr" and s.get("hdr_sources", "skip") != "convert":
+    if info.hdr != "sdr":
+        # Not a setting: the quality measure (VMAF) is built on SDR, so an HDR result could not be trusted.
         raise Skip(f"{HDR_NAMES.get(info.hdr, 'HDR')} source; HDR is not converted, because the quality measure is not proven for HDR. Original kept")
-    if dynamic.present(info):
-        kind = dynamic.describe(info)
-        if s["dynamic_hdr"] != "carry":
-            raise Skip(f"{kind} source; original kept so the dynamic metadata is not lost. "
-                       f"Converting these files can be turned on in Settings")
-        reason = dynamic.unsupported(info, codec)
-        if reason:
-            raise Skip(f"{reason}; original kept")
     if info.interlaced:
         raise Skip("Interlaced video is not supported yet")
     if info.bit_depth > 10:
@@ -131,7 +124,7 @@ def purge_leftovers(db) -> int:
     A job normally removes its own work folder and unfinished output when it ends. A
     container restart or crash in the middle of a job skips that, so the next start does it:
     every work folder under the temp folder, and the unfinished output of each job that was
-    running, with the intermediate files beside it. Returns the number of items removed.
+    running, with the audio file beside it. Returns the number of items removed.
     """
     removed = 0
     try:
@@ -154,9 +147,6 @@ def purge_leftovers(db) -> int:
             if os.path.isfile(path):
                 os.remove(path)
                 removed += 1
-        if os.path.isdir(temp + ".dyn"):
-            shutil.rmtree(temp + ".dyn", ignore_errors=True)
-            removed += 1
     if removed:
         log.info("Startup: removed %d leftover temp item(s) from an interrupted run", removed)
     return removed
@@ -193,7 +183,6 @@ class Pipeline:
         self.workdir = os.path.join(config.TEMP_DIR, f"job_{job['id']}")
         self.temp_out = ""
         self._last_write = 0.0
-        self._carried: dynamic.Carried | None = None  # Dolby Vision / HDR10+ metadata lifted from the source
         self._results: list[quality.SearchResult] = []   # every search of this job, for choosing a retry
         self._decoded_frames = 0                         # pictures the last full encode was given: what the source decodes to
         self._out_rates: dict = {}                       # average and peak bitrate of the last full encode's video
@@ -202,8 +191,7 @@ class Pipeline:
         self._audio_rows: list[dict] = []                # verification rows of the converted audio tracks
         self._audio_stats: dict[int, str] = {}           # packet listing of each converted audio track from the last full encode
         self._convert_audio: set[int] = set()            # audio tracks that cannot be copied and are packed as FLAC instead
-        self._trial_state = {"method": "separate" if self.s.get("sample_method") == "separate" else "combined",
-                             "on_fallback": self._sampling_fell_back}
+        self._trial_state = {"method": "combined", "on_fallback": self._sampling_fell_back}
 
     # issues and warnings ------------------------------------------------------
     def issue(self, kind: str, message: str, data: dict | None = None) -> None:
@@ -307,8 +295,6 @@ class Pipeline:
             shutil.rmtree(self.workdir, ignore_errors=True)
             if self.temp_out and os.path.exists(self.temp_out):
                 os.remove(self.temp_out)
-            if self.temp_out:
-                shutil.rmtree(self.temp_out + ".dyn", ignore_errors=True)
             done = self.db.get_job(job_id) or {}
             if done.get("status") == "done":
                 try:  # this file ran clean: close what earlier runs of it recorded
@@ -420,8 +406,6 @@ class Pipeline:
             self.detail.setdefault("timing", {})["search_seconds"] = round(time.time() - started, 1)
             if best is None:
                 continue
-            if self.test and self.job["options"].get("test_compare"):
-                self._compare_methods(encoder, samples, info, animation)
             predicted_video = src_video_bytes * best.sample_bytes / sample_bytes
             predicted_total = max(0.0, info.size - src_video_bytes + predicted_video - audio_saved)
             saving = 100 * (1 - predicted_total / info.size)
@@ -761,14 +745,10 @@ class Pipeline:
         target, floor = s["vmaf_target"] + s["sample_margin"], s["vmaf_floor"]
         cands = candidates(encoder, s["search_depth"], animation, s.get("nvenc_preset", ""))
         label = SPECS[encoder].label
-        fine = False
-        if s.get("half_steps", True):
-            tested = hardware.half_steps(encoder)
-            fine = tested["usable"]
-            self.detail["quality_step"] = {"encoder": encoder, "step": 0.5 if fine else 1, "test": tested["detail"]}
-            log.info("Job %d: quality steps of %s with %s (%s)", self.job["id"], "0.5" if fine else "1", label, tested["detail"])
-        else:
-            self.detail["quality_step"] = {"encoder": encoder, "step": 1, "test": "half steps are switched off in the settings"}
+        tested = hardware.half_steps(encoder)   # decided by a test at start-up, per encoder
+        fine = tested["usable"]
+        self.detail["quality_step"] = {"encoder": encoder, "step": 0.5 if fine else 1, "test": tested["detail"]}
+        log.info("Job %d: quality steps of %s with %s (%s)", self.job["id"], "0.5" if fine else "1", label, tested["detail"])
         limit = rate_limit(info, self.test) if SPECS[encoder].vendor == "nvidia" else None
         if limit:
             self.detail["rate_limit"] = limit
@@ -872,41 +852,6 @@ class Pipeline:
                  "so the whole file decides", self.job["id"], margin, fmt_q(trial.q), trial.score.mean, trial.score.p1)
         return replace(result, q=trial.q, score=trial.score, sample_bytes=trial.bytes)
 
-    def _compare_methods(self, encoder: str, samples: list[quality.Sample], info: MediaInfo, animation: bool) -> None:
-        """Test bench: search the same samples again with other encoder presets and with the other sample method.
-
-        Every variant looks for its own smallest setting that meets the target, so the rows compare
-        size and time at equal quality. The first configuration only, and nothing is kept.
-        """
-        s = self.s
-        target, floor = s["vmaf_target"] + s["sample_margin"], s["vmaf_floor"]
-        fine = bool(self.detail.get("quality_step", {}).get("step") == 0.5)
-        own = s.get("nvenc_preset") or "p5"
-        variants = [(own, "combined"), (own, "separate")]
-        if SPECS[encoder].vendor == "nvidia":
-            variants += [(preset, "combined") for preset in ("p7", "p6", "p5") if preset != own]
-        rows = []
-        for number, (preset, method) in enumerate(variants):
-            cand = candidates(encoder, "fast", animation, preset)[0]
-            name = (f"preset {preset}, " if SPECS[encoder].vendor == "nvidia" else "") + ("one process per trial" if method == "combined" else "one process per sample")
-            self.report(progress=number / len(variants), message=f"Comparison {number + 1} of {len(variants)}: {name}")
-            state = {"method": method}
-            row = {"name": name, "preset": preset if SPECS[encoder].vendor == "nvidia" else "", "method": method}
-            try:
-                found = quality.search(samples, cand, info, self.workdir, target, floor, cancel=self.cancel, half_steps=fine,
-                                       state=state, measuring=True)
-                row.update(method_used=found.method, q=None if found.q is None else whole(found.q), sample_bytes=found.sample_bytes,
-                           vmaf=round(found.score.mean, 2) if found.score else None, p1=round(found.score.p1, 2) if found.score else None,
-                           trials=len(found.trials), seconds=round(found.seconds, 1), ceiling=found.ceiling,
-                           **({"fallback": state["fallback"]} if state.get("fallback") else {}))
-            except Stalled:
-                raise
-            except ToolError as exc:
-                row["error"] = (exc.stderr or str(exc)).splitlines()[-3:]
-            rows.append(row)
-            self.detail["comparison"] = rows
-        self.report(progress=1, message="Comparison finished")
-
     def _temp_path(self, dest: str) -> str:
         os.makedirs(os.path.dirname(dest), exist_ok=True)
         return temp_name(dest)
@@ -939,21 +884,10 @@ class Pipeline:
             spec = cand.spec
             tried.add((cand.label, float(q)))
             self._take_encode_place(again=attempt > 1)
-            if dynamic.present(info) and self._carried is None:
-                # Read once, before the first full encode: if it cannot be read there is no point encoding.
-                self.report("analyzing", 0, f"Reading {dynamic.describe(info)} metadata from the source")
-                self._carried = dynamic.extract(info, os.path.join(self.workdir, "dynamic"), self.cancel)
-                self.detail["dynamic_hdr"] = {"kind": dynamic.describe(info), "dolby_vision_frames": self._carried.rpu_frames,
-                                              "hdr10plus_frames": self._carried.hdr10plus_frames}
             self.report("encoding", 0, f"Encoding with {spec.label}, {cand.label}, q {fmt_q(q)} (attempt {attempt})")
             with self._step("encode", attempt=attempt) as encoded:
                 self._encode_full(info, cand, q, plan)
             took_audio = self._confirm_audio(info, plan)
-            if self._carried is not None:
-                t2 = time.time()
-                self.report("encoding", 1, f"Putting the {dynamic.describe(info)} metadata into the encoded video")
-                dynamic.inject(self.temp_out, self._carried, self.cancel)
-                self.detail.setdefault("timing", {})["metadata_seconds"] = round(time.time() - t2, 1)
             self.report("encoding", 1, "Encoded")
             self._take_verify_place()
             t3 = time.time()
@@ -1238,16 +1172,6 @@ class Pipeline:
         check("chapters", out.chapters == info.chapters, f"{out.chapters} of {info.chapters}")
         if info.excluded:
             check("tracks left out", True, "; ".join(self.detail.get("dropped_tracks", [])) + " (your setting for tracks a Matroska file cannot hold)")
-        if self._carried is not None:
-            if info.hdr == "dv":
-                check("Dolby Vision signalling", (out.hdr, out.dv_profile, out.dv_compat) == ("dv", info.dv_profile, info.dv_compat),
-                      f"profile {out.dv_profile}.{out.dv_compat}" if out.hdr == "dv" else "missing")
-            checks.extend(dynamic.verify(self.temp_out, self._carried, os.path.join(self.workdir, "dynamic"), self.cancel))
-        if info.hdr != "sdr":
-            check("HDR signalling", (out.color_transfer, out.color_primaries) == (info.color_transfer, info.color_primaries),
-                  f"{out.color_transfer}/{out.color_primaries}")
-            if info.has_static_hdr_metadata:
-                check("HDR10 metadata", out.has_static_hdr_metadata, "present" if out.has_static_hdr_metadata else "missing")
 
         score = None
         if all(c["ok"] for c in checks):  # only spend the time on a full comparison when the structure is right

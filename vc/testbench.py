@@ -116,15 +116,14 @@ def describe(info: MediaInfo) -> str:
 def left_out(info: MediaInfo, settings: dict) -> str:
     """Why a test of this file would teach nothing under these settings; empty when it is usable."""
     from .pipeline import Failed, Skip, check_supported
-    if info.hdr != "sdr" and settings.get("hdr_sources", "skip") != "convert":
+    if info.hdr != "sdr":
         return "HDR"
     try:
         check_supported(info, settings, test=True)
     except (Skip, Failed) as exc:
         text = str(exc)
         for marker, label in (("Interlaced", "interlaced"), ("-bit video", "more than 10-bit"), ("more than one video", "several video streams"),
-                              ("Shorter", "under 20 seconds"), ("bitrate", "bitrate unknown"), ("Dolby Vision", "Dolby Vision or HDR10+"),
-                              ("HDR10+", "Dolby Vision or HDR10+"), ("Source is AV1", "AV1 source")):
+                              ("Shorter", "under 20 seconds"), ("bitrate", "bitrate unknown"), ("Source is AV1", "AV1 source")):
             if marker in text:
                 return label
         return "skipped by the current settings"

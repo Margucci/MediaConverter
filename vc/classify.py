@@ -42,7 +42,6 @@ HELD_DIFF = 0.35    # mean difference, in 8-bit levels, under which two frames a
 HINT_ALLOWANCE = 0.10
 PAIRS = 4           # consecutive frame pairs read at each point
 PATH_HINT = re.compile(r"(anime|animation|animated|cartoon)", re.I)
-FLAT_THRESHOLD = FLAT_SURE  # kept for callers that name the old constant
 
 
 def flat_ratio(frame: bytes) -> float | None:

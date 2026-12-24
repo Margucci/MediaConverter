@@ -18,7 +18,7 @@ ENCODE_QUEUE = 5
 VERIFY_QUEUE = 5
 
 # Settings that decide whether a waiting file would be skipped outright. A change makes the queue look again.
-ESTIMATE_BASIS = ("codec", "dynamic_hdr", "skip_transcoded", "skip_same_codec", "same_codec_min_bpp")
+ESTIMATE_BASIS = ("codec", "skip_transcoded", "skip_same_codec", "same_codec_min_bpp")
 
 
 def look(job: dict, settings: dict) -> dict:

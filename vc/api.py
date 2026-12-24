@@ -15,7 +15,7 @@ from pydantic import BaseModel
 
 import threading
 
-from . import __version__, about, audio, audiocheck, auth, classify, config, dynamic, hardware, issues, learn, log, scanner, telemetry, testbench
+from . import __version__, about, audio, audiocheck, auth, classify, config, hardware, issues, learn, log, scanner, telemetry, testbench
 from .db import ACTIVE, FINISHED, Database
 from .probe import probe
 from .worker import Manager
@@ -316,7 +316,7 @@ def _depths(encoders: dict) -> dict:
 def system(refresh: bool = False):
     encoders = hardware.detect(force=refresh)
     return {"version": __version__, "encoders": encoders, "search_depths": _depths(encoders), "libvmaf": hardware.has_libvmaf(), "audio_metric": audiocheck.available(),
-            "dynamic_tools_missing": dynamic.missing_tools(), "gpu_decode": hardware.gpu_decode(force=refresh),
+            "gpu_decode": hardware.gpu_decode(force=refresh),
             "half_steps": hardware.half_step_report(force=refresh),
             "gpus": hardware.gpu_stats(), "media_roots": config.MEDIA_ROOTS, "running": manager.running_ids()}
 
@@ -424,11 +424,9 @@ class TestScan(BaseModel):
 class TestSelect(BaseModel):
     paths: list[str] = []
     count: int = 50
-    full_share: int | None = None   # percent of the set run as a full encode and verification
-    depth: str = "samples"          # older clients: "full" means a share of 100
+    full_share: int = 0             # percent of the set run as a full encode and verification
     seed: int | None = None         # from a preview, so the same set is queued
     options: dict = {}
-    compare: bool = False           # also search each file with the other sample method and encoder presets
 
 
 def _test_folders(paths: list[str]) -> list[str]:
@@ -436,12 +434,10 @@ def _test_folders(paths: list[str]) -> list[str]:
 
 
 def _test_request(body: TestSelect) -> tuple:
-    if body.depth not in ("samples", "full"):
-        raise HTTPException(400, "depth must be samples or full")
-    share = body.full_share if body.full_share is not None else (100 if body.depth == "full" else 0)
+    share = body.full_share
     if not 0 <= share <= 100:
         raise HTTPException(400, "full_share must be between 0 and 100")
-    options = {"search_depth": "thorough", **job_options(body.options), **({"test_compare": True} if body.compare else {})}
+    options = {"search_depth": "thorough", **job_options(body.options)}
     return _test_folders(body.paths), max(1, min(body.count, 500)), share, options, body.seed
 
 

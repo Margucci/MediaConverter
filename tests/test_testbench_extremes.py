@@ -1,5 +1,5 @@
 """Test bench: the largest file and the highest-bitrate file of each resolution are always in the set,
-and the comparison option reaches the queued tests.
+.
 
 What each test checks is stated in its first line.
 """
@@ -46,11 +46,3 @@ def test_they_join_every_test_set_whatever_its_size(tmp_path, monkeypatch):
     small = testbench.plan(db, ["/media/a"], 2, seed=7)
     assert small["picked"] == 3 and all(item.get("extreme") for item in small["selection"])
     assert testbench.public(plan)["extremes"] == 3 and "selection" not in testbench.public(plan)
-
-
-def test_the_comparison_option_is_off_unless_asked_for(client):
-    """What it tests: the request's compare switch becomes a job option, and is absent by default."""
-    from vc import api
-    plain = api._test_request(api.TestSelect())
-    asked = api._test_request(api.TestSelect(compare=True))
-    assert "test_compare" not in plain[3] and asked[3]["test_compare"] is True

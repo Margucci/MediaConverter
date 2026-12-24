@@ -20,8 +20,6 @@ DEFAULTS: dict = {
     "search_depth": "balanced",      # fast | balanced | extended | thorough
     "learned_start": True,           # begin the quality search where similar earlier files ended
     "sample_seconds": 6,
-    "sample_method": "combined",     # combined | separate: one encoder and one scoring process per trial, or one of each per sample
-    "half_steps": True,              # try half a step of the quality level where the encoder is shown to act on it
     "nvenc_preset": "p5",            # p5 | p6 | p7: speed against size on NVIDIA. p5 encodes 1.7 times as fast as p7 for about 2% more size (docs/tuning.md)
     "damaged_sources": "keep",       # keep | convert: what to do when the source's own data is damaged
     "min_savings_pct": 10.0,         # skip files whose predicted saving is below this
@@ -33,14 +31,10 @@ DEFAULTS: dict = {
     "hw_decode": True,               # decode on the NVIDIA GPU for encodes and quality measurement (used only if its self-test passes)
     "source_check": "off",           # off | quick | thorough: health check before a file is converted
     "concurrency": 1,                # files analyzed (and their settings searched) at once. One file encodes and one is verified at a time
-    "lookahead": True,               # no longer used (0.7.0: analysis always runs ahead); kept so older settings files still import
     "unsupported_tracks": "skip",    # skip | convert | drop: an audio, subtitle or attachment track a Matroska file cannot hold as it is
     "queue_order": "added",          # added | savings (biggest expected saving first)
     "audio_mode": "copy",            # copy | auto | lossless | transparent
     "audio_offer_pct": 5.0,          # share of the file audio re-encoding must save: applied in auto mode, offered in copy mode
-    "hdr_sources": "skip",           # skip | convert: HDR10, HLG, Dolby Vision and HDR10+ sources. Not offered in the UI: the quality
-                                     # measure (VMAF) is trained on SDR and has not been shown to hold for HDR, so HDR is left alone
-    "dynamic_hdr": "skip",           # skip | carry: Dolby Vision and HDR10+ sources are left alone, or converted with the metadata carried across
     "content_override": "auto",      # auto | animation | live_action
     "skip_same_codec": False,        # skip every source already in the target codec
     "skip_transcoded": False,        # skip sources that an earlier lossy transcode produced (ENCODER tag)
@@ -59,11 +53,10 @@ DEFAULTS: dict = {
 CHOICES: dict = {
     "codec": ("hevc", "av1"), "hardware": ("auto", "nvidia", "intel", "vaapi", "cpu"),
     "search_depth": ("fast", "balanced", "extended", "thorough"), "damaged_sources": ("keep", "convert"),
-    "sample_method": ("combined", "separate"), "nvenc_preset": ("p5", "p6", "p7"),
+    "nvenc_preset": ("p5", "p6", "p7"),
     "unsupported_tracks": ("skip", "convert", "drop"),
     "output_mode": ("directory", "replace"), "source_check": ("off", "quick", "thorough"),
     "queue_order": ("added", "savings"), "audio_mode": ("copy", "auto", "lossless", "transparent"),
-    "hdr_sources": ("skip", "convert"), "dynamic_hdr": ("skip", "carry"),
     "content_override": ("auto", "animation", "live_action"), "theme": ("system", "dark", "light"),
 }
 RANGES: dict = {

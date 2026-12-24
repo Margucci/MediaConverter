@@ -187,23 +187,6 @@ def test_extended_depth_sits_between_balanced_and_thorough():
     assert counts == [1, 2, 3, 4]
 
 
-def test_dynamic_hdr_support_is_limited_to_what_can_be_proven(monkeypatch):
-    from vc import dynamic
-    monkeypatch.setattr(dynamic, "installed", lambda tool: True)
-    hdr = dict(codec="hevc", color_transfer="smpte2084")
-    p81 = info(hdr="dv", dv_profile=8, dv_compat=1, **hdr)
-    assert dynamic.present(p81) and dynamic.unsupported(p81, "hevc") is None
-    assert dynamic.unsupported(info(hdr="hdr10plus", hdr10plus=True, **hdr), "hevc") is None
-    assert dynamic.describe(info(hdr="dv", dv_profile=8, dv_compat=1, hdr10plus=True, **hdr)) == "Dolby Vision and HDR10+"
-    assert "AV1" in dynamic.unsupported(p81, "av1")
-    assert "profile 7" in dynamic.unsupported(info(hdr="dv", dv_profile=7, dv_compat=6, dv_el=True, **hdr), "hevc")
-    assert "profile 5" in dynamic.unsupported(info(hdr="dv", dv_profile=5, **hdr), "hevc")
-    assert "8.4" in dynamic.unsupported(info(hdr="dv", dv_profile=8, dv_compat=4, **hdr), "hevc")
-    assert not dynamic.present(info(hdr="hdr10", **hdr))
-    monkeypatch.setattr(dynamic, "installed", lambda tool: "dovi" not in tool)
-    assert "dovi_tool" in dynamic.unsupported(p81, "hevc") and dynamic.unsupported(info(hdr="hdr10plus", hdr10plus=True, **hdr), "hevc") is None
-
-
 def test_startup_removes_what_an_interrupted_job_left_behind(tmp_path, monkeypatch):
     from vc import config
     from vc.db import Database
@@ -224,12 +207,10 @@ def test_startup_removes_what_an_interrupted_job_left_behind(tmp_path, monkeypat
     (work / "samples" / "s0.mkv").write_bytes(b"x")
     partial = out / ".Episode 01.mkv.vcpart"
     partial.write_bytes(b"half an encode")
-    (out / ".Episode 01.mkv.vcpart.dyn").mkdir()
-    (out / ".Episode 01.mkv.vcpart.dyn" / "video.hevc").write_bytes(b"x")
     finished = out / "Episode 00.mkv"
     finished.write_bytes(b"a finished output")
-    assert purge_leftovers(db) == 3
-    assert not work.exists() and not partial.exists() and not (out / ".Episode 01.mkv.vcpart.dyn").exists()
+    assert purge_leftovers(db) == 2
+    assert not work.exists() and not partial.exists()
     assert finished.exists() and (media / "Episode 01.mp4").exists() and (media / "Episode 02.mp4").exists()
     assert purge_leftovers(db) == 0
 
@@ -382,7 +363,7 @@ def test_every_skip_and_failure_message_has_a_category():
     from vc import learn
     for status, needle, label in learn.CATEGORIES:
         assert learn.categorize(status, f"x {needle} y") in {label, *[l for s, n, l in learn.CATEGORIES if s == status]}
-    assert learn.categorize("skipped", "Dolby Vision and HDR10+ source; original kept so the dynamic metadata is not lost.") == "Dolby Vision or HDR10+ left untouched"
+    assert learn.categorize("skipped", "Dolby Vision source; HDR is not converted, because the quality measure is not proven for HDR. Original kept") == "HDR left untouched"
     assert learn.categorize("skipped", "Source is already HEVC at 0.050 bits per pixel, below the 0.18 floor; little to gain") == "Below the bitrate floor (by setting)"
     assert learn.categorize("failed", "Original kept: hevc_nvenc did not reach the quality target on the full file") == "Quality target not reached"
     assert learn.categorize("failed", "ffmpeg exited with code 1") == "Error" and learn.categorize("done", "") == "Converted"
@@ -630,19 +611,34 @@ def test_nvidia_readings_include_the_decoder(monkeypatch):
 
 
 def test_hdr_sources_are_left_alone():
-    """VMAF is built on SDR and is not proven for HDR, so no HDR file is converted or used as a test."""
+    """VMAF is built on SDR and is not proven for HDR, so no HDR file is converted or used as a test.
+
+    There is no switch for it any more: the old hidden settings, still present in a database or
+    an imported file from 0.7.0 or earlier, must not bring HDR conversion back.
+    """
     import pytest
     from vc import config
     from vc.pipeline import Skip, check_supported
     settings = dict(config.DEFAULTS)
+    assert "hdr_sources" not in settings and "dynamic_hdr" not in settings
     base = dict(codec="h264", video_bitrate=20_000_000)
     check_supported(info(**base), settings)                                   # SDR goes ahead
-    for hdr in ("hdr10", "hdr10plus", "hlg", "dv"):
+    for hdr, name in (("hdr10", "HDR10"), ("hdr10plus", "HDR10\\+"), ("hlg", "HLG"), ("dv", "Dolby Vision")):
         for test in (False, True):
-            with pytest.raises(Skip, match="HDR is not converted"):
-                check_supported(info(hdr=hdr, **base), {**settings, "dynamic_hdr": "carry"}, test=test)
-    # The switch is kept (not offered in the UI) so the HDR code stays usable later.
-    check_supported(info(hdr="hdr10", **base), {**settings, "hdr_sources": "convert"})
+            for old in ({}, {"hdr_sources": "convert", "dynamic_hdr": "carry"}):
+                with pytest.raises(Skip, match=f"{name} source; HDR is not converted"):
+                    check_supported(info(hdr=hdr, **base), {**settings, **old}, test=test)
+
+
+def test_a_database_that_still_says_convert_hdr_does_not_bring_it_back(tmp_path, monkeypatch):
+    """What it tests: values of retired settings left in the settings table are ignored when settings are read."""
+    from vc import config
+    from vc.db import Database
+    monkeypatch.setattr(config, "DATA_DIR", str(tmp_path / "cfg"))
+    db = Database()
+    for key, value in (("hdr_sources", '"convert"'), ("dynamic_hdr", '"carry"'), ("sample_method", '"separate"'), ("lookahead", "false")):
+        db._exec("INSERT INTO settings(key, value) VALUES(?, ?)", (key, value))
+    assert not {"hdr_sources", "dynamic_hdr", "sample_method", "lookahead"} & set(db.settings())
 
 
 def test_a_stated_bitrate_larger_than_the_file_is_replaced(tmp_path, monkeypatch):
