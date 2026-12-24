@@ -90,7 +90,8 @@ def test_a_correct_header_converts_without_warnings_or_issues(plain):
     db, job, _ = plain
     assert job["status"] == "done", job["message"]
     assert all(c["ok"] for c in job["detail"]["checks"]) and "warnings" not in job["detail"]
-    assert checks(job)["frame count"]["detail"] == f"{SECONDS * FPS} scored vs {SECONDS * FPS} decoded from the source"
+    assert checks(job)["frame count"]["detail"] == (f"{SECONDS * FPS} scored vs {SECONDS * FPS} decoded from the source; "
+                                                    f"the output holds {SECONDS * FPS} video frames")
     assert db.issue_count() == 0
 
 

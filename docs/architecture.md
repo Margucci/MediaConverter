@@ -10,7 +10,8 @@ step. One process. Port 7645. Everything the program keeps is under the data fol
 
 1. **Probe** (`probe.py`): ffprobe reads the streams into a `MediaInfo`. A stated video bitrate that,
    with the known audio, exceeds the file by more than 1% is replaced by one derived from the size.
-2. **Support check** (`pipeline.check_supported`): HDR, interlaced, more than 10-bit, several video
+2. **Support check** (`pipeline.check_supported`): HDR, 10-bit 2160p labelled BT.2020 without a
+   transfer label (`probe.unlabelled_wide_colour`), interlaced, more than 10-bit, several video
    streams, shorter than 20 seconds, no readable picture size, already converted, and the same-codec
    rules. Then `_check_container` copies two seconds of the other tracks into a Matroska scratch file, so
    a track Matroska cannot hold is found before any measuring. When that fails each track is tested
@@ -30,8 +31,9 @@ step. One process. Port 7645. Everything the program keeps is under the data fol
    pass, and repeats until the lowest passing whole level is found; then half a step further is tried
    when the trials around it predict a pass and the encoder acts on fractions. The smallest passing
    configuration wins. When none reaches target plus margin, `_without_margin` takes the smallest
-   trial that reaches the target itself and the floor. For a long file on a close call,
-   `_extra_samples` scores 25 further samples at the chosen level and lowers it if they miss.
+   trial that reaches the target itself and the floor. For a file of 30 minutes or more whose sample
+   1% low is less than 2.0 above the floor, `_extra_samples` scores 25 further samples at the chosen
+   level and lowers it if they miss.
    A trial is one encoder process and one scoring process for all samples
    (`_trial_combined`: samples decoded, trimmed, joined with a forced keyframe at each join, piped from
    the encoding ffmpeg through `tools.run_encode_into_score` into the measuring ffmpeg). If the frame
@@ -42,16 +44,23 @@ step. One process. Port 7645. Everything the program keeps is under the data fol
    Stages below). The same command writes the size and time of every encoded video packet (output
    average and peak bitrate), a packet listing of the source's video stream (its real bitrate) and a
    packet listing of every re-encoded audio track. If that command fails before the first picture it
-   is run once more without the extra figures.
+   is run once more without the extra figures. Where the self-test allows, decoded frames stay on the
+   GPU (`encoders.GPU_FRAMES`, `GPU_FRAME_FILTER`); if that encode fails it is run once more through
+   memory and `detail.decode.encode_frames` says why.
 7. **Verify**, when the job's turn at verification comes: structure (duration, frame count, frame
    rate, every track, attachments, chapters, flags) and whole-file VMAF. Frame count and rate are held
    against the frames the source decoded to during the encode; a header that disagrees is a warning,
    and a source labelled with one rate and averaging another (variable frame rate) is held to frame
    count and duration. `_confirm_audio` compares each re-encoded track's packet listing with the
    fingerprint from step 4 and measures the track on the output only when they differ. `_coverage`
-   picks the frames to score: the selected coverage, or for close calls and retries every 3rd frame
-   first and every frame only when that result is within 0.2 of a limit (files under ten minutes:
-   every frame). A quality miss retries: a configuration already
+   picks the frames to score: every frame for a file under ten minutes or when the setting says so,
+   otherwise the widest spacing of `quality.SPACINGS` (12, 6, 3) that still scores `MIN_SCORED`
+   (10,000) frames. A result within 0.3 of a limit is scored again at every 3rd frame and one within
+   0.2 at every frame. At spacing 6 and 12 `quality.group_select` keeps groups of three neighbouring
+   frames in a period of 97 frames (so the kept positions drift through any fixed cadence) and libvmaf
+   scores the middle of each group (`n_subsample=3`); where the self-test passed the frames are picked
+   on the GPU before `hwdownload`, otherwise after decoding. The frame count is checked against the
+   encode's own counts, not against what was scored. A quality miss retries: a configuration already
    measured on the samples that covers the miss, or a step of miss divided by the file's own slope,
    whichever predicts the smaller file; the minimum saving is checked again first.
 8. **Finalize**: only a verified, smaller output is moved into place. Otherwise the original stays.
@@ -72,7 +81,23 @@ job is queued again from analysis.
 
 Every step is timed with `Pipeline._step`, which appends start, end, seconds and the average CPU, GPU
 encoder and GPU decoder load (`telemetry.average`, from a 12-hour ring of samples) to
-`detail.timing.steps`.
+`detail.timing.steps`. Time spent paused is taken out and recorded as `paused_seconds`.
+
+### CPU limit and pause
+
+`vc/cpu.py` turns the settings `cpu_limit_pct` and `cpu_scoring_reserve` into two CPU sets
+(`cpu.limits()`): all CPUs video work may use, and the smaller set for scoring. CPUs are taken as whole
+cores with both threads, alternating between sockets (read from `/sys/devices/system/cpu`). A cgroup
+quota lower than the limit bounds the count and produces a notice. Nothing is limited when the setting
+is 0 and there is no quota.
+
+Each job has a `tools.Work`: the register of its running processes, its CPU sets and its pause state.
+`tools.working(work)` makes it current for the job's thread (and pins that thread); `tools.spawn` and
+`tools.run` start every process under it, pinned by setting the calling thread's affinity around
+`Popen` so the child inherits it. `Work.pause()` sends SIGSTOP to the job's processes and holds new
+ones; `resume()` sends SIGCONT. Timeouts and the stall guard subtract paused time. The manager keeps
+the handles (`Manager.pause`, `resume`, `paused_ids`); the routes are `POST /api/jobs/{id}/pause` and
+`/resume`, and `/api/status` lists the paused ids.
 
 ## Modules (`vc/`)
 
@@ -86,20 +111,21 @@ encoder and GPU decoder load (`telemetry.average`, from a 12-hour ring of sample
 | `pipeline.py` | One job from probe to finalize; health checks |
 | `probe.py` | ffprobe into `MediaInfo` |
 | `encoders.py` | Encoder definitions, the candidate configurations per encoder and content type, the NVENC level and maximum bitrate (`rate_limit`), which encoders take half steps |
-| `hardware.py` | Which encoders work on this machine, GPU readings, the GPU-decode self-test, the half-step self-test |
-| `quality.py` | Sample cutting, trial encodes (combined or separate), VMAF measurement, the search, bitrate profile of an encode |
+| `hardware.py` | Which encoders work on this machine, GPU readings, the GPU self-tests (decode, picking frames, encode frames kept on the GPU), the half-step self-test |
+| `quality.py` | Sample cutting, trial encodes (combined or separate), VMAF measurement at every frame or at a spacing, the search, bitrate profile of an encode |
 | `issues.py` | The Issues list: the kinds, recording, listing, the redacted export |
 | `classify.py` | Animation or live action |
 | `audio.py`, `audiocheck.py` | Audio plan and estimate; audio verification with Zimtohrli |
-| `dynamic.py` | Dolby Vision profile 8.1 and HDR10+ carry-over (currently unused, see requirements) |
+| `cpu.py` | The CPU limit: which CPUs video work may use, the smaller set for scoring, the container quota |
 | `health.py` | Detects damaged sources, classifies the fault, repairs container faults by a verified remux |
 | `learn.py` | The outcomes table: statistics, learned starting point for the search, expected saving |
 | `scanner.py` | Finds video files for manual adds and watch folders |
 | `telemetry.py` | System utilization history, CPU temperature from the host's sensors, job stage marks for the dashboard timeline |
 | `testbench.py` | Header scan kept in the database, trait combinations, the representative test set |
+| `testprofile.py` | Test profiles: parsing and checking the pasted text, resolving its media, the preview and the tests to queue |
 | `about.py`, `redact.py` | About data, settings export and import, log export, redaction |
 | `log.py` | Log files limited by size and age, usage figure, purge |
-| `tools.py` | Running ffmpeg and the other tools, with progress, cancellation and the stall guard; the encode-into-score pipe |
+| `tools.py` | Running ffmpeg and the other tools, with progress, cancellation and the stall guard; the encode-into-score pipe; a job's `Work` handle (CPU pinning, pause) |
 
 ## Two ffmpeg builds
 
@@ -125,6 +151,9 @@ addresses and marked to be rechecked every time, so a new version never runs wit
 
 - `jobs`: queue and history for conversions, tests and health checks (`kind`). `detail` is a JSON record
   of everything measured; the job dialog and the exports show it.
+  A path can be queued once at a time; tests of a profile are the exception, one per named run
+  (`db.add_job(..., run=...)`), never beside a conversion of the same file. A profile's tests carry
+  `test_profile`, `test_goal` and `test_run` in their options.
 - `ledger`: one row per analyzed file (path, size, modification time, outcome) so scans skip it next time.
 - `outcomes`: one compact row per finished file; the Statistics page and `learn.py` read only this.
 - `catalog`: what a Test bench scan read from each file's header, reused while size and time are unchanged.
@@ -141,4 +170,7 @@ addresses and marked to be rechecked every time, so a new version never runs wit
 
 `app.js` renders every page from state with a small `h()` element helper and polls the API every two
 seconds. Controls a role may not use are left out of the page; the server enforces the same rules. The
-Settings page does not redraw while one of its inputs has focus.
+Settings page does not redraw while one of its inputs has focus. It is built from three tables:
+`SETTING_FIELDS` (every setting once: label, input, full help), `SHORT` (the one-line description) and
+`SETTINGS_PAGES` (which page and group shows which keys); `SHOWN_WHEN` hides fields that do not apply.
+The page is part of the address (`#settings/<page>`).

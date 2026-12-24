@@ -20,7 +20,6 @@ audio tests also need ffmpeg's libopus and the `zimtohrli` package from the requ
 | `tests/test_testbench.py` | Test bench scan cache, preview, queued set, redacted export | seconds |
 | `tests/test_pipeline.py` | Whole conversions and test jobs on CPU encoders with real ffmpeg | minutes |
 | `tests/test_health.py` | Damage detection and container repair on generated faults | minutes |
-| `tests/test_dynamic.py` | Dolby Vision and HDR10+ carry-over | CI only |
 | `tests/test_account_setup.py` | First sign-in: user name and password, the stand-in account, hand-over after a reset, the per-account limit, the origin check, versioned page files | seconds |
 | `tests/test_bitrate_limit.py` | NVENC level and maximum bitrate by picture size and frame rate, the measuring mode | seconds |
 | `tests/test_half_steps.py` | Half-step self-test and its log lines, half steps in the search, whole numbers for encoders without fractions | seconds |
@@ -28,13 +27,13 @@ audio tests also need ffmpeg's libopus and the `zimtohrli` package from the requ
 | `tests/test_retry_sizing.py` | Which setting a retry uses after a quality miss, and the saving recheck | seconds |
 | `tests/test_issues.py` | Issues list: count, one entry per file and kind, roles, closing after a rerun, redacted export | seconds |
 | `tests/test_cpu_temperature.py` | CPU temperature from stand-in sensor files | seconds |
-| `tests/test_testbench_extremes.py` | Largest and highest-bitrate file per resolution in every set; the comparison option | seconds |
+| `tests/test_testbench_extremes.py` | Largest and highest-bitrate file per resolution in every set | seconds |
 | `tests/test_dependencies.py` | Packages pinned to exact versions with checksums | seconds |
 | `tests/test_sample_methods.py` | Combined against separate trials on real video: same frames, close sizes and scores, fallback on a mismatch | about a minute |
 | `tests/test_search_outcomes.py` | Ceiling, encoder error on every configuration, unwritable tracks, no picture size, stall: how each is reported | about a minute |
 | `tests/test_decoded_facts.py` | Wrong header frame count and rate become warnings; measured bitrates; search progress | minutes |
 | `tests/test_stage_queues.py` | The lines for the encoder and for verification: five in each, one at a time, order, the space pause, a failed verification first in line, cancelling | seconds |
-| `tests/test_verification_passes.py` | Which frames are scored: every 3rd first, when every frame follows, short files, the setting "every frame", the record of both results | seconds |
+| `tests/test_verification_passes.py` | Which frames are scored: the spacing by length, the second pass at every 3rd frame and the third at every frame, short files, the setting "every frame", older coverage values, the frame count check, the record of every spacing | seconds |
 | `tests/test_audio_precheck.py` | Re-encoded audio measured before the encode, confirmed by its packets after it, rejected before the encode, measured on the output when the packets cannot be compared | minutes |
 | `tests/test_blocked_tracks.py` | A track Matroska cannot hold is named; skip, convert to FLAC, leave out; nothing changes without the setting | minutes |
 | `tests/test_variable_frame_rate.py` | A source labelled 60 and averaging 48 frames per second converts and is held to frame count and duration | about a minute |
@@ -42,11 +41,15 @@ audio tests also need ffmpeg's libopus and the `zimtohrli` package from the requ
 | `tests/test_handled_warnings.py` | Which warnings reach the Issues list and which stay on the job | seconds |
 | `tests/test_step_load.py` | Average load per step, the step record, the processor in the export | seconds |
 | `tests/test_nvenc_preset.py` | p5 as default, the preset choice, older settings files | seconds |
+| `tests/test_grouped_spacing.py` | Spacing 6 and 12 on real video: the scores of the scored frames equal their every-frame scores; the GPU command and its fallback (with the tool call replaced) | about a minute |
+| `tests/test_gpu_frames.py` | Encode frames kept on the GPU: the arguments, the self-test with stand-in results, one retry through memory when that encode fails | seconds |
+| `tests/test_cpu_limit.py` | Max CPU usage: threads for a percentage, whole cores over two sockets, the scoring reserve, a container quota, pinned child processes and job threads, the settings route | seconds |
+| `tests/test_pause.py` | Pause and Resume of one file: its processes stop and continue, paused time is not a stall or a timeout, cancel while paused, the routes and roles | seconds |
+| `tests/test_test_profile.py` | Test profiles: the format, refused keys and values, media by path, test number and traits, files outside the media folders, runs, the CPU limit rule, preview and queue routes, the export | seconds |
+| `tests/test_unlabelled_wide_colour.py` | 10-bit 2160p labelled BT.2020 without a transfer label is skipped; unlabelled and labelled files are not; catalog rows of earlier versions are read again | seconds |
 | `tests/test_database_threads.py` | Rows read and written by several threads through the one connection are always whole; claiming a job while pages read | seconds |
 
-The Dolby Vision tests need `dovi_tool` and `hdr10plus_tool`, which CI installs at pinned versions with
-checksums. Without them those tests skip. While changing code, run the fast files and the tests that
-failed; run everything before a release.
+While changing code, run the fast files and the tests that failed; run everything before a release.
 
 Each test's name or docstring says what it tests. Never skip, disable or loosen a test to get a pass.
 
@@ -74,7 +77,12 @@ These have only been exercised on the owner's server or not at all. State them i
 | One process per trial (0.6.0) | Confirmed with HEVC NVENC on the RTX 3050: same scores as separate processes, about a third less time per trial. Quick Sync, VAAPI and AV1 untested |
 | Sized retry (0.6.0) | Seen working once on the RTX 3050: a 2160p film that missed the floor by 0.90 passed on the next attempt |
 | Encode and verify queues (0.7.0) | CPU encoders and simulated stages only. Never run on a GPU, with large files, or with temporary storage near full |
-| Every 3rd frame first (0.7.0) | The rule is tested with fixed scores; the 0.2 margin is not measured on NVENC output. `detail.coverage_check` in the exports is the evidence to collect |
+| Verification by spacing (0.8.0) | The rule is tested with fixed scores, and the scores at spacing 6 and 12 with real video on the CPU. The margins 0.3 and 0.2 are not measured on NVENC output. `detail.coverage_check` in the exports is the evidence to collect |
+| Frames picked on the GPU (0.8.0) | A simpler form of the command was run by hand on an RTX 3050 with an 8-bit HEVC source: identical scores. The shipped expression with shifting groups, H.264 and 10-bit sources have not run on a GPU. The self-test at start-up and the fallback per file are tested with stand-in results only |
+| Encode frames kept on the GPU (0.8.0) | Never run on a GPU. Arguments, self-test logic and the retry through memory are tested with stand-in results |
+| Max CPU usage (0.8.0) | Pinning tested on a 4-thread machine and with stand-in processor layouts (two sockets, hyper-threading). Not run on a two-socket server; whether NVENC, NVDEC or the driver object to a restricted CPU set is unknown; temperature under pinning not measured. The container quota is read from stand-in cgroup files |
+| Pause of one file (0.8.0) | Stand-in processes and CPU encoders. Stopping and continuing a process that holds an NVENC or NVDEC session has not been run; whether the driver tolerates a long stop is unknown |
+| Test profiles (0.8.0) | Automated tests and a browser check on generated clips; not used on a real library |
 | Audio check before the encode (0.7.0) | Opus and FLAC from synthetic audio on the CPU. Whether the packet listings agree on real multichannel tracks, and with GPU decoding of the video in the same command, is untested; a mismatch falls back to measuring the output |
 | NVENC preset p5 as default (0.7.0) | Measured on one whole 1080p file and on samples of 11 files (preset set by an imported settings file). 2160p speed and AV1 untested |
 | More samples before a long encode (0.7.0) | Tested with fixed scores only; never run on a real long file |
@@ -90,7 +98,6 @@ These have only been exercised on the owner's server or not at all. State them i
 | ZFS cache reading | Seen working on the owner's host |
 | AMD and Intel GPU readings | Untested; Intel GPU load is not reported |
 | Health check on real damaged files | Generated faults only |
-| Dolby Vision and HDR10+ carry-over | Generated metadata on the CPU encoder only; currently unused |
 | Animation detector thresholds | Set from 64 labelled files of one library; held-frame and grain limits are provisional |
 | Audio thresholds | Synthetic audio only |
 

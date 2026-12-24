@@ -3,6 +3,117 @@
 All notable changes are recorded here. Versions follow [Semantic Versioning](https://semver.org/).
 The version number lives in the `VERSION` file and is shown in the web UI under About and Settings.
 
+## [0.8.0] - 2026-12-24
+
+### Highlights
+- **Max CPU usage** in Settings: a percentage of the machine's threads that all video work stays within
+  (39% of 72 threads shows as "28 of 72 threads"). Work is pinned to whole cores spread over the sockets,
+  and quality scoring keeps 8 threads free for the encoder. The web pages are not limited.
+- **Pause** on every running file's card, beside Cancel and Details: it freezes that file's work where it
+  is, and Resume continues it. "Pause queue" still only stops new files from starting.
+- Verification of long files is several times faster: frames are picked on the GPU before they are copied
+  to memory, and a long file is scored at every 12th, 6th or 3rd frame, the widest that still scores
+  10,000 frames. A close result is scored again more densely. Measured on an RTX 3050 on 40 seconds of a
+  4K film: 17.7 s against 60.6 s, with identical scores on the frames both scored.
+- Settings has a side menu: a short Common page first, then Quality details, Files and audio, Hardware,
+  Users and System, each with its own address and a count of values that differ from the defaults.
+- Test bench: **Import profile** takes a pasted test profile (goal, files, settings, several named runs),
+  shows what it would do and queues it on confirmation. See docs/test-profiles.md.
+- Clean-up: three retired settings, the Test bench comparison option and the unused HDR and Dolby Vision
+  conversion code and its three tools are removed. HDR files are still detected and left untouched.
+
+### Added
+- **Max CPU usage** (Settings, Common). 100 means no limit, which is the default. The number of threads
+  is shown beside the field. Every process started for video work (probe, samples, encode, scoring, audio
+  and health checks) is pinned to that many CPUs: whole cores with both of their threads, alternating
+  between the sockets. The quality measure is told the same number of threads. Reason for the design:
+  on the test server (72 threads) libvmaf started 72 threads under a Docker limit of 28, used the
+  container's time quota up and stalled everything in it, the encode included: the same 1080p file
+  encoded at 68 frames per second beside a search and at 192 without one.
+- **Threads kept free for the encoder.** Scoring and sample trials use the limit minus a reserve (hidden
+  setting `cpu_scoring_reserve`, default 8, never more than a third of the limit); when a search and a
+  verification score at the same time they share that number. The encode and the audio work may use every
+  CPU inside the limit. The 8 is a starting value, not a measured one.
+- **A lower container limit is reported.** When the container's own CPU quota (cgroup `cpu.max`) is lower
+  than the limit set here, the lower one is used and every settings page says so. Recommended: set the
+  limit in Settings and remove the Docker limit or set it no lower.
+- **Pause and Resume for one file.** The file's processes are stopped in place (SIGSTOP) and continued
+  (SIGCONT); a paused file keeps its place and its GPU memory. The stall guard and the step timeouts do
+  not count paused time, the step record carries `paused_seconds`, and speed figures leave the pause out.
+  Cancel works on a paused file. The header shows "N encodes, M paused". Operators and admins can pause.
+- **Verification by spacing** ("Automatic", the new default of Verification coverage). A file under ten
+  minutes is scored on every frame. A longer one is scored at the widest of every 12th, 6th or 3rd frame
+  that still scores at least 10,000 frames. A result within 0.3 of a limit is scored again at every 3rd
+  frame, and one within 0.2 of a limit at every frame, which decides. At spacing 6 and 12 the app keeps
+  groups of three neighbouring frames and scores the middle one, so each scored frame is measured with
+  its true neighbours; the scores equal the every-frame scores of the same frames exactly (tested here on
+  the CPU). The kept groups shift through the file so no fixed pattern in the source lines up with them.
+- **Frames picked on the GPU.** Where the start-up self-test passes, the source and the output are decoded
+  on the GPU, the frames to score are picked there and only those are copied to memory. If that command
+  fails for a file, the frames are picked after decoding, as before, and the job says why.
+- **Encode frames kept on the GPU.** Where a second self-test passes (identical pictures to the present
+  path, per source bit depth, and a real encode), decoded frames go to NVENC without a copy through
+  memory. A file whose encode fails that way is encoded once more through memory and the job records it
+  (`detail.decode.encode_frames`). Sample trials keep the present path.
+- **Test profiles** (Test bench, Import profile, admins only). A profile is a JSON text with a name, a
+  goal, the depth, settings for its tests, up to 8 named runs of the same files with different settings,
+  and media by path, by the number of an earlier test, or by traits. The preview lists the files found,
+  what is missing or left out, and the settings that differ from the saved ones; nothing is queued before
+  Queue is pressed. A profile cannot change saved settings, can set only an allowed list of settings,
+  cannot name files outside the media folders and can lower the CPU limit but not raise it. Name, goal and
+  run label are stored with each test and written to the export. Format: docs/test-profiles.md.
+- **Skip of unlabelled wide colour.** 10-bit 2160p video labelled BT.2020 whose transfer curve is not
+  labelled is left untouched with that reason: it is probably HDR with a label missing. Files without any
+  colour label are treated as SDR as before (the owner looked through such files in one library).
+- `coverage_check` in a job's details also records what every 6th and every 12th frame would have given
+  whenever every frame was scored, besides every 3rd.
+- Log export: `system.json` carries the CPU limit, the CPUs in use, the container quota and the result of
+  the half-step test. The test export lists the profiles its tests came from.
+
+### Changed
+- **Settings page.** A side menu replaces the single long page. Common holds the settings changed most;
+  the other pages hold the rest. Each field shows a short description with the full text behind "More".
+  Fields that do not apply are hidden (the output folder in replace mode, schedule times while the
+  schedule is off). System warnings appear on every settings page. On a narrow screen the menu sits above
+  the page.
+- **Verification coverage** has two choices: "Automatic: by the file's length" and "Full: every frame".
+  "Every 3rd" and "every 5th" are gone; a stored or imported value of either reads as Automatic. In
+  Automatic every file of ten minutes or more follows the spacing rule, not only close calls and retries.
+- **Extra samples before a long encode** run when the file is 30 minutes or longer and the sample 1% low is
+  less than 2.0 above the floor (was 1.0), or the samples missed only the margin. In the 0.7.0 run the
+  samples of long files read the 1% low up to 2.12 above the whole file, and four of seven first attempts
+  missed the floor.
+- **Frame count check.** The output's frame count is held against the frames the encode itself counted,
+  so it covers the whole file whatever spacing was scored.
+- The image no longer contains `dovi_tool`, `hdr10plus_tool` and MKVToolNix.
+
+### Removed
+- Settings `lookahead` (retired in 0.7.0), `sample_method` and `half_steps` (both decided by measurement
+  in the 0.6.0 run: one process per trial, half steps wherever the start-up test passes), and the hidden
+  settings `hdr_sources` and `dynamic_hdr`. Stored or imported values of them are ignored.
+- The Test bench option "compare presets and sample methods". A test profile with several runs replaces it.
+- The HDR10, Dolby Vision and HDR10+ conversion code. HDR sources were already skipped; detection and the
+  skip stay. If HDR is taken up again it starts from a quality measure that can be trusted for HDR.
+- An unused threshold of the animation detector.
+
+### Fixed
+- The position clock on a running file's card stayed at 00:00:00 during verification. It now follows
+  every step whose progress is a position in the file, and is not shown where it is not.
+- Bold text in the changelog on the About page was shown with its asterisks.
+
+### Known limits
+- Not run on a GPU before release: frames picked on the GPU with the shifting groups (a simpler form of
+  the command was run by hand on an RTX 3050), encode frames kept on the GPU, pausing a GPU encode or
+  decode, and H.264 and 10-bit sources on either GPU path. Each GPU path has a self-test and a fallback
+  to the method of 0.7.0.
+- CPU pinning was tested with stand-in processor layouts. It has not run on a machine with two sockets,
+  and the temperature under pinning is not measured.
+- The accuracy of spacing 6 and 12 against every frame rests on one public film and on short test clips;
+  the margins 0.3 and 0.2 are provisional. Files scored on every frame record all three spacings for that
+  comparison.
+- A file paused for a long time holds its place in the queue and its temporary files. Do not restart the
+  app with files paused: running files start again from analysis after a restart, as before.
+
 ## [0.7.0] - 2026-12-23
 
 ### Highlights

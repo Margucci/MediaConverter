@@ -32,9 +32,12 @@ keep the picture visually indistinguishable from the source, converts, verifies,
   encoder configurations (B-frames, reference mode, look-ahead, adaptive quantization) per file.
 - **HDR sources are not converted** (decided after the first large Test bench run): the public VMAF models
   are trained on SDR and the predictions for HDR files looked far too optimistic. Every HDR10, HLG,
-  Dolby Vision and HDR10+ source is skipped with a reason. The HDR and Dolby Vision code stays in the
-  program, unused, until a trustworthy HDR quality measure exists. The hidden setting `hdr_sources`
-  (`skip` | `convert`) exists so the tests keep that code working.
+  Dolby Vision and HDR10+ source is skipped with a reason. The conversion code was removed in 0.8.0 on
+  the owner's word: if HDR is taken up again it starts from scratch, with a quality measure that can be
+  trusted for HDR. Detection and the skip stay.
+- A 10-bit 2160p file labelled BT.2020 without a transfer label is skipped as probable HDR. Files with
+  no colour labels at all are SDR: the owner looked through those of their library and said to encode
+  them as SDR.
 - CPU encoding as a fallback is off by default.
 - NVENC preset p5 is the standard (decided from a measurement: 1.7 times the encode speed of p7 for about
   2% more size), with the preset as a choice in Settings.
@@ -52,10 +55,13 @@ Decided after a run in which the encoder was idle for a third of the time while 
 - Five in each queue: up to five analyzed files wait to encode and up to five finished encodes wait to
   be verified. One file encodes and one is verified at a time. A stage pauses when the queue after it
   is full, and encoding pauses when temporary space runs low.
-- Verification of close calls and retries scores every 3rd frame first and every frame only if the
-  result is within 0.2 of a limit. Files under ten minutes keep every frame.
+- Verification scales with the file's length (0.8.0, after a 4K 60 frames-per-second film took over
+  three hours to score): every frame under ten minutes, otherwise the widest of every 12th, 6th or 3rd
+  frame that still scores 10,000 frames, with a denser second pass on a close result. "Every frame" for
+  every file stays a choice; "every 3rd" and "every 5th" as fixed choices were removed.
 - Converted audio is checked before the video is encoded.
-- Before a long encode whose samples were borderline, extra samples are checked.
+- Before the encode of a file of 30 minutes or more whose sample 1% low is less than 2.0 above the
+  floor, extra samples are checked (only files at risk, not every long file).
 - Variable frame rate files are verified by frame count and duration.
 - When samples reach the target of 96 but miss the extra 0.5 margin, the full encode is done and the
   whole-file check decides. Accepted: some such encodes will fail that check.
@@ -85,6 +91,14 @@ Decided after a run in which the encoder was idle for a third of the time while 
   a purge asks for confirmation. These sit on the About page beside the exports; the buttons there
   share one column and one size.
 - The header shows a red dot and the number of encodes while something is encoding, without further words.
+- Settings has a side menu (the owner's pick from four layouts): a short Common page, then Quality
+  details, Files and audio, Hardware, Users and System. Each page has its own address, shows how many
+  of its values differ from the defaults, and carries the system warnings.
+- Each running file's card has Pause, Cancel and Details, in that order. Pause freezes that file's work
+  in place and Resume continues it. "Pause queue" stays; there is no "pause all" in the header.
+- Max CPU usage is a setting: a percentage with the thread count beside it, for all video work and not
+  for the web pages, no limit by default. The reason is heat on a 72-thread server. A temperature
+  limit was offered and declined.
 - Exports carry what an analysis of speed needs: processor and thread count, the load per step with its
   start and end, and separate times for the audio check and for scoring.
 
@@ -133,8 +147,12 @@ A development aid the owner intends to remove once tuning is done, so it is kept
 - The largest file of each resolution is always in the set (and, by the developer's reading, the
   highest-bitrate one), so the bitrate maximum can be set from what the biggest files really need, with a
   buffer on top. Test bench files are not played, so their encodes run with a maximum that cannot interfere.
-- An option runs the same file's samples through several methods (sample method, encoder presets) to
-  compare size, quality and time. Off by default.
+- A test profile can be imported (0.8.0, owner's request): a text written by whoever analyzes the
+  results, pasted into a dialog, that names a goal, files and settings; the app previews it and queues
+  the tests on confirmation. Several named runs test the same files under different settings, which
+  replaced the earlier comparison option. Format: [test-profiles.md](test-profiles.md). The developer's
+  choices, open to change: admins only, app-wide settings are listed to set by hand, a profile may lower
+  the CPU limit and never raise it.
 
 ## Working agreements
 

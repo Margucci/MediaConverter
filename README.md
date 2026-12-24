@@ -18,17 +18,21 @@ before it is kept.
 - Manual queue, watch folders and a schedule window. Analysis runs ahead of the encoder: up to five analyzed files wait to encode, one encodes, up to five wait to be verified, one is verified.
 - Every analyzed file is recorded, so scans never analyze or re-encode the same file twice.
 - Space saved is tracked per file, per library folder and per day.
-- HDR sources (HDR10, HLG, Dolby Vision, HDR10+) are skipped and left untouched: the quality measure is not proven for HDR.
+- HDR sources (HDR10, HLG, Dolby Vision, HDR10+) are skipped and left untouched: the quality measure is not proven for HDR. 10-bit 4K video labelled BT.2020 without a transfer label is skipped too, as probable HDR with a label missing.
+- Max CPU usage: a limit in Settings for all video work, as a percentage with the thread count beside it. Work is pinned to whole cores and scoring leaves threads free for the encoder.
+- Pause and Resume on every running file, besides pausing the queue.
+- Verification scales with the file's length: every frame under ten minutes, then every 3rd, 6th or 12th frame while at least 10,000 frames are scored, with a denser second pass on a close result. "Every frame" for every file is a setting.
 - Sign-in with three roles (Admin, Operator, Viewer), your own user name and password chosen at first sign-in, and slowed retries after failed attempts.
 - Issues page: files whose result points at something the program should handle better, with a count on the tab and an export without file names.
 - Quality levels in half steps where the encoder acts on them, tested on the GPU at start-up and written to the log.
-- Test bench: scans the chosen folders, builds a test set that covers every combination of source traits, and measures it without changing anything.
+- Test bench: scans the chosen folders, builds a test set that covers every combination of source traits, and measures it without changing anything. A pasted [test profile](docs/test-profiles.md) queues a described run: goal, files, settings, several named runs.
+- Settings in a side menu: a short Common page, then Quality details, Files and audio, Hardware, Users and System.
 - Live system utilization on the dashboard: CPU temperature, a GPU, encoder and CPU timeline over 2 minutes to 24 hours with job stage markers, VRAM, and memory split into this app, ZFS cache and everything else.
 - Source health: damaged sources are detected during conversion and left untouched; quick and thorough health checks from the Library; container faults repaired by a verified rebuild without re-encoding.
 - Optional queue order by expected saving.
 - A track a Matroska file cannot hold is named; a setting chooses between skipping the file (default), converting an audio track to FLAC, or leaving the track out.
 - NVIDIA encoder preset p5 by default, with p6 and p7 as a choice.
-- GPU decoding on NVIDIA, used only after a self-test shows it matches the CPU decoder bit for bit.
+- GPU decoding on NVIDIA, used only after a self-test shows it matches the CPU decoder bit for bit. Frames for verification are picked on the GPU, and encode frames stay on the GPU, where further self-tests pass.
 - Statistics: totals, space saved per day and breakdowns by codec, resolution, dynamic range, content and folder, with a reset.
 - Learns from finished files: the quality search for a new file starts where similar earlier files ended, which saves trial encodes. The result is still measured per file.
 - About page with version, license and changelog; settings export and import; log export, optionally with file and folder names redacted.
@@ -45,11 +49,15 @@ before it is kept.
 | Half quality steps (0.6.0) | Confirmed on an RTX 3050 (chosen in 21 of 48 configurations). Other GPUs test themselves at start-up and log the result |
 | One encode and one scoring run per trial (0.6.0) | Confirmed on an RTX 3050 with HEVC NVENC: same scores, about a third less time per trial. Quick Sync and VAAPI not yet run |
 | Encode and verify queues (0.7.0) | Covered by automated tests on CPU encoders. Not yet run on a GPU or under a real library's load |
-| Every 3rd frame first in verification (0.7.0) | The 0.2 margin rests on CPU x265 output of public films. Not yet measured on NVENC output; each job records both results when every frame is scored |
+| Verification by spacing (0.8.0) | Scores at spacing 6 and 12 equal the every-frame scores of the same frames in tests on the CPU. How far the 1% low of a spaced pass is from every frame rests on one public film; the margins 0.3 and 0.2 are provisional. Each job scored on every frame records all three spacings |
+| Frames picked on the GPU, encode frames kept on the GPU (0.8.0) | A simpler form of the pick was run by hand on an RTX 3050 (identical scores, 3.4 times as fast as 0.7.0). The shipped commands have not run on a GPU; each has a self-test and falls back to the 0.7.0 method |
+| Max CPU usage and pinning (0.8.0) | Tested with stand-in processor layouts and on a 4-thread machine. Not yet run on a two-socket server; temperature under pinning not measured |
+| Pause of one file (0.8.0) | Tested with CPU encoders and stand-in processes. Pausing a GPU encode or decode has not been run |
+| Test profiles (0.8.0) | Covered by automated tests and a browser check. Not yet used on a real library |
 | Audio check before the encode (0.7.0) | Tested with Opus and FLAC from synthetic audio. Not yet run on real tracks |
 | NVENC preset p5 as default (0.7.0) | Measured on one 1080p file on an RTX 3050 and on samples of 11 files. 2160p speed and AV1 not measured |
 | Tracks Matroska cannot hold (0.7.0) | Tested on a generated FLV file with Nellymoser audio. Not yet run on real files |
-| HDR10, HLG, Dolby Vision and HDR10+ sources | Not converted. These files are skipped and left untouched. The carry-over code is kept, unused, until an HDR quality measure exists |
+| HDR10, HLG, Dolby Vision and HDR10+ sources | Not converted. These files are skipped and left untouched. The conversion code was removed in 0.8.0; detection stays |
 | Interlaced and 12-bit sources | Not supported. These files are skipped and left untouched |
 | Test bench | Implemented, covered by automated tests on CPU encoders |
 | Source health check and repair | Implemented, covered by automated tests on generated faults. Not yet run on real damaged files |
@@ -71,14 +79,15 @@ before it is kept.
 2. **Sample.** Short excerpts are cut from across the file. Each candidate encoder configuration is run at
    several quality levels and scored with VMAF. The search keeps the smallest setting whose mean VMAF and
    worst-1% VMAF both meet the target, in half steps where the encoder acts on them. If the predicted
-   saving is below the threshold, the file is skipped. A long file whose samples were a close call gets
-   25 more samples before the encode.
+   saving is below the threshold, the file is skipped. A file of 30 minutes or more whose sample 1% low
+   is less than 2.0 above the floor gets 25 more samples before the encode.
 3. **Encode.** The whole file is encoded with the chosen settings. One file encodes at a time; analyzed
    files wait in a line of at most five.
 4. **Verify.** Structure (duration, resolution, frame rate, frame count, every track, attachments, chapters,
    HDR signalling) and whole-file VMAF are checked. Frame count and rate are held against what the source
-   decoded to, not against its header. Close calls and retries are scored on every 3rd frame first and on
-   every frame only when that result is within 0.2 of a limit. A quality miss triggers a retry sized to
+   decoded to, not against its header. A file under ten minutes is scored on every frame; a longer
+   one at the widest of every 12th, 6th or 3rd frame that still scores 10,000 frames, again at every 3rd
+   when the result is within 0.3 of a limit, and on every frame when it is within 0.2. A quality miss triggers a retry sized to
    the miss. One file is verified at a time while the next one encodes.
 5. **Finalize.** Only a fully verified, smaller output is moved into place. Otherwise the original is kept
    and the reason is recorded.
@@ -105,8 +114,12 @@ These steps are documented for testing only. See the warning at the top of this 
    and setting `TZ` to your time zone.
 3. Open `http://<truenas-ip>:7645` and sign in with the user name `username` and the password `password`.
    Your own user name and password are asked for before anything else works; `username` cannot be kept.
-4. Settings > System lists every encoder, whether it works on this machine and whether it acts on half
-   quality steps. Settings > Users adds more accounts.
+4. Settings > System lists every encoder, whether it works on this machine, whether it acts on half
+   quality steps, and which GPU self-tests passed. Settings > Users adds more accounts.
+5. To limit CPU use, set **Max CPU usage** under Settings > Common instead of a CPU limit on the
+   container. A container limit (`cpus:` in the compose file, or the CPU field of the app) is a time
+   quota: when the quality measure uses it up, every process in the container stalls, the encode
+   included. If you keep one, set it no lower than the limit in Settings; the app reports a lower one.
 
 The image is published at `ghcr.io/margucci/mediaconverter` and needs no registry sign-in. While testing,
 leave output handling on "Write to output folder" so that source files are never touched.
