@@ -137,6 +137,7 @@ def test_a_process_started_for_a_job_runs_only_on_that_jobs_cpus():
     limits = cpu.Limits(all=mine[:2], scoring=mine[:1], total=len(mine), percent=50, reserve=1, quota=None, by_quota=False)
     before = os.sched_getaffinity(0)
     with tools.working(tools.Work(limits, "test")):
+        assert os.sched_getaffinity(0) == set(mine[:2]), "the job's own thread keeps to the limit too, for work done inside the app"
         assert eval(tools.run(SHOW).stdout) == list(mine[:2])
         proc = tools.spawn(SHOW, scoring=True, stdout=subprocess.PIPE, text=True)
         assert eval(proc.communicate()[0]) == list(mine[:1])

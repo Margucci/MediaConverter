@@ -254,3 +254,4 @@ details.fold[open]{padding-bottom:12px}
 .withnote input{flex:0 1 120px;min-width:80px}
 .withnote .beside{font-size:13px;color:var(--sec);white-space:nowrap}
 .profilebox{width:100%;box-sizing:border-box;min-height:180px;padding:10px;background:var(--bg);color:var(--strong);border:1px solid var(--border);border-radius:2px;font-size:13px;resize:vertical}
+.handnote{margin-top:10px;padding:10px 12px;border-left:3px solid var(--warn);background:var(--idle);color:var(--text)}

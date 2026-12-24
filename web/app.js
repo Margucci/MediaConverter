@@ -547,7 +547,6 @@ function viewTests() {
 function profileDialog() {
   const box = h("textarea", { id: "profile-text", class: "mono profilebox", rows: 10, spellcheck: "false", "aria-label": "Test profile", placeholder: "Paste the test profile here" });
   const out = h("div", { id: "profile-preview", "aria-live": "polite" });
-  const shown = (v) => (v === true ? "on" : v === false ? "off" : v === "" ? "empty" : String(v));
   const preview = async () => {
     let p;
     try { p = await api("/tests/profile/preview", "POST", { text: box.value }); }
@@ -557,17 +556,17 @@ function profileDialog() {
       const done = await api("/tests/profile/queue", "POST", { text });
       $("#dialog").close(); toast(done.message); refresh();
     });
-    out.replaceChildren(
+    out.replaceChildren(...[
       h("h3", { style: "margin:16px 0 4px" }, p.name),
       h("p", { class: "msg", style: "margin:0 0 10px" }, p.goal),
       kv([["Depth", p.depth === "full" ? "Full: every file is encoded and verified, then the output is discarded" : "Samples only"],
         ["Tests", `${p.tests} (${p.files.length} file${p.files.length === 1 ? "" : "s"} × ${p.runs.length} run${p.runs.length === 1 ? "" : "s"})`]]),
       h("div", { class: "label", style: "margin-top:12px" }, "Settings for these tests only"),
       h("div", { class: "checks one", style: "margin-top:6px" }, p.runs.map((r) => h("div", {},
-        h("b", {}, r.label || "This run"), ": ", r.differs.length ? r.differs.map((d) => `${settingName(d.key)} ${shown(d.to)} (yours: ${shown(d.from)})`).join("; ") : "the same as your settings"))),
+        h("b", {}, r.label || "This run"), ": ", r.differs.length ? r.differs.map((d) => `${settingName(d.key)}: ${settingValue(d.key, d.to)} (yours: ${settingValue(d.key, d.from)})`).join("; ") : "the same as your settings"))),
       h("div", { class: "msg", style: "margin-top:6px" }, "Your saved settings are not changed. Tests never replace or change a file of the library."),
-      p.by_hand.length ? h("div", { class: "st skip", style: "padding:10px 12px;margin-top:10px" }, "Set by hand before you queue (these belong to the whole app, so a profile cannot change them): ",
-        p.by_hand.map((b) => `${b.name} ${shown(b.to)}${b.differs ? ` (now ${shown(b.from)})` : " (already so)"}`).join("; "), ".") : null,
+      p.by_hand.length ? h("div", { class: "msg handnote" }, h("b", {}, "Set by hand before you queue. "), "These belong to the whole app, so a profile cannot change them: ",
+        p.by_hand.map((b) => `${b.name}: ${settingValue(b.key, b.to)}${b.differs ? ` (now ${settingValue(b.key, b.from)})` : " (already so)"}`).join("; "), ".") : null,
       h("div", { class: "label", style: "margin-top:12px" }, `Files found · ${p.files.length}`),
       p.files.length ? h("div", { class: "scroll", style: "max-height:240px;overflow:auto" }, h("table", {}, h("thead", {}, h("tr", {}, ["File", "Named", "Source", "Minutes"].map((x) => h("th", { scope: "col" }, x)))),
         h("tbody", {}, p.files.map((f) => h("tr", {}, h("td", { class: "name", title: f.path }, base(f.path)), h("td", {}, f.named), h("td", {}, f.about), h("td", { class: "mono" }, f.minutes))))))
@@ -578,7 +577,7 @@ function profileDialog() {
         h("div", { class: "checks one", style: "margin-top:6px" }, p.skipped.map((m) => h("div", { class: "no" }, `${base(m.path)}: ${m.reason}`)))) : null,
       p.too_many ? h("div", { class: "st bad", style: "padding:10px 12px;margin-top:10px" }, "That is more tests than one profile may queue (500).") : null,
       h("div", { class: "actions", style: "margin-top:14px" },
-        h("button", { onclick: queueNow, disabled: !p.tests || p.too_many }, `Queue ${p.tests} test${p.tests === 1 ? "" : "s"}`)));
+        h("button", { onclick: queueNow, disabled: !p.tests || p.too_many }, `Queue ${p.tests} test${p.tests === 1 ? "" : "s"}`))].filter(Boolean));
   };
   openDialog(h("h2", {}, "Import a test profile"),
     h("p", { class: "msg" }, "Paste a test profile: a description of a test run with its goal, the files to test and the settings to test them with. Preview shows what it would do. Nothing is queued until you press Queue."),
@@ -822,7 +821,7 @@ function viewWatch() {
 // ---------- sign-in and accounts ----------
 async function signOut() {
   try { await api("/auth/logout", "POST"); } catch (e) { /* already signed out */ }
-  state.me = null; state.status = null; state.users = null;
+  state.me = null; state.status = null; state.users = null; state.usersAsked = false;
   if ($("#dialog").open) $("#dialog").close();
   render();
 }
@@ -990,7 +989,19 @@ const SETTING_FIELDS = [
   ]],
 ];
 const FIELD = Object.fromEntries(SETTING_FIELDS.flatMap(([, fields]) => fields).map((f) => [f[0], f]));
-const settingName = (key) => (FIELD[key] ? (SHORT[key] && SHORT[key][1]) || FIELD[key][1] : key);
+// Settings without a field on the page (a test profile can still set them).
+const UNLISTED = { cpu_scoring_reserve: "CPU threads kept free of scoring", sample_margin: "Sample margin (VMAF)", sample_seconds: "Sample length (seconds)" };
+const settingName = (key) => (FIELD[key] ? (SHORT[key] && SHORT[key][1]) || FIELD[key][1] : UNLISTED[key] || key).replace(/ \(%\)$/, "");
+// A setting's value as the page words it: the choice's label, on or off, "no limit".
+function settingValue(key, v) {
+  if (v === true) return "on";
+  if (v === false) return "off";
+  if (v === "") return "empty";
+  if (key === "cpu_limit_pct") return v > 0 && v < 100 ? `${v}%` : "no limit";
+  const options = FIELD[key] && FIELD[key][2] === "select" ? FIELD[key][3] : null;
+  const found = options && options.find(([value]) => String(value) === String(v));
+  return found ? found[1].split(":")[0] : String(v);
+}
 
 // One short line of help per setting; the full text above is then behind "More". [short help, shorter label].
 const SHORT = {
@@ -1127,6 +1138,10 @@ function viewSettings() {
   const s = st.settings, sys = state.system;
   const defaults = sys ? sys.defaults : null;
   const locked = !can("admin");
+  if (!locked && !state.users && !state.usersAsked) {   // for the number beside "Users" in the menu
+    state.usersAsked = true;
+    api("/users").then((u) => { state.users = u; if (state.view === "settings") redrawSettings(); }).catch(() => {});
+  }
   const pages = SETTINGS_PAGES.filter((p) => !p.admin || !locked);
   const page = pages.find((p) => p.id === state.settingsPage) || pages[0];
   const changed = (key) => !!defaults && key in defaults && JSON.stringify(s[key]) !== JSON.stringify(defaults[key]);
@@ -1145,7 +1160,8 @@ function viewSettings() {
   const helpFor = (key, full) => {
     const short = SHORT[key] && SHORT[key][0];
     if (!short) return full ? [h("span", { class: "help" }, full)] : [];
-    return [h("span", { class: "help" }, short), full && full !== short ? h("details", { class: "more" }, h("summary", {}, "More"), h("p", {}, full)) : null];
+    // "More" only where the full text says more than the short line does.
+    return [h("span", { class: "help" }, short), full && full.length > short.length + 40 ? h("details", { class: "more" }, h("summary", {}, "More"), h("p", {}, full)) : null];
   };
   const field = (key) => {
     if (SHOWN_WHEN[key] && !SHOWN_WHEN[key](s)) return null;
@@ -1177,7 +1193,7 @@ function viewSettings() {
     else input = h("input", { id, type, value: s[key], disabled: locked, step: type === "number" ? "any" : null, onchange: (e) => save(key, type === "number" ? Number(e.target.value) : e.target.value) });
     return h("div", { class: "field" }, h("div", { class: "lab" }, h("label", { for: id, class: "label" }, label), mark), input, helpFor(key, full));
   };
-  const menu = h("nav", { class: "panel setmenu", "aria-label": "Settings sections" }, pages.map((p) => {
+  const menu = h("nav", { class: "panel setmenu", "aria-label": "Settings sections" }, pages.flatMap((p) => {
     const keys = pageKeys(p), differ = keys.filter(changed).length;
     const count = p.id === "users" ? (state.users ? state.users.users.length : "") : keys.length || "";
     return [p.rule ? h("hr", {}) : null,

@@ -138,10 +138,15 @@ def current() -> "Work | None":
 
 @contextlib.contextmanager
 def working(work: "Work | None"):
-    """Everything started inside belongs to `work` (in this thread, and in threads started through carried())."""
+    """Everything started inside belongs to `work` (in this thread, and in threads started through carried()).
+
+    The thread itself is held to the job's CPUs as well, so work done inside the app for the job
+    (the audio measure, reading scores) keeps to the limit like the processes it starts.
+    """
     token = _work.set(work)
     try:
-        yield work
+        with _pinned(work.limits.all if work is not None and work.limits is not None else None):
+            yield work
     finally:
         _work.reset(token)
 
