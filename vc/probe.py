@@ -227,6 +227,24 @@ def probe(path: str) -> MediaInfo:
     return info
 
 
+UNLABELLED = ("", "unknown", "unspecified", "reserved")
+WIDE_COLOUR = ("bt2020", "bt2020nc", "bt2020c")
+
+
+def unlabelled_wide_colour(info: MediaInfo) -> bool:
+    """10-bit 2160p video labelled BT.2020 (primaries or matrix) whose transfer curve is not labelled.
+
+    Wide colour at that size and depth is how HDR is delivered, and the transfer label is the only
+    thing that marks a file as HDR here, so such a file is probably HDR with a label missing. A file
+    with no colour labels at all is not matched: those were checked by eye in one library (42 files)
+    and were SDR. Neither is a file whose transfer is labelled, whatever it says.
+    """
+    from .learn import resolution
+    return (info.hdr == "sdr" and info.bit_depth >= 10 and resolution(info.width, info.height) == "2160p"
+            and info.color_transfer in UNLABELLED
+            and (info.color_primaries in WIDE_COLOUR or info.color_space in WIDE_COLOUR))
+
+
 def _inspect_first_frame(info: MediaInfo) -> None:
     """HDR10 static metadata and HDR10+ dynamic metadata live in frame side data."""
     try:

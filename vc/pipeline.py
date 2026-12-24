@@ -15,7 +15,7 @@ from .db import ACTIVE
 from .encoders import SPECS, Candidate, candidates, fmt_q, rate_limit, video_args
 from .log import log
 from .redact import quote
-from .probe import TAG_MARKER, MediaInfo, previously_transcoded, probe
+from .probe import TAG_MARKER, MediaInfo, previously_transcoded, probe, unlabelled_wide_colour
 from .quality import whole
 from .tools import Cancelled, ErrorLines, Stalled, ToolError, run_ffmpeg
 
@@ -24,8 +24,7 @@ STALE_TAGS = ("BPS", "NUMBER_OF_BYTES", "NUMBER_OF_FRAMES", "DURATION", "_STATIS
               "_STATISTICS_WRITING_DATE_UTC", "_STATISTICS_TAGS")
 
 
-# A sample 1%-low closer than this to the floor makes the file a close call: more samples are scored
-# before a long encode, and the full-file check is not left at the selected coverage.
+# A sample 1%-low closer than this to the floor makes the file a close call for the full-file check.
 CLOSE_CALL_MARGIN = 1.0
 # Close calls and retries are scored on every 3rd frame first. That result stands when the mean and
 # the 1% low are both at least this far from their limits, or one of them is below its limit by more
@@ -36,10 +35,15 @@ CLOSE_CALL_MARGIN = 1.0
 FIRST_PASS_SUBSAMPLE = 3
 FIRST_PASS_MARGIN = 0.2
 FIRST_PASS_MIN_SECONDS = 600
-# Before a file at least this long is encoded on a close call, EXTRA_SAMPLES other samples are scored
-# at the chosen setting and the setting is lowered if they miss. A missed full encode of a long file
-# costs far more than the few minutes this takes (two 2160p films lost about 2 hours each).
+# Before a file at least this long is encoded with a sample 1% low less than EXTRA_SAMPLE_MARGIN
+# above the floor, EXTRA_SAMPLES other samples are scored at the chosen setting and the setting is
+# lowered if they miss. A missed full encode of a long file costs far more than the few minutes this
+# takes (two 2160p films lost about 2 hours each). The margin was 1.0 until 0.8.0. In the 0.7.0 run
+# the samples read the 1% low up to 2.12 above the whole file, a film with 1.86 of margin missed the
+# floor by 0.26, and files 2.3 and 3.1 above the floor passed without the step, hence 2.0. Rests on
+# four files with extra samples and a whole-file result (docs/tuning.md).
 LONG_FILE_SECONDS = 1800
+EXTRA_SAMPLE_MARGIN = 2.0
 EXTRA_SAMPLES = 25
 EXTRA_ROUNDS = 3
 # Free space asked for in the output folder before an encode starts while other outputs wait there:
@@ -88,6 +92,9 @@ def check_supported(info: MediaInfo, s: dict, test: bool = False) -> None:
     if info.hdr != "sdr":
         # Not a setting: the quality measure (VMAF) is built on SDR, so an HDR result could not be trusted.
         raise Skip(f"{HDR_NAMES.get(info.hdr, 'HDR')} source; HDR is not converted, because the quality measure is not proven for HDR. Original kept")
+    if unlabelled_wide_colour(info):
+        raise Skip("10-bit 2160p video labelled BT.2020 without a transfer label: it may be HDR that is not labelled, "
+                   "and HDR is not converted. Original kept")
     if info.interlaced:
         raise Skip("Interlaced video is not supported yet")
     if info.bit_depth > 10:
@@ -1028,23 +1035,23 @@ class Pipeline:
                 os.remove(fixed)
 
     def _extra_samples(self, info: MediaInfo, best):
-        """Before a long encode on a close call: score more samples at the chosen setting and lower it if they miss.
+        """Before a long encode of a file at risk: score more samples at the chosen setting and lower it if they miss.
 
         Returns the result to encode with (the same one when the samples agree, or nothing was
         checked), or None when no setting within reach met the target on the further samples.
         """
         s = self.s
         target, floor = float(s["vmaf_target"]), float(s["vmaf_floor"])
-        close = best.score.p1 - floor < CLOSE_CALL_MARGIN
+        close = best.score.p1 - floor < EXTRA_SAMPLE_MARGIN
         if info.duration < LONG_FILE_SECONDS or not (close or self._margin_missed):
             return best
-        why = (f"the sample 1% low ({best.score.p1:.2f}) is within {CLOSE_CALL_MARGIN:g} of the floor" if close
+        why = (f"the sample 1% low ({best.score.p1:.2f}) is less than {EXTRA_SAMPLE_MARGIN:g} above the floor" if close
                else "the samples reached the target without its margin")
         cand, q = best.candidate, best.q
         record = {"reason": why, "samples": 0, "rounds": []}
         self.detail["extra_samples"] = record
         with self._step("extra_samples"):
-            self.report("sampling", 0, f"A long file and a close call ({why}): cutting {EXTRA_SAMPLES} more samples before the encode")
+            self.report("sampling", 0, f"A long file at risk ({why}): cutting {EXTRA_SAMPLES} more samples before the encode")
             more = quality.extract_samples(info, self.workdir, EXTRA_SAMPLES, float(s["sample_seconds"]), cancel=self.cancel, prefix="extra",
                                            on_sample=lambda done, count: self.report(progress=0.2 * done / count, force=False))
             record["samples"] = len(more)

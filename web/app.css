@@ -228,3 +228,4 @@ details.fold[open]{padding-bottom:12px}
 .linerow{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,3fr) auto;gap:12px;align-items:center;padding:6px 0;border-top:1px solid var(--border)}
 .linerow .file{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px}
 @media(max-width:640px){.linerow{grid-template-columns:1fr}}
+.prose strong{color:var(--strong);font-weight:600}

@@ -200,6 +200,7 @@ def log_export(db, redact: bool = False) -> bytes:
     system = {"version": __version__, "exported": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "platform": platform.platform(),
               "redacted": redact, "components": components(), "encoders": hardware.detect(), "gpus": hardware.gpu_stats(),
               "cpu": telemetry.cpu_facts(),
+              "half_steps": hardware.half_step_report(),   # per encoder: whether half a quality step acts, and the sizes that showed it
               "media_roots": config.MEDIA_ROOTS, "stats": db.stats(), "ledger": db.ledger_stats()}
     settings, jobs = settings_export(db), db.list_jobs(None, EXPORT_JOBS, 0)
     logs, taken, left_out = [], 0, 0

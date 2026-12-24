@@ -67,6 +67,14 @@ function bytes(n) {
 const mbps = (bps) => (bps ? (bps / 1e6).toFixed(1) + " Mb/s" : "n/a");
 const base = (p) => p.split("/").pop();
 const pad = (n) => String(n).padStart(2, "0");
+/* Where a running step is in the file. Encoding and verifying go through the file from start to
+   end, so their progress is a position in it. Analysis and the search jump between samples, so
+   only the file's length is shown for them. */
+function positionText(job, duration) {
+  if (!duration) return "";
+  const timed = job.status === "encoding" || job.status === "verifying";
+  return timed ? `${clock(duration * job.progress)} / ${clock(duration)}` : `Length ${clock(duration)}`;
+}
 function clock(sec) {
   sec = Math.max(0, Math.round(sec));
   return `${pad(Math.floor(sec / 3600))}:${pad(Math.floor((sec % 3600) / 60))}:${pad(sec % 60)}`;
@@ -176,7 +184,7 @@ function programPanel(job, n, settings) {
       h("div", { class: "bars" },
         h("div", { class: "seg", role: "progressbar", "aria-valuenow": pct, "aria-valuemin": 0, "aria-valuemax": 100 }, h("i", { style: `width:${pct}%` })),
         h("div", { class: "between mono", style: "font-size:13px" },
-          h("span", {}, src.duration ? `${clock(src.duration * (job.status === "encoding" ? job.progress : 0))} / ${clock(src.duration)}` : ""),
+          h("span", {}, positionText(job, src.duration)),
           h("span", {}, eta)))),
     h("div", { class: "msg" }, job.message),
     warningLine(job),
@@ -1157,9 +1165,15 @@ function viewStats() {
 
 // ---------- about ----------
 /* The changelog is Markdown in the Keep a Changelog layout. Only what that layout uses is drawn:
-   version headings, section headings, bullets and `code`. Everything goes through textContent. */
+   version headings, section headings, bullets, `code` and **bold**. Everything goes through textContent. */
 function inlineCode(text) {
-  return text.split("`").map((part, i) => (i % 2 ? h("code", {}, part) : part));
+  // `code` first, then **bold** in what is left. An unpaired marker is shown as typed.
+  return text.split("`").flatMap((part, i) => {
+    if (i % 2) return [h("code", {}, part)];
+    const bits = part.split("**");
+    if (bits.length % 2 === 0) return [part];
+    return bits.map((bit, j) => (j % 2 ? h("strong", {}, bit) : bit));
+  });
 }
 function changelogBlock(lines) {
   const out = [];

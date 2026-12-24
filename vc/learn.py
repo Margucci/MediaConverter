@@ -24,6 +24,7 @@ AGREEMENT = 2           # similar files agree when their levels are within this 
 
 CATEGORIES = (  # first match wins
     ("skipped", "Already converted by", "Already converted by this app"),
+    ("skipped", "may be HDR that is not labelled", "Possibly HDR without a label"),
     ("skipped", "HDR is not converted", "HDR left untouched"),
     ("skipped", "Interlaced", "Interlaced video"),
     ("skipped", "-bit video", "Unsupported bit depth"),
