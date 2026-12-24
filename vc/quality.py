@@ -11,9 +11,9 @@ from dataclasses import asdict, dataclass, replace
 
 from .encoders import FRACTIONAL, GPU_DECODE, NVENC_PRESET, Candidate, video_args
 from .probe import MediaInfo
-from .tools import FFMPEG_VMAF, FFPROBE, Cancelled, ToolError, run, run_encode_into_score, run_ffmpeg
+from .tools import (FFMPEG_VMAF, FFPROBE, Cancelled, ToolError, carried, run, run_encode_into_score, run_ffmpeg,
+                    scoring_threads)
 
-THREADS = max(1, (os.cpu_count() or 2))
 
 
 @dataclass
@@ -56,7 +56,7 @@ def vmaf_frames(distorted: str, reference: str, info: MediaInfo, workdir: str,
     """
     log = os.path.join(workdir, f"vmaf_{os.getpid()}_{abs(hash((distorted, reference))) % 10**8}.json")
     model = ":model=version=vmaf_4k_v0.6.1" if info.height >= 1800 or info.width >= 3200 else ""
-    opts = f"log_fmt=json:log_path={_esc(log)}:n_threads={THREADS}:n_subsample={max(1, subsample)}{model}"
+    opts = f"log_fmt=json:log_path={_esc(log)}:n_threads={scoring_threads()}:n_subsample={max(1, subsample)}{model}"
     # Frames are paired by index, not by timestamp: container timestamp rounding
     # (Matroska stores milliseconds) would otherwise pair neighbouring frames.
     retime = "settb=AVTB,setpts=N*40000"
@@ -77,7 +77,7 @@ def vmaf_frames(distorted: str, reference: str, info: MediaInfo, workdir: str,
     try:
         decode = GPU_DECODE if info.gpu_measure else []  # decoders are exact, so the scores do not depend on where they run
         run_ffmpeg([*decode, "-i", distorted, *decode, "-i", reference, "-lavfi", graph, "-f", "null", "-"],
-                   duration=duration, on_progress=on_progress, cancel=cancel, binary=FFMPEG_VMAF)
+                   duration=duration, on_progress=on_progress, cancel=cancel, binary=FFMPEG_VMAF, scoring=True)
         with open(log) as fh:
             data = json.load(fh)
     finally:
@@ -185,7 +185,7 @@ def encode_video_only(src: str, dst: str, cand: Candidate, q: float, info: Media
     if filters:
         cmd += ["-vf", ",".join(filters)]
     cmd += [*va.codec, "-fps_mode", "passthrough", "-an", "-sn", dst]
-    run_ffmpeg(cmd, cancel=cancel)
+    run_ffmpeg(cmd, cancel=cancel, scoring=True)   # a sample trial: kept off the CPUs reserved for the full encode
     return os.path.getsize(dst)
 
 
@@ -472,7 +472,7 @@ def _trial_combined(samples: list[Sample], cand: Candidate, q: float, info: Medi
     retime = "settb=AVTB,setpts=N*40000,format=yuv420p10le"
     # shortest: scoring ends with the shorter side, so a missing picture on either side shows in the count
     graph = (f"[0:v:0]{retime}[d];{_segments(1, samples)},{retime}[r];"
-             f"[d][r]libvmaf=log_fmt=json:log_path={_esc(log)}:n_threads={THREADS}:n_subsample=1{model}:shortest=1")
+             f"[d][r]libvmaf=log_fmt=json:log_path={_esc(log)}:n_threads={scoring_threads()}:n_subsample=1{model}:shortest=1")
     score = [*(GPU_DECODE if info.gpu_measure else []), "-f", "matroska", "-i", "pipe:0"]
     for s in samples:
         score += ["-i", s.path]
@@ -518,6 +518,7 @@ def _trial_separate(samples: list[Sample], cand: Candidate, q: float, info: Medi
     total = 0
     peaks, seconds = [], 0.0
     with ThreadPoolExecutor(max_workers=1) as ahead:
+        encode = carried(encode)   # the helper thread works for the same job: same CPUs, same pause
         pending = ahead.submit(encode, 0)
         try:
             for i in range(n):

@@ -10,14 +10,14 @@ import time
 from contextlib import contextmanager
 from dataclasses import replace
 
-from . import __version__, audio, audiocheck, classify, config, hardware, health, issues, learn, quality, telemetry
+from . import __version__, audio, audiocheck, classify, config, cpu, hardware, health, issues, learn, quality, telemetry
 from .db import ACTIVE
 from .encoders import SPECS, Candidate, candidates, fmt_q, rate_limit, video_args
 from .log import log
 from .redact import quote
 from .probe import TAG_MARKER, MediaInfo, previously_transcoded, probe, unlabelled_wide_colour
 from .quality import whole
-from .tools import Cancelled, ErrorLines, Stalled, ToolError, run_ffmpeg
+from .tools import Cancelled, ErrorLines, Stalled, ToolError, Work, run_ffmpeg, working
 
 CODEC_NAMES = {"hevc": "hevc", "av1": "av1"}
 STALE_TAGS = ("BPS", "NUMBER_OF_BYTES", "NUMBER_OF_FRAMES", "DURATION", "_STATISTICS_WRITING_APP",
@@ -181,6 +181,9 @@ class Pipeline:
         self.job = job
         self.s = {**settings, **{k: v for k, v in job["options"].items() if k in config.DEFAULTS}}
         self.cancel = cancel
+        # This job's processes: the CPUs they may use under its settings, and the handle a pause stops them by (tools.Work).
+        self.work = Work(cpu.limits(self.s), f"job {job['id']}")
+        self._rate_mark: tuple[float, float, float] | None = None   # see _stage_progress
         # Test jobs measure and report. They never write to the library, the ledger or the savings totals.
         self.test = job.get("kind") == "test"
         self.test_full = self.test and job["options"].get("test_depth") == "full"
@@ -230,13 +233,17 @@ class Pipeline:
         Steps of different files overlap, so the load is the whole machine's; the start and end
         times say which steps ran side by side.
         """
-        start = time.time()
+        start, paused_before = time.time(), self.work.paused_seconds()
         entry = {"step": name, "start": round(start, 1), **facts}
         try:
             yield entry
         finally:
-            end = time.time()
-            entry.update(end=round(end, 1), seconds=round(end - start, 1), **telemetry.average(start, end))
+            end, paused = time.time(), self.work.paused_seconds() - paused_before
+            # Time the job stood paused is not time the step took. The load averages still cover the
+            # whole span, so a paused step says how long it was paused.
+            entry.update(end=round(end, 1), seconds=round(max(0.0, end - start - paused), 1), **telemetry.average(start, end))
+            if paused >= 0.05:
+                entry["paused_seconds"] = round(paused, 1)
             self.detail.setdefault("timing", {}).setdefault("steps", []).append(entry)
 
     def _sampling_fell_back(self, reason: str) -> None:
@@ -264,6 +271,18 @@ class Pipeline:
         self.db.update_job(self.job["id"], **fields)
 
     def _stage_progress(self, fraction: float, fps: float, speed: float):
+        paused, now = self.work.paused_seconds(), time.monotonic()
+        mark = self._rate_mark
+        if mark is None or fraction < mark[2]:      # a new ffmpeg run starts its averages again
+            mark = (now, paused, fraction)
+        self._rate_mark = (mark[0], mark[1], fraction)
+        stood = paused - mark[1]
+        if stood > 0:
+            # ffmpeg averages over its whole run, the time it stood paused included. Take that time out,
+            # or the speed and the time left would stay wrong long after a resume.
+            ran = now - mark[0]
+            if ran - stood > 1:
+                fps, speed = fps * ran / (ran - stood), speed * ran / (ran - stood)
         self.detail["live"] = {"fps": round(fps, 1), "speed": round(speed, 2)}
         self.report(progress=fraction, force=False)
 
@@ -273,7 +292,8 @@ class Pipeline:
         log.info("Job %d started%s: %s", job_id, " (test)" if self.test else "", quote(self.job["path"]))
         try:
             os.makedirs(self.workdir, exist_ok=True)
-            self._run()
+            with working(self.work):
+                self._run()
         except Skip as exc:
             if self.remember:
                 self.db.ledger_put(self.job["path"], "kept", str(exc), __version__)

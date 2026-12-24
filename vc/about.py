@@ -10,7 +10,7 @@ import time
 import zipfile
 from importlib import metadata
 
-from . import __version__, audiocheck, config, hardware, log, telemetry
+from . import __version__, audiocheck, config, cpu, hardware, log, telemetry
 from .tools import FFMPEG, FFMPEG_VMAF, installed, run
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -199,7 +199,7 @@ def log_export(db, redact: bool = False) -> bytes:
     """One zip for troubleshooting: the application log, recent jobs in full, system facts and the settings."""
     system = {"version": __version__, "exported": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "platform": platform.platform(),
               "redacted": redact, "components": components(), "encoders": hardware.detect(), "gpus": hardware.gpu_stats(),
-              "cpu": telemetry.cpu_facts(),
+              "cpu": telemetry.cpu_facts(), "cpu_limit": cpu.limits(db.settings()).public(),
               "half_steps": hardware.half_step_report(),   # per encoder: whether half a quality step acts, and the sizes that showed it
               "media_roots": config.MEDIA_ROOTS, "stats": db.stats(), "ledger": db.ledger_stats()}
     settings, jobs = settings_export(db), db.list_jobs(None, EXPORT_JOBS, 0)

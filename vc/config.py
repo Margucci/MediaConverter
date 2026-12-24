@@ -30,6 +30,9 @@ DEFAULTS: dict = {
     "backup_dir": "",                # replace mode: move originals here instead of deleting
     "hw_decode": True,               # decode on the NVIDIA GPU for encodes and quality measurement (used only if its self-test passes)
     "source_check": "off",           # off | quick | thorough: health check before a file is converted
+    "cpu_limit_pct": 0,              # share of the container's CPU threads video work may use, 1 to 100; 0 = no limit (vc/cpu.py)
+    "cpu_scoring_reserve": 8,        # CPUs of that share kept free of scoring and sample trials, for the encoder. Not offered in the
+                                     # UI: 8 is a first guess to be compared with 4 and 12 on real files (docs/tuning.md)
     "concurrency": 1,                # files analyzed (and their settings searched) at once. One file encodes and one is verified at a time
     "unsupported_tracks": "skip",    # skip | convert | drop: an audio, subtitle or attachment track a Matroska file cannot hold as it is
     "queue_order": "added",          # added | savings (biggest expected saving first)
@@ -62,7 +65,7 @@ CHOICES: dict = {
 RANGES: dict = {
     "vmaf_target": (0, 100), "vmaf_floor": (0, 100), "sample_margin": (0, 10), "sample_seconds": (1, 60),
     "min_savings_pct": (0, 100), "verify_subsample": (1, 30), "max_attempts": (1, 10), "concurrency": (1, 16),
-    "audio_offer_pct": (0, 100), "same_codec_min_bpp": (0, 10), "log_max_mb": (0, 100000), "log_max_days": (0, 3650),
+    "audio_offer_pct": (0, 100), "same_codec_min_bpp": (0, 10), "cpu_limit_pct": (0, 100), "cpu_scoring_reserve": (0, 64), "log_max_mb": (0, 100000), "log_max_days": (0, 3650),
 }
 TIMES = ("schedule_start", "schedule_end")
 

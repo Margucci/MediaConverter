@@ -134,10 +134,14 @@ function renderHeader() {
   const running = st ? st.active.filter(Boolean) : [];
   const active = running.filter((j) => !j.detail.waiting).length || running.length;
   const paused = st && st.settings.paused;
-  $("#tally").classList.toggle("live", active > 0);
   const on = $("#onair");
-  on.classList.toggle("live", active > 0);
-  on.textContent = active ? `${active} encode${active > 1 ? "s" : ""}` : paused ? "Paused" : "Standby";
+  // Files whose work was frozen with their own Pause button. When that is every file at work, nothing is live.
+  const held = st ? running.filter((j) => !j.detail.waiting && (st.paused || []).includes(j.id)).length : 0;
+  const allHeld = active > 0 && held === active;
+  $("#tally").classList.toggle("live", active > 0 && !allHeld);
+  on.classList.toggle("live", active > 0 && !allHeld);
+  on.textContent = allHeld ? `${held} file${held > 1 ? "s" : ""} paused`
+    : active ? `${active} encode${active > 1 ? "s" : ""}${held ? `, ${held} paused` : ""}` : paused ? "Paused" : "Standby";
   document.querySelectorAll(".nav a").forEach((a) => {
     const current = a.dataset.view === state.view;
     a.classList.toggle("on", current);
@@ -163,19 +167,21 @@ function renderHeader() {
 }
 
 // ---------- queue view ----------
-function programPanel(job, n, settings) {
+function programPanel(job, n, settings, paused) {
   const idx = STAGES.indexOf(job.status);
   const d = job.detail;
   const pct = Math.round(job.progress * 100);
   const src = d.source || {};
   const live = d.live || {};
   let eta = "";
-  if ((job.status === "encoding" || job.status === "verifying") && live.speed > 0 && src.duration) {
+  if (paused) eta = "Paused";
+  else if ((job.status === "encoding" || job.status === "verifying") && live.speed > 0 && src.duration) {
     eta = "ETA " + clock((src.duration * (1 - job.progress)) / live.speed);
   }
+  const hold = (what) => guard(() => api(`/jobs/${job.id}/${what}`, "POST").then(refresh));
   const encoder = d.prediction ? d.prediction.encoder.replace("_", " ").toUpperCase() : "";
-  return h("section", { class: "panel program" },
-    h("div", { class: "between label" }, h("span", {}, `${job.kind === "test" ? "Test" : "Program"} · Channel ${n}`),
+  return h("section", { class: "panel program" + (paused ? " held" : "") },
+    h("div", { class: "between label" }, h("span", {}, `${job.kind === "test" ? "Test" : "Program"} · Channel ${n}`, paused ? h("span", { class: "heldtag" }, "Paused") : null),
       h("span", { class: "accent" }, [codecName(job.options.codec || settings.codec) + " 10-bit", encoder].filter(Boolean).join(" · "))),
     h("div", { class: "file mono" }, base(job.path)),
     h("div", { class: "stages" }, STAGE_LABEL.map((name, i) => h("div", { class: "stage" + (i < idx ? " done" : i === idx ? " now" : "") }, name))),
@@ -187,13 +193,17 @@ function programPanel(job, n, settings) {
           h("span", {}, positionText(job, src.duration)),
           h("span", {}, eta)))),
     h("div", { class: "msg" }, job.message),
+    paused ? h("div", { class: "msg heldnote" }, "This file is paused: its work is frozen where it stopped and carries on from there when resumed. It keeps its place, so files behind it at the same step wait. Restarting the app ends the pause and the file starts again.") : null,
     warningLine(job),
     h("div", { class: "stats" },
-      h("div", { class: "stat" }, h("span", { class: "label" }, "Speed"), h("b", {}, live.fps ? `${Math.round(live.fps)} fps` : "n/a")),
+      h("div", { class: "stat" }, h("span", { class: "label" }, "Speed"), h("b", {}, paused ? "paused" : live.fps ? `${Math.round(live.fps)} fps` : "n/a")),
       h("div", { class: "stat" }, h("span", { class: "label" }, "Source"), h("b", {}, mbps(src.video_bitrate))),
       h("div", { class: "stat" }, h("span", { class: "label" }, "Predicted saving"), h("b", {}, d.prediction ? `${d.prediction.predicted_saving_pct}%` : "n/a")),
       h("div", { class: "stat" }, h("span", { class: "label" }, "Target"), h("b", {}, `VMAF ${settings.vmaf_target}`))),
     h("div", { class: "actions" },
+      paused
+        ? h("button", { need: "operator", class: "small", onclick: hold("resume") }, "Resume")
+        : h("button", { need: "operator", class: "quiet small", onclick: hold("pause"), title: "Freeze this file's work where it is. Other files carry on." }, "Pause"),
       h("button", { need: "operator", class: "quiet small", onclick: guard(() => api(`/jobs/${job.id}/cancel`, "POST").then(refresh)) }, "Cancel"),
       h("button", { class: "quiet small", onclick: () => showJob(job.id) }, "Details")));
 }
@@ -386,7 +396,7 @@ function viewQueue() {
   // A file that is being worked on gets a panel. Files standing in line, for the encoder or to be verified, share one list.
   const working = active.filter((job) => !job.detail.waiting);
   const programs = working.length
-    ? working.map((job, i) => programPanel(job, i + 1, st.settings))
+    ? working.map((job, i) => programPanel(job, i + 1, st.settings, (st.paused || []).includes(job.id)))
     : [h("section", { class: "panel program" }, h("div", { class: "label" }, "Program"),
         h("div", { class: "empty" }, st.settings.paused ? "The queue is paused." : "No encode is running."))];
   const line = linePanel(active.filter((job) => job.detail.waiting));

@@ -15,7 +15,7 @@ from pydantic import BaseModel
 
 import threading
 
-from . import __version__, about, audio, audiocheck, auth, classify, config, hardware, issues, learn, log, scanner, telemetry, testbench
+from . import __version__, about, audio, audiocheck, auth, classify, config, hardware, issues, learn, log, scanner, telemetry, testbench, tools
 from .db import ACTIVE, FINISHED, Database
 from .probe import probe
 from .worker import Manager
@@ -35,6 +35,7 @@ async def lifespan(app: FastAPI):
     log.setup()
     db = Database()
     _apply_log_limits()
+    _apply_cpu_limit()
     accounts = auth.Accounts(db)
     if accounts.ensure_default():
         log.log.info('No user accounts yet: created the default admin "%s". It must set a new password at first sign-in.', auth.DEFAULT_USER)
@@ -251,6 +252,13 @@ def _apply_log_limits() -> None:
     log.configure(settings["log_max_mb"], settings["log_max_days"])
 
 
+def _apply_cpu_limit() -> None:
+    """Work that belongs to no job follows the saved CPU limit; every job reads it when it starts."""
+    limits = tools.configure(db.settings())
+    log.log.info("CPU limit: %s, %d of %d threads for video work, %d of them for scoring%s", "none" if not limits.percent else f"{limits.percent}%",
+                 len(limits.all), limits.total, len(limits.scoring), f". {limits.notice}" if limits.notice else "")
+
+
 def job_options(options: dict, admin: bool = False) -> dict:
     """Per-job overrides from a request, limited to what a job may override and checked like settings."""
     try:
@@ -318,6 +326,7 @@ def system(refresh: bool = False):
     return {"version": __version__, "encoders": encoders, "search_depths": _depths(encoders), "libvmaf": hardware.has_libvmaf(), "audio_metric": audiocheck.available(),
             "gpu_decode": hardware.gpu_decode(force=refresh),
             "half_steps": hardware.half_step_report(force=refresh),
+            "cpu": tools.configure(db.settings()).public(),
             "gpus": hardware.gpu_stats(), "media_roots": config.MEDIA_ROOTS, "running": manager.running_ids()}
 
 
@@ -327,7 +336,7 @@ def status():
     system = sampler.snapshot()
     return {"stats": db.stats(), "ledger": db.ledger_stats(), "gpus": system["gpus"], "system": system, "settings": db.settings(),
             "issues": db.issue_count(),
-            "active": [db.get_job(i) for i in manager.running_ids()], "time": time.time()}
+            "active": [db.get_job(i) for i in manager.running_ids()], "paused": manager.paused_ids(), "time": time.time()}
 
 
 @app.get("/api/system/history")
@@ -380,6 +389,21 @@ def add_checks(body: CheckFiles):
 def cancel(job_id: int):
     if not manager.cancel(job_id):
         raise HTTPException(409, "job is not queued or running")
+    return {"ok": True}
+
+
+@app.post("/api/jobs/{job_id}/pause")
+def pause_job(job_id: int):
+    """Stop a running file's work where it is. It keeps its place in line; a restart of the app forgets the pause."""
+    if not manager.pause(job_id):
+        raise HTTPException(409, "job is not running")
+    return {"ok": True}
+
+
+@app.post("/api/jobs/{job_id}/resume")
+def resume_job(job_id: int):
+    if not manager.resume(job_id):
+        raise HTTPException(409, "job is not running")
     return {"ok": True}
 
 
@@ -602,6 +626,8 @@ def put_settings(changes: dict, request: Request):
     log.log.info("Settings changed by %s: %s", request.state.user["username"], ", ".join(f"{k}={json.dumps(saved[k])}" for k in changes))
     if {"log_max_mb", "log_max_days"} & set(changes):
         _apply_log_limits()
+    if {"cpu_limit_pct", "cpu_scoring_reserve"} & set(changes):
+        _apply_cpu_limit()
     return saved
 
 
@@ -637,6 +663,7 @@ def import_settings(body: SettingsImport, request: Request):
         return {**report, "applied": False}
     if report["changes"]:
         db.update_settings({c["key"]: c["to"] for c in report["changes"]})
+        _apply_cpu_limit()
     for folder in report["watch_folders"]["add"]:
         db.add_watch(folder["path"], folder["interval_minutes"], folder["options"])
         if not folder["enabled"]:

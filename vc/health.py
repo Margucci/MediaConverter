@@ -20,11 +20,10 @@ from __future__ import annotations
 
 import os
 import re
-import subprocess
 import time
 
 from .probe import MediaInfo, probe
-from .tools import FFMPEG, FFPROBE, ErrorLines, ToolError, run_ffmpeg
+from .tools import FFPROBE, ErrorLines, ToolError, run, run_ffmpeg
 
 # Faults a new container fixes.
 TIMESTAMPS = re.compile(
@@ -162,8 +161,8 @@ def remux_args(info: MediaInfo, out: str) -> list[str]:
 
 def packet_counts(path: str) -> dict[str, int]:
     """Packets per video and audio stream, in stream order within each kind: {"v0": 34560, "a0": 67500, ...}."""
-    out = subprocess.run([FFPROBE, "-v", "error", "-count_packets", "-show_entries", "stream=codec_type,nb_read_packets",
-                          "-of", "csv=p=0", path], capture_output=True, text=True, timeout=6 * 3600).stdout
+    out = run([FFPROBE, "-v", "error", "-count_packets", "-show_entries", "stream=codec_type,nb_read_packets",
+               "-of", "csv=p=0", path], timeout=6 * 3600, check=False).stdout
     counts: dict[str, int] = {}
     seen = {"video": 0, "audio": 0}
     for line in out.splitlines():
