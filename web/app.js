@@ -607,7 +607,10 @@ function openDialog(...children) {
   const body = $("#dialog-body");
   body.replaceChildren(...children, h("div", { class: "actions", style: "margin-top:18px;justify-content:flex-end" },
     h("button", { class: "quiet", onclick: () => $("#dialog").close() }, "Close")));
-  if (!$("#dialog").open) $("#dialog").showModal();
+  if (!$("#dialog").open) {
+    $("#dialog").showModal();
+    $("#dialog").scrollTop = 0;   // opening puts the focus on the first control, which can be the Close button at the very end
+  }
 }
 const kv = (pairs) => h("div", { class: "kv" }, pairs.filter((p) => p[1] !== undefined && p[1] !== null && p[1] !== "").map(([k, v]) => h("div", {}, h("span", {}, k), String(v))));
 
@@ -615,7 +618,12 @@ const showJob = guard(async (id) => {
   const job = await api(`/jobs/${id}`);
   const d = job.detail;
   const src = d.source || {};
-  const parts = [h("h2", { class: "mono" }, base(job.path)), h("div", { class: "msg" }, job.path), h("div", { style: "margin-top:8px" }, statusCell(job), " ", h("span", { class: "msg" }, job.message)), warningBox(d)].filter(Boolean);
+  // Top right: the side-by-side player. Greyed out with the reason where the two files cannot both be played; left out where nothing was converted.
+  const pairing = job.compare || { state: "none" };
+  const sideBySide = pairing.state === "none" ? null : h("div", { need: "operator", class: "cmpopen" },
+    h("button", { class: "small", disabled: pairing.state !== "ready", onclick: () => { $("#dialog").close(); location.hash = `#compare/${job.id}`; } }, "View side by side"),
+    pairing.state !== "ready" ? h("div", { class: "msg" }, pairing.reason) : null);
+  const parts = [h("div", { class: "between top" }, h("h2", { class: "mono" }, base(job.path)), sideBySide), h("div", { class: "msg" }, job.path), h("div", { style: "margin-top:8px" }, statusCell(job), " ", h("span", { class: "msg" }, job.message)), warningBox(d)].filter(Boolean);
   if (d.source) {
     parts.push(h("h3", {}, "Source"), kv([["Video", `${codecName(src.codec)} ${src.width}×${src.height} ${src.bit_depth}-bit`], ["Frame rate", src.fps], ["Video bitrate", (src.video_bitrate_stated ? `${mbps(src.video_bitrate)}, worked out from the file size (the file states ${mbps(src.video_bitrate_stated)}, more than it can hold)` : mbps(src.video_bitrate))
         + (src.video_bitrate_measured ? `; measured while the whole file was read: ${mbps(src.video_bitrate_measured)}` : "")],
@@ -1154,6 +1162,54 @@ function systemPanel(st, sys) {
         + (sys.cpu.quota ? `. The container's own limit is ${sys.cpu.quota} CPUs.` : ". The container has no CPU limit of its own."))) : null);
 }
 
+/* Asks twice before something that cannot be taken back. Each step is the app's own window, so a browser
+   that offers to stop a page's prompts cannot swallow the second question. */
+function askTwice(first, second, go) {
+  const step = (s, next) => {
+    $("#dialog-body").replaceChildren(h("h2", {}, s.title), ...s.text.map((x) => h("p", { class: "msg" }, x)),
+      h("div", { class: "actions", style: "margin-top:18px;justify-content:flex-end" },
+        h("button", { class: "quiet", onclick: () => $("#dialog").close() }, "Cancel"),
+        h("button", { class: s.last ? "solid" : "", id: s.last ? "ask-second" : "ask-first", onclick: next }, s.button)));
+    if (!$("#dialog").open) $("#dialog").showModal();
+    $("#dialog-body").querySelector("button.quiet").focus();   // Enter on a window that just opened cancels
+  };
+  step(first, () => step({ ...second, last: true }, () => { $("#dialog").close(); go(); }));
+}
+
+// What quality searches have learned from earlier files. On Settings > System and closed until opened: it is
+// read rarely, and its reset is not something to pass by on the way to the statistics.
+function learnedPanel() {
+  const st = state.stats;
+  if (!st) return h("section", { class: "panel block" }, h("div", { class: "empty" }, "Loading what has been learned…"));
+  const L = st.learned;
+  const files = `${L.files.toLocaleString()} file${L.files === 1 ? "" : "s"}`;
+  const reset = () => askTwice(
+    { title: "Reset learned data?", button: "Continue",
+      text: [`The app has learned from ${files} in ${L.groups.length} group${L.groups.length === 1 ? "" : "s"}. A reset forgets all of it.`,
+        "Quality searches then start from the fixed default again, so they take more trials until new files build the history back up. The results of searches do not change, and counters, the analysis record and converted files are not touched."] },
+    { title: "Are you sure?", button: "Reset learned data",
+      text: [`Learning starts from scratch: nothing learned from the ${files} so far is used again.`, "This cannot be undone from the app."] },
+    guard(async () => {
+      await api("/statistics/reset?what=learning", "POST");
+      state.stats = await api("/statistics?days=" + state.statsDays);
+      redrawSettings(); toast("Learned data reset.");
+    }));
+  return h("section", { class: "panel block" },
+    h("details", { class: "fold learned", id: "learned", open: !!state.learnedOpen, ontoggle: (e) => { state.learnedOpen = e.target.open; } },
+      h("summary", {}, `Learned from earlier files · ${files}`),
+      h("div", { class: "msg", style: "padding:0 0 12px" },
+        `A new file's quality search starts at the level that similar earlier files needed. The search still measures the file and settles on the smallest setting that passes, so this changes how many trials it takes, not the result. ${files} in the history${L.from_tests ? `, ${L.from_tests.toLocaleString()} from the Test bench` : ""}, counted ${L.since ? `since ${new Date(L.since * 1000).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })}` : "since the first job"}. A group is used once it has ${L.min_files} files.`,
+        L.trials_fixed_start !== null || L.trials_learned_start !== null ? ` Trials per file: ${L.trials_fixed_start !== null ? `${L.trials_fixed_start} from the fixed start (${L.trials_fixed_files} files)` : ""}${L.trials_fixed_start !== null && L.trials_learned_start !== null ? ", " : ""}${L.trials_learned_start !== null ? `${L.trials_learned_start} from a learned start (${L.trials_learned_files} files)` : ""}.` : ""),
+      L.groups.length ? h("div", { class: "scroll" }, h("table", { style: "min-width:760px" },
+        h("thead", {}, h("tr", {}, ["Encoder", "Source", "Content", "Files", "Typical q", "Range of q", "Sample minus full file, worst 1%", "In use"].map((x) => h("th", { scope: "col" }, x)))),
+        h("tbody", {}, L.groups.map((g) => h("tr", {}, h("td", { class: "name" }, g.encoder), h("td", {}, `${CODEC_NAMES[g.codec] || g.codec} · ${g.resolution} · ${g.range}`), h("td", {}, CONTENT_NAMES[g.content] || g.content),
+          h("td", { class: "mono" }, g.files), h("td", { class: "mono" }, g.median_q), h("td", { class: "mono" }, `${g.lowest_q} to ${g.highest_q}`),
+          h("td", { class: "mono" }, g.p1_gap !== null ? `${g.p1_gap > 0 ? "+" : ""}${g.p1_gap} (${g.p1_gap_files} files)` : ""),
+          h("td", {}, g.usable ? h("span", { class: "st ok" }, "✓ Yes") : h("span", { class: "msg" }, "Not yet"))))))) : h("div", { class: "empty" }, "No history yet. It builds up as files are converted or tested."),
+      h("div", { class: "actions", style: "margin-top:12px;justify-content:flex-end" },
+        h("button", { need: "admin", class: "quiet", onclick: reset }, "Reset learned data"))));
+}
+
 function viewSettings() {
   const st = state.status;
   if (!st) return [h("div", { class: "panel empty" }, "Connecting…")];
@@ -1231,7 +1287,14 @@ function viewSettings() {
   }));
   let body;
   if (page.id === "users") body = [usersPanel()];
-  else if (page.id === "system") body = [systemPanel(st, sys)];
+  else if (page.id === "system") {
+    // The figures move slowly: fetched when the page is opened and again after 15 seconds away from it.
+    if (!state.stats || Date.now() - state.statsAt > 15000) {
+      state.statsAt = Date.now();
+      api("/statistics?days=" + state.statsDays).then((x) => { state.stats = x; if (state.view === "settings" && state.settingsPage === "system") redrawSettings(); }).catch((e) => toast(e.message));
+    }
+    body = [systemPanel(st, sys), learnedPanel()];
+  }
   else {
     body = page.groups.map(([title, keys]) => h("section", { class: "panel block" }, h("h2", { class: "label", style: "margin:0" }, title), h("div", { class: "form" }, keys.map(field))));
     if (page.note) body.push(h("section", { class: "panel block" }, h("h2", { class: "label", style: "margin:0" }, page.note[0]), h("div", { class: "msg" }, page.note[1])));
@@ -1299,7 +1362,7 @@ function dayChart(days) {
 function viewStats() {
   const st = state.stats;
   if (!st) return [h("div", { class: "panel empty" }, "Loading…")];
-  const t = st.totals, L = st.learned;
+  const t = st.totals;
   const since = (ts) => (ts ? `since ${new Date(ts * 1000).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })}` : "since the first job");
   const reset = (what, question, done) => guard(async () => {
     if (!confirm(question)) return;
@@ -1369,19 +1432,305 @@ function viewStats() {
         h("thead", {}, h("tr", {}, ["Encoder and configuration", "Files", "Median q", "Average speed", "Space saved"].map((x) => h("th", { scope: "col" }, x)))),
         h("tbody", {}, st.encoders.map((e) => h("tr", {}, h("td", { class: "name" }, e.name), h("td", { class: "mono" }, e.files.toLocaleString()), h("td", { class: "mono" }, e.median_q ?? ""),
           h("td", { class: "mono" }, e.fps ? `${e.fps} fps` : ""), h("td", { class: "mono" }, bytes(e.saved_bytes))))))) : h("div", { class: "empty" }, "Nothing yet.")),
-    h("section", { class: "panel block" },
-      h("div", { class: "between" }, h("span", { class: "label" }, `Learned from earlier files · ${since(L.since)}`),
-        h("button", { need: "admin", class: "quiet", onclick: reset("learning", "Forget what the app has learned? Quality searches start from the fixed default again until new files build the history back up. Counters are not changed.", "Learned data reset.") }, "Reset learned data")),
-      h("div", { class: "msg", style: "padding:0 12px 12px" },
-        `A new file's quality search starts at the level that similar earlier files needed. The search still measures the file and settles on the smallest setting that passes, so this changes how many trials it takes, not the result. ${L.files.toLocaleString()} file${L.files === 1 ? "" : "s"} in the history${L.from_tests ? `, ${L.from_tests.toLocaleString()} from the Test bench` : ""}. A group is used once it has ${L.min_files} files.`,
-        L.trials_fixed_start !== null || L.trials_learned_start !== null ? ` Trials per file: ${L.trials_fixed_start !== null ? `${L.trials_fixed_start} from the fixed start (${L.trials_fixed_files} files)` : ""}${L.trials_fixed_start !== null && L.trials_learned_start !== null ? ", " : ""}${L.trials_learned_start !== null ? `${L.trials_learned_start} from a learned start (${L.trials_learned_files} files)` : ""}.` : ""),
-      L.groups.length ? h("div", { class: "scroll" }, h("table", { style: "min-width:760px" },
-        h("thead", {}, h("tr", {}, ["Encoder", "Source", "Content", "Files", "Typical q", "Range of q", "Sample minus full file, worst 1%", "In use"].map((x) => h("th", { scope: "col" }, x)))),
-        h("tbody", {}, L.groups.map((g) => h("tr", {}, h("td", { class: "name" }, g.encoder), h("td", {}, `${CODEC_NAMES[g.codec] || g.codec} · ${g.resolution} · ${g.range}`), h("td", {}, CONTENT_NAMES[g.content] || g.content),
-          h("td", { class: "mono" }, g.files), h("td", { class: "mono" }, g.median_q), h("td", { class: "mono" }, `${g.lowest_q} to ${g.highest_q}`),
-          h("td", { class: "mono" }, g.p1_gap !== null ? `${g.p1_gap > 0 ? "+" : ""}${g.p1_gap} (${g.p1_gap_files} files)` : ""),
-          h("td", {}, g.usable ? h("span", { class: "st ok" }, "✓ Yes") : h("span", { class: "msg" }, "Not yet"))))))) : h("div", { class: "empty" }, "No history yet. It builds up as files are converted or tested.")),
   ];
+}
+
+// ---------- side-by-side player ----------
+/* The original beside the optimized file at #compare/<job id>, opened from a job's details.
+   Playing: one video from the server holds the original in its upper half and the optimized file in its
+   lower half; it is never shown itself, each new picture is drawn on the canvas, the lower half over the
+   whole width and the upper half left of the divider. Paused: the exact picture of each file at full
+   resolution is drawn the same way. The page is built once and left out of the regular redraw. */
+let cmp = null;
+const CMP_KEEP = "#05080c";   // the stage stays dark in both themes
+
+function closeCompare() {
+  const c = cmp;
+  if (!c) return;
+  cmp = null;
+  c.token++;
+  cmpRelease(c);
+  c.video.remove();
+  if (c.sized) c.sized.disconnect();
+  document.removeEventListener("keydown", c.onKey);
+  for (const b of c.still || []) if (b && b.close) b.close();
+  if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+}
+// Let go of the stream: the server stops its ffmpeg when the connection closes.
+function cmpRelease(c) {
+  c.playing = false;
+  try { c.video.pause(); } catch (e) { /* not started */ }
+  if (c.video.getAttribute("src")) { c.video.removeAttribute("src"); c.video.load(); }
+}
+const cmpQuery = (c, more) => new URLSearchParams({ session: c.facts.session, ...more }).toString();
+const cmpTime = (sec) => { const s = clock(sec); return s.startsWith("00:") ? s.slice(1) : s.replace(/^0/, ""); };
+
+function cmpDraw() {
+  const c = cmp;
+  if (!c || !c.facts) return;
+  const cv = c.canvas, ctx = c.ctx, W = cv.width, H = cv.height, f = c.facts;
+  const pw = f.original.width, ph = f.original.height;
+  let top = null, bottom = null;
+  if (c.exact && c.still) {
+    top = [c.still[0], 0, 0, c.still[0].width, c.still[0].height];
+    bottom = [c.still[1], 0, 0, c.still[1].width, c.still[1].height];
+  } else if (c.video.videoWidth && c.video.readyState >= 2) {
+    const vw = c.video.videoWidth, vh = c.video.videoHeight / 2;
+    top = [c.video, 0, 0, vw, vh];
+    bottom = [c.video, 0, vh, vw, vh];
+  } else if (c.drawn) return;   // nothing new to show: what is on the canvas stays
+  ctx.fillStyle = CMP_KEEP;
+  ctx.fillRect(0, 0, W, H);
+  if (!top) return;
+  const one = c.zoom === "one", scale = one ? 1 : Math.min(W / pw, H / ph), dw = pw * scale, dh = ph * scale;
+  // 1:1 can be moved about; the picture never leaves the stage by more than it has to.
+  const room = (size, space) => (size > space ? [space - size, 0] : [(space - size) / 2, (space - size) / 2]);
+  const [x0, x1] = room(dw, W), [y0, y1] = room(dh, H);
+  c.pan.x = one ? Math.min(x1, Math.max(x0, c.pan.x)) : x0;
+  c.pan.y = one ? Math.min(y1, Math.max(y0, c.pan.y)) : y0;
+  if (!one) { c.pan.x = (W - dw) / 2; c.pan.y = (H - dh) / 2; }
+  ctx.imageSmoothingEnabled = !(one && c.exact);
+  ctx.imageSmoothingQuality = "high";
+  const line = Math.round(c.split * W);
+  ctx.drawImage(...bottom, c.pan.x, c.pan.y, dw, dh);
+  ctx.save();
+  ctx.beginPath(); ctx.rect(0, 0, line, H); ctx.clip();
+  ctx.fillRect(0, 0, line, H);
+  ctx.drawImage(...top, c.pan.x, c.pan.y, dw, dh);
+  ctx.restore();
+  c.drawn = true;
+}
+
+function cmpStatus() {
+  const c = cmp;
+  if (!c || !c.facts) return;
+  const f = c.facts, at = Math.min(f.duration, Math.max(0, c.pos));
+  c.el.clock.textContent = cmpTime(at);
+  c.el.frame.textContent = `${f.variable ? "about frame" : "frame"} ${Math.round(at * f.fps).toLocaleString()}`;
+  if (document.activeElement !== c.el.seek || c.playing) c.el.seek.value = at;
+  c.el.seek.style.setProperty("--at", `${f.duration ? (100 * at) / f.duration : 0}%`);
+  c.el.seek.setAttribute("aria-valuetext", cmpTime(at));
+  c.el.play.textContent = c.playing ? "❚❚ Pause" : "▶ Play";
+  c.el.view.classList.toggle("exact", !!c.exact && !c.loading);
+  c.el.wait.hidden = !c.loading;
+  c.el.back.disabled = c.playing || c.previous === null || c.previous === undefined;
+  c.el.fwd.disabled = c.playing || c.next === null || c.next === undefined;
+  c.el.apart.hidden = !c.apart;
+  for (const [i, b] of c.el.moments.entries()) b.classList.toggle("on", !c.playing && Math.abs(f.moments[i].t - at) < 0.75 / f.fps);
+  for (const [k, b] of Object.entries(c.el.sound)) { b.classList.toggle("on", String(c.sound) === k); b.setAttribute("aria-pressed", String(c.sound) === k); }
+  for (const [k, b] of Object.entries(c.el.zoom)) { b.classList.toggle("on", c.zoom === k); b.setAttribute("aria-pressed", c.zoom === k); }
+  c.el.divider.style.left = `${c.split * 100}%`;
+  c.el.divider.setAttribute("aria-valuenow", Math.round(c.split * 100));
+  c.el.view.classList.toggle("pannable", c.zoom === "one");
+}
+
+// What went wrong, in place of the picture or under it. A player taken over elsewhere offers to take it back.
+function cmpTrouble(error) {
+  const c = cmp;
+  if (!c) return;
+  cmpRelease(c);
+  c.loading = false;
+  const again = error.code === "taken_over" ? h("button", { class: "small", onclick: () => { const id = c.id, from = c.from; closeCompare(); main.replaceChildren(...viewCompare(id, from)); } }, "Play here again") : null;
+  c.el.trouble.replaceChildren(...[h("span", {}, error.message), again].filter(Boolean));
+  c.el.trouble.hidden = false;
+  cmpStatus();
+}
+
+async function cmpPlay() {
+  const c = cmp;
+  if (!c || !c.facts) return;
+  const my = ++c.token;
+  c.el.trouble.hidden = true;
+  try {
+    const from = c.pos >= c.facts.duration - 0.05 ? 0 : c.pos;   // Play at the end starts over
+    const at = await api(`/compare/${c.id}/start?${cmpQuery(c, { t: from })}`);
+    if (cmp !== c || my !== c.token) return;
+    Object.assign(c, { pos: at.t, t0: at.t, apart: at.apart, previous: at.previous, next: at.next, playing: true, loading: false });
+    c.video.muted = c.sound === "off";
+    c.video.src = `/api/compare/${c.id}/stream?${cmpQuery(c, { t: at.t, back: at.back, audio: c.sound === "off" ? -1 : c.sound })}`;
+    const each = (now, meta) => {
+      if (cmp !== c || my !== c.token || !c.playing) return;
+      c.exact = false;
+      c.pos = c.t0 + (meta ? meta.mediaTime : c.video.currentTime);
+      cmpDraw(); cmpStatus();
+      c.video.requestVideoFrameCallback ? c.video.requestVideoFrameCallback(each) : requestAnimationFrame(() => each());
+    };
+    c.video.requestVideoFrameCallback ? c.video.requestVideoFrameCallback(each) : requestAnimationFrame(() => each());
+    cmpStatus();
+    await c.video.play();
+  } catch (e) {
+    if (cmp === c && my === c.token && e.name !== "AbortError") cmpTrouble(e);
+  }
+}
+
+// Pause on the picture at or before `t` and fetch that exact picture of both files.
+async function cmpShow(t) {
+  const c = cmp;
+  if (!c || !c.facts) return;
+  const my = ++c.token;
+  c.playing = false;
+  c.video.pause();
+  c.pos = Math.min(c.facts.duration, Math.max(0, t));
+  c.loading = true;
+  c.el.trouble.hidden = true;
+  cmpStatus();
+  try {
+    const at = await api(`/compare/${c.id}/start?${cmpQuery(c, { t: c.pos })}`);
+    if (cmp !== c || my !== c.token) return;
+    Object.assign(c, { pos: at.t, apart: at.apart, previous: at.previous, next: at.next });
+    cmpStatus();
+    const picture = async (side) => {
+      const res = await fetch(`/api/compare/${c.id}/still?${cmpQuery(c, { side, t: at.t, back: at.back })}`);
+      if (!res.ok) {
+        const said = await res.json().catch(() => ({}));
+        throw Object.assign(new Error(said.detail || res.statusText), { code: said.code || "" });
+      }
+      return createImageBitmap(await res.blob());
+    };
+    const both = await Promise.all([picture(0), picture(1)]);
+    if (cmp !== c || my !== c.token) { both.forEach((b) => b.close && b.close()); return; }   // overtaken by a newer request
+    for (const b of c.still || []) if (b && b.close) b.close();
+    Object.assign(c, { still: both, exact: true, loading: false });
+    cmpRelease(c);
+    cmpDraw(); cmpStatus();
+  } catch (e) {
+    if (cmp === c && my === c.token && e.code !== "overtaken") cmpTrouble(e);
+  }
+}
+
+const cmpGo = (t) => { const c = cmp; if (c) { c.pos = t; c.playing ? cmpPlay() : cmpShow(t); } };
+
+function viewCompare(id = state.compareId, from = state.compareFrom) {
+  if (cmp && cmp.id === id) return [cmp.root];
+  closeCompare();
+  const c = cmp = { id, from, token: 0, pos: 0, t0: 0, split: 0.5, zoom: "fit", pan: { x: 0, y: 0 }, sound: 0, playing: false, exact: false, loading: true, el: {} };
+  c.video = h("video", { class: "cmpvideo", playsinline: true, preload: "auto", "aria-hidden": "true", tabindex: "-1" });
+  document.body.append(c.video);   // outside the page's own area, so no redraw of the page can touch it
+  c.canvas = h("canvas", { class: "cmpcanvas", role: "img", "aria-label": "Original on the left of the divider, optimized on the right" });
+  c.ctx = c.canvas.getContext("2d");
+  const E = c.el;
+  E.title = h("span", { class: "mono cmpname" }, `Job ${id}`);
+  E.figures = h("span", { class: "msg" });
+  E.backTo = h("button", { class: "quiet", onclick: () => { location.hash = c.from || "#history"; } }, "Back");
+  E.divider = h("div", { class: "cmpdivider", role: "slider", tabindex: "0", "aria-label": "Divider: original on its left, optimized on its right", "aria-valuemin": "0", "aria-valuemax": "100", "aria-orientation": "horizontal" }, h("span", { class: "grip", "aria-hidden": "true" }, "◀▶"));
+  E.wait = h("div", { class: "cmpwait", hidden: true }, "Loading exact frame…");
+  E.view = h("div", { class: "cmpview" }, c.canvas,
+    h("span", { class: "cmptag tl" }, "Original"), h("span", { class: "cmptag tr" }, "Optimized"),
+    h("span", { class: "cmptag bl ex" }, "Exact frame"), h("span", { class: "cmptag br ex" }, "Exact frame"), E.divider, E.wait);
+  E.trouble = h("div", { class: "cmptrouble st skip", hidden: true, role: "alert" });
+  E.apart = h("div", { class: "cmptrouble st skip", hidden: true }, "Frames may be one apart in this file: it was converted before version 0.10.0 from a source with a variable frame rate, so its picture times are rounded.");
+  E.seek = h("input", { type: "range", class: "cmpseek", min: 0, max: 1, step: 0.001, value: 0, "aria-label": "Position" });
+  E.marks = h("div", { class: "cmpmarks" });
+  E.play = h("button", { class: "solid cmpplay", onclick: () => (c.playing ? cmpShow(c.pos) : cmpPlay()) }, "▶ Play");
+  const icon = (d) => svg("svg", { viewBox: "0 0 16 16", width: 16, height: 16, "aria-hidden": "true" }, svg("path", { d, fill: "currentColor" }));
+  E.back = h("button", { class: "quiet icon", "aria-label": "One frame back", title: "One frame back ( , )", onclick: () => cmpShow(c.previous) }, icon("M3 3h2v10H3zM13 3v10L6 8z"));
+  E.fwd = h("button", { class: "quiet icon", "aria-label": "One frame forward", title: "One frame forward ( . )", onclick: () => cmpShow(c.next) }, icon("M11 3h2v10h-2zM3 3v10l7-5z"));
+  E.clock = h("span", { class: "mono cmpclock" }, "0:00:00");
+  E.total = h("span", { class: "mono msg" });
+  E.frame = h("span", { class: "mono msg" });
+  const pick = (group, key, text, act) => (E[group][key] = h("button", { class: "quiet seg2", onclick: act }, text));
+  E.sound = {}; E.zoom = {}; E.moments = [];
+  const sound = (k) => () => { c.sound = k; c.video.muted = k === "off"; if (c.playing && k !== "off") cmpPlay(); else cmpStatus(); };
+  E.full = h("button", { class: "quiet icon", "aria-label": "Full screen", title: "Full screen", onclick: () => (document.fullscreenElement ? document.exitFullscreen() : c.root.requestFullscreen().catch((e) => toast(e.message))) },
+    icon("M2 2h4v2H4v2H2zM10 2h4v4h-2V4h-2zM2 10h2v2h2v2H2zM12 10h2v4h-4v-2h2z"));
+  E.momentRow = h("div", { class: "cmpmoments", hidden: true });
+  c.root = h("div", { class: "compare" },
+    h("div", { class: "cmptop" }, E.backTo, E.title, E.figures),
+    h("section", { class: "panel cmpstage" }, E.view),
+    E.trouble, E.apart,
+    h("section", { class: "panel cmpcontrols" },
+      h("div", { class: "cmptrack" }, E.marks, E.seek),
+      h("div", { class: "cmprow" },
+        h("div", { class: "actions" }, E.play, h("button", { class: "quiet", onclick: () => cmpGo(Math.max(0, c.pos - 10)) }, "−10 s"), E.back, E.fwd,
+          h("button", { class: "quiet", onclick: () => cmpGo(Math.min(c.facts ? c.facts.duration : 0, c.pos + 10)) }, "+10 s")),
+        h("div", { class: "cmpwhere" }, E.clock, E.total, E.frame),
+        h("div", { class: "actions", role: "group", "aria-label": "Sound" }, h("span", { class: "label" }, "Sound"), pick("sound", "0", "Original", sound(0)), pick("sound", "1", "Optimized", sound(1)), pick("sound", "off", "Off", sound("off"))),
+        h("div", { class: "actions", role: "group", "aria-label": "Size" }, pick("zoom", "fit", "Fit", () => { c.zoom = "fit"; cmpDraw(); cmpStatus(); }),
+          pick("zoom", "one", "1:1", () => { c.zoom = "one"; const f = c.facts; c.pan = { x: (c.canvas.width - f.original.width) / 2, y: (c.canvas.height - f.original.height) / 2 }; cmpDraw(); cmpStatus(); }), E.full)),
+      E.momentRow));
+
+  // The divider: dragged, or moved with the arrow keys when it has the focus.
+  const moveTo = (clientX) => { const box = E.view.getBoundingClientRect(); c.split = Math.min(1, Math.max(0, (clientX - box.left) / box.width)); cmpDraw(); cmpStatus(); };
+  const drag = (el, start, move) => el.addEventListener("pointerdown", (e) => {
+    if (e.button) return;
+    const begun = start(e);
+    if (begun === false) return;
+    el.setPointerCapture(e.pointerId);
+    const on = (m) => move(m, begun), off = () => { el.removeEventListener("pointermove", on); el.removeEventListener("pointerup", off); el.removeEventListener("pointercancel", off); };
+    el.addEventListener("pointermove", on); el.addEventListener("pointerup", off); el.addEventListener("pointercancel", off);
+    e.preventDefault();
+  });
+  drag(E.divider, (e) => { E.divider.focus(); moveTo(e.clientX); }, (m) => moveTo(m.clientX));
+  // On the picture: Fit moves the divider to the pointer; 1:1 moves the picture about.
+  drag(c.canvas, (e) => { if (c.zoom !== "one") { moveTo(e.clientX); return null; } return { x: e.clientX, y: e.clientY, px: c.pan.x, py: c.pan.y }; },
+    (m, b) => { if (!b) { moveTo(m.clientX); return; } const r = c.canvas.width / c.canvas.clientWidth; c.pan = { x: b.px + (m.clientX - b.x) * r, y: b.py + (m.clientY - b.y) * r }; cmpDraw(); });
+  E.divider.addEventListener("keydown", (e) => {
+    const step = { ArrowLeft: -0.02, ArrowRight: 0.02, PageDown: -0.1, PageUp: 0.1 }[e.key];
+    if (step) c.split = Math.min(1, Math.max(0, c.split + (e.shiftKey ? 5 : 1) * step));
+    else if (e.key === "Home") c.split = 0;
+    else if (e.key === "End") c.split = 1;
+    else return;
+    e.preventDefault(); e.stopPropagation(); cmpDraw(); cmpStatus();
+  });
+  c.onKey = (e) => {
+    if (cmp !== c || !c.facts || e.ctrlKey || e.metaKey || e.altKey || ["INPUT", "SELECT", "TEXTAREA", "BUTTON"].includes(e.target.tagName) || $("#dialog").open) return;
+    if (e.key === " ") { e.preventDefault(); E.play.click(); }
+    else if (e.key === "," && !E.back.disabled) cmpShow(c.previous);
+    else if (e.key === "." && !E.fwd.disabled) cmpShow(c.next);
+  };
+  document.addEventListener("keydown", c.onKey);
+  // A button clicked with the mouse lets go of the focus, so Space then plays or pauses instead of pressing that
+  // button again (after "Full screen" it would leave full screen). A button reached with the keyboard keeps it.
+  c.root.addEventListener("click", (e) => { const button = e.target.closest("button"); if (button && e.detail > 0) button.blur(); });
+  // The seeker: the clock follows the thumb, the picture follows once the thumb rests.
+  E.seek.addEventListener("input", () => { c.pos = Number(E.seek.value); clearTimeout(c.seeking); c.seeking = setTimeout(() => cmpGo(c.pos), 200); cmpStatus(); });
+  E.seek.addEventListener("change", () => { clearTimeout(c.seeking); cmpGo(Number(E.seek.value)); });
+  c.video.addEventListener("ended", () => { if (cmp === c && c.playing) cmpShow(c.pos); });
+  c.video.addEventListener("error", () => {
+    if (cmp !== c || !c.playing) return;
+    // The stream stopped: ask where things stand, which also says whether another window took the player.
+    api(`/compare/${c.id}/start?${cmpQuery(c, { t: c.pos })}`).then(() => cmpTrouble(new Error("The stream stopped. Press Play to go on from here."))).catch((e) => cmpTrouble(e));
+  });
+  c.sized = new ResizeObserver(() => {
+    const box = E.view.getBoundingClientRect(), ratio = window.devicePixelRatio || 1;
+    const w = Math.max(2, Math.round(box.width * ratio)), hgt = Math.max(2, Math.round(box.height * ratio));
+    if (c.canvas.width !== w || c.canvas.height !== hgt) { c.canvas.width = w; c.canvas.height = hgt; c.drawn = false; cmpDraw(); }
+  });
+  c.sized.observe(E.view);
+
+  (async () => {
+    try {
+      const job = await api(`/jobs/${id}`);
+      if (cmp !== c) return;
+      const r = job.detail.result || {}, test = job.kind === "test";
+      E.title.textContent = base(job.path);
+      E.backTo.textContent = `Back to ${test ? "Test bench" : "History"}`;
+      if (!c.from) c.from = test ? "#tests" : "#history";
+      E.figures.replaceChildren(...[["VMAF", r.vmaf_mean], ["1% low", r.vmaf_p1], ["Saved", r.saving_pct !== undefined ? `${r.saving_pct}%` : undefined]]
+        .filter(([, v]) => v !== undefined).flatMap(([k, v]) => [`${k} `, h("b", { class: "mono" }, v), "   "]));
+      if (!can("operator")) throw new Error("Only operators and admins can open the player.");
+      const f = c.facts = await api(`/compare/${id}/open`, "POST");
+      if (cmp !== c) return;
+      E.view.style.aspectRatio = `${f.original.width} / ${f.original.height}`;
+      E.seek.max = f.duration;
+      E.total.textContent = `/ ${cmpTime(f.duration)}`;
+      for (const [k, has] of [["0", f.audio.original], ["1", f.audio.optimized]]) { E.sound[k].disabled = !has; if (!has) E.sound[k].title = "This file has no sound track."; }
+      c.sound = f.audio.original ? 0 : f.audio.optimized ? 1 : "off";
+      E.sound.off.disabled = c.sound === "off";
+      if (f.moments.length) {   // jobs from before 0.9.0 have none: no markers, no row
+        E.marks.replaceChildren(...f.moments.map((m, i) => h("button", { class: "cmpmark", style: `left:${(100 * m.t) / f.duration}%`, "aria-label": `Moment ${i + 1}, ${cmpTime(m.t)}`, onclick: () => cmpShow(m.t) }, i + 1)));
+        E.moments = f.moments.map((m, i) => h("button", { class: "quiet cmpmoment", onclick: () => cmpShow(m.t) },
+          h("span", { class: "n" }, i + 1), h("span", { class: "mono" }, cmpTime(m.t)), h("span", { class: "msg" }, `VMAF ${m.vmaf}`)));
+        E.momentRow.replaceChildren(h("span", { class: "label" }, "Lowest-scoring moments"), ...E.moments);
+        E.momentRow.hidden = false;
+      }
+      cmpStatus();
+      await cmpShow(0);
+    } catch (e) {
+      if (cmp === c) cmpTrouble(e);
+    }
+  })();
+  return [c.root];
 }
 
 // ---------- about ----------
@@ -1521,15 +1870,17 @@ async function importSettings(e) {
 }
 
 // ---------- routing and refresh ----------
-const VIEWS = { queue: viewQueue, library: viewLibrary, watch: viewWatch, history: viewHistory, stats: viewStats, tests: viewTests, issues: viewIssues, settings: viewSettings, about: viewAbout };
+const VIEWS = { queue: viewQueue, library: viewLibrary, watch: viewWatch, history: viewHistory, stats: viewStats, tests: viewTests, issues: viewIssues, settings: viewSettings, about: viewAbout, compare: viewCompare };
 
 function render() {
   renderHeader();
   if (gated()) {   // nothing else is shown until someone is signed in with their own name and password
     const want = state.me ? "password" : "signin";
+    closeCompare();
     if (main.dataset.gate !== want) { main.dataset.gate = want; main.replaceChildren(...(state.me ? viewFirstPassword() : viewSignIn())); }
     return;
   }
+  if (state.view === "compare" && cmp && main.firstChild === cmp.root) return;   // the player keeps its page: a redraw would stop it
   const wasGated = "gate" in main.dataset;
   delete main.dataset.gate;
   const active = document.activeElement;
@@ -1558,7 +1909,9 @@ async function refresh() {
 
 function route() {
   const [view, page] = location.hash.slice(1).split("/");
+  if (view !== "compare") { closeCompare(); state.compareFrom = location.hash; }   // leaving the player lets go of its stream
   state.view = VIEWS[view] ? view : "queue";
+  if (state.view === "compare") state.compareId = Number(page) || 0;
   if (state.view === "settings") state.settingsPage = page || "common";   // each settings page has its own address, so a reload keeps it
   state.jobs = [];
   if (state.view === "watch") state.watches = null;

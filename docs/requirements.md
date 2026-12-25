@@ -69,7 +69,8 @@ Decided after a run in which the encoder was idle for a third of the time while 
 - Converted audio is checked before the video is encoded.
 - Before the encode of a file of 30 minutes or more whose sample 1% low is less than 2.0 above the
   floor, extra samples are checked (only files at risk, not every long file).
-- Variable frame rate files are verified by frame count and duration.
+- Variable frame rate files are verified by frame count and duration, and every picture keeps its time:
+  the output's picture times must lie within 3 ms of the source's.
 - When samples reach the target of 96 but miss the extra 0.5 margin, the full encode is done and the
   whole-file check decides. Accepted: some such encodes will fail that check.
 
@@ -106,6 +107,13 @@ Decided after a run in which the encoder was idle for a third of the time while 
 - Max CPU usage is a setting: a percentage with the thread count beside it, for all video work and not
   for the web pages, no limit by default. The reason is heat on a 72-thread server. A temperature
   limit was offered and declined.
+- A side-by-side player compares the original with the optimized file (the owner's pick from four
+  layouts: one picture with a divider to drag). It opens from a button at the top of the details of a
+  History item or a test. Exactness comes first: paused, both sides show the exact frame at full
+  resolution. The three lowest-scoring moments are one click away. Where the original no longer exists
+  the button is greyed out with the reason.
+- "Learned from earlier files" is under Settings > System, closed until opened. Its reset asks twice
+  and says that learning starts from scratch.
 - Exports carry what an analysis of speed needs: processor and thread count, the load per step with its
   start and end, and separate times for the audio check and for scoring.
 
@@ -113,8 +121,8 @@ Decided after a run in which the encoder was idle for a third of the time while 
 
 - Sign-in is required. A new installation has the account `username` / `password` and forces a user
   name and a password of the owner's choosing before anything else works; the name `username` may not stay.
-- Three roles: Admin (everything, including users and settings), Operator (queue and run jobs; no
-  settings, no users), Viewer (read only).
+- Three roles: Admin (everything, including users and settings), Operator (queue and run jobs, open
+  the side-by-side player; no settings, no users), Viewer (read only).
 - A forgotten admin name or password is recovered in either of two ways the owner asked for: a command
   run inside the container (`python -m vc.auth reset-admin`), or a dated line in the compose file
   (`VC_RESET_ADMIN=2026-12-22`) that acts once per value. Both restore a temporary `username` account;

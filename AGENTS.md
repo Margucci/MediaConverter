@@ -127,6 +127,16 @@ Release checklist:
   outside the output folder. Folder names made from pasted text go through `testprofile.folder_name`.
 - Progress of a run whose output clock is not the file's own (scoring, spaced passes) is counted in
   frames: pass `frames=` to `tools.run_ffmpeg` / `quality.vmaf_frames`. Time over duration misleads there.
+- Every full encode carries `-fps_mode passthrough -enc_time_base demux`. Without the second, ffmpeg
+  rounds each picture's time to the labelled frame rate, which moves pictures in a variable frame rate
+  file. The "frame times" check in `_verify` holds this; do not remove either.
+- The side-by-side player (`vc/compare.py`) starts ffmpeg only through `compare.Player`, under its own
+  `tools.Work`, so the CPU limit applies and shutdown ends it. It never takes a slot in the job lines.
+  Its routes take a job id and nothing else that names a file; the paths come from `compare.pair()`,
+  which checks them on every request. A new route under `/api/compare/` is Operator by the first rule
+  in `auth.required_role`. Its log lines begin "Job N:" so a redacted export replaces file names in
+  tool output. The pairing rules in the head of the module are each held by a test; change one only
+  with `tests/test_player_pairing.py` open.
 - A full encode that decodes or converts frames on the CPU runs inside `tools.encoding(on_cpu=True)`
   (decided by `encoders.frames_on_gpu`), so scoring that starts beside it leaves it 8 CPUs.
 - A result that means the program should change is recorded with `issues.record()` or, for a job that

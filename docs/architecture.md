@@ -129,6 +129,7 @@ the handles (`Manager.pause`, `resume`, `paused_ids`); the routes are `POST /api
 | `classify.py` | Animation or live action |
 | `audio.py`, `audiocheck.py` | Audio plan and estimate; audio verification with Zimtohrli |
 | `cpu.py` | The CPU limit: which CPUs video work may use, the smaller set for scoring, the container quota |
+| `compare.py` | The side-by-side player: which two files a finished job can be played from, the paired stream and the exact stills, the one player and its processes |
 | `health.py` | Detects damaged sources, classifies the fault, repairs container faults by a verified remux |
 | `learn.py` | The outcomes table: statistics, learned starting point for the search, expected saving |
 | `scanner.py` | Finds video files for manual adds and watch folders |
@@ -156,8 +157,48 @@ the same origin: the request's Origin must match its Host header or a name in `V
 the stand-in account `username`, only the setup step works. Failed sign-ins are slowed per address and,
 after ten in a row, per account from any address (`signin_failures` table); it is a wait, never a lock.
 
+The side-by-side player's routes (`/api/compare/<job>/...`) need Operator whatever the method, because
+they start video work; that rule is the first line of `auth.required_role`. They take a job id and never
+a path.
+
 The page itself (`/`) is served by `api._page()` with the version added to the script and style
 addresses and marked to be rechecked every time, so a new version never runs with old page files.
+
+## Side-by-side player
+
+`compare.pair(job, settings)` decides from the job's record alone which two files can be played:
+
+| Job | Result |
+|---|---|
+| Conversion into the output folder, both files unchanged | Ready: `detail.original.path` (the source) against `output_path` |
+| Conversion that replaced the original, backup folder set | Ready: the backup copy recorded in `detail.original.path` against `output_path` |
+| Conversion that replaced the original, no backup | Greyed out: "The original was not kept when this file was converted." |
+| Replaced by a version before 0.10.0 (no `detail.original`) | Greyed out: where a backup went was not recorded |
+| Full test that kept its output (import list) | Ready: the source against `output_path` |
+| Test on samples only; full test that deleted its output | Greyed out, each with its reason |
+| A file gone, changed in size, or outside the library, output and backup folders | Greyed out, naming which file |
+| Skipped, failed, cancelled, unfinished, health check, done without an output | No button |
+
+`_place` writes `detail.original` (`{"replaced": bool, "path": str}`, path `""` when the original was not
+kept). `GET /api/jobs/<id>` adds `compare: {state, reason}` for the details window, without paths.
+
+Routes: `POST open` (reads both files once, returns length, frame rate, sizes, sound, the moments and a
+session token; takes the player from any other page), `GET start` (the picture at or before a time,
+half the gap before it, its neighbours, and whether the two files space their pictures differently
+there), `GET stream`, `GET still`. A request with another page's token is refused with the code
+`taken_over`. The stream's process is stopped by the response's generator when the connection ends, by
+a watchdog after `compare.IDLE` seconds unread, and by `Player.close()` at shutdown.
+
+How the two files are paired is in the head of `vc/compare.py`; each rule there was a wrong frame before
+it was found, and `tests/test_player_pairing.py` holds them with files whose pictures carry their own
+frame number. Do not replace `overlay` with `vstack`, the cut between two pictures with a cut on a
+picture, or the absolute end of `-read_intervals` with a relative one.
+
+In the page, the player is built once (`viewCompare`), kept in `cmp`, and left out of the two-second
+redraw (`render` returns early while it is on screen). The `<video>` is attached to `<body>`, outside the
+page's own area, and never shown: each new picture is drawn on a canvas from `requestVideoFrameCallback`,
+whose `mediaTime` plus the stream's start time is the position. Pausing fetches the two stills and then
+drops the video's source, which ends the server's process. Leaving the address calls `closeCompare`.
 
 ## Data model notes
 

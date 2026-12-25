@@ -22,6 +22,7 @@ before it is kept.
 - Max CPU usage: a limit in Settings for all video work, as a percentage with the thread count beside it. Work is pinned to whole cores and scoring leaves threads free for the encoder.
 - Pause and Resume on every running file, besides pausing the queue.
 - Verification scales with the file's length: every frame under ten minutes, then every 3rd, 6th or 12th frame while at least 10,000 frames are scored, with a second pass at every 3rd frame on a close result. "Every frame" for every file is a setting. Each verified file lists its three lowest-scoring moments with their times.
+- Side-by-side player: the original against the optimized file with a divider between them, one seeker, the exact frame of both at full resolution when paused, and buttons to the three lowest-scoring moments. Opened from a finished job's details.
 - Import list on the Library page: a pasted list of files is encoded and verified, and the verified outputs are kept in the output folder under the list's name for checking by hand. Originals are not touched.
 - Sign-in with three roles (Admin, Operator, Viewer), your own user name and password chosen at first sign-in, and slowed retries after failed attempts.
 - Issues page: files whose result points at something the program should handle better, with a count on the tab and an export without file names.
@@ -55,6 +56,7 @@ before it is kept.
 | Max CPU usage and pinning (0.8.0), scoring reserve 4 (0.9.0) | Run on a two-socket server at 39% (28 of 72 threads) with no container limit: 1080p encodes at 254 to 256 frames per second and 2160p at 71 to 81 beside scoring. Reserve 4 measured there with frames kept on the GPU; the 8 beside an encode that uses the CPU for frames is not measured |
 | Pause of one file (0.8.0) | Tried by hand on an RTX 3050 during an encode and during a verification: both continued and finished correctly, and the paused time was recorded |
 | Test profiles (0.8.0) | Two profiles run on a real library (9 files). |
+| Side-by-side player, frame times kept for variable frame rate files (0.10.0) | Covered by automated tests with CPU encoders and synthetic files, and a browser check in Chromium. Not yet run on a GPU, on real 4K files, in Safari or Firefox, or through a reverse proxy |
 | Import list, lowest-scoring moments, progress counted in frames (0.9.0) | Covered by automated tests with CPU encoders and a browser check. Not yet run on a GPU or a real library |
 | Audio check before the encode (0.7.0) | Tested with Opus and FLAC from synthetic audio. Not yet run on real tracks |
 | NVENC preset p5 as default (0.7.0) | Measured on one 1080p file on an RTX 3050 and on samples of 11 files. 2160p speed and AV1 not measured |
@@ -157,7 +159,7 @@ Every page and API route needs a signed-in session. `/api/health` is the one exc
 | Role | May |
 |---|---|
 | Admin | Everything, including users, settings, watch folders, imports, log export and log purge |
-| Operator | Add, run, cancel and clear jobs and tests; pause and resume; dismiss Issues entries |
+| Operator | Add, run, cancel and clear jobs and tests; pause and resume; dismiss Issues entries; open the side-by-side player |
 | Viewer | Look only |
 
 **Forgotten admin name or password.** Either of these restores the account `username` with the password

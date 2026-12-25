@@ -430,6 +430,8 @@ ADMIN_PREFIXES = ("/api/users", "/api/settings", "/api/watch", "/api/ledger", "/
 def required_role(method: str, path: str) -> str:
     """The lowest role that may make this request. Reading needs viewer; changing work needs
     operator; settings, watch folders, records, logs and users need admin."""
+    if path.startswith("/api/compare/"):
+        return "operator"  # the side-by-side player starts video work, also where it only reads (GET)
     if method in ("GET", "HEAD", "OPTIONS"):
         # The log bundle names who signed in from where, and whatever was typed into the user name box.
         return "admin" if path.startswith(("/api/users", "/api/export/logs")) else "viewer"

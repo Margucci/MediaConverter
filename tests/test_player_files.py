@@ -1,0 +1,166 @@
+"""Which finished jobs can be played side by side, and from which two files.
+
+What is tested: `compare.pair` takes the two paths from the job's record only, and says
+"ready", "unavailable" with the reason shown beside the greyed-out button, or "none" (no
+button). Every row of the table in docs/architecture.md (Side-by-side player) has a test, and
+so have files that are gone, changed, or outside the folders the app works in. The last tests
+check that a conversion records where the original went. No ffmpeg is needed.
+What each test checks is stated in its first line.
+"""
+import os
+
+import pytest
+
+from vc import compare, config
+from vc.pipeline import Pipeline
+
+
+@pytest.fixture()
+def place(tmp_path, monkeypatch):
+    media, out, backup = tmp_path / "media", tmp_path / "out", tmp_path / "backup"
+    for folder in (media / "Night Train", out / "Night Train", backup / "Night Train"):
+        folder.mkdir(parents=True)
+    monkeypatch.setattr(config, "MEDIA_ROOTS", [str(media)])
+    return media, out, backup, {"output_dir": str(out), "backup_dir": str(backup)}
+
+
+def written(path, size):
+    path.write_bytes(b"v" * size)
+    return str(path)
+
+
+def job(src, out, kind="convert", status="done", options=None, **detail):
+    return {"id": 7, "kind": kind, "status": status, "path": src, "output_path": out, "source_size": 3000, "output_size": 1200,
+            "options": options or {}, "detail": {"result": {"saving_pct": 60.0}, **detail}}
+
+
+def test_a_conversion_into_the_output_folder_is_ready(place):
+    """What it tests: both files exist with the recorded sizes: ready, original from the library, optimized from the output folder."""
+    media, out, _, settings = place
+    src, made = written(media / "Night Train" / "e01.mkv", 3000), written(out / "Night Train" / "e01.mkv", 1200)
+    found = compare.pair(job(src, made, original={"replaced": False, "path": src}), settings)
+    assert found == {"state": "ready", "original": os.path.realpath(src), "optimized": os.path.realpath(made)}
+    assert compare.availability(job(src, made, original={"replaced": False, "path": src}), settings) == {"state": "ready"}, "the details window is given no paths"
+
+
+def test_a_test_with_kept_files_is_ready(place):
+    """What it tests: a full test from an import list that kept its output plays against the untouched source."""
+    media, out, _, settings = place
+    src, made = written(media / "Night Train" / "e01.mkv", 3000), written(out / "Night Train" / "e01.mkv", 1200)
+    found = compare.pair(job(src, made, kind="test", options={"test_depth": "full", "test_keep": True}), settings)
+    assert found["state"] == "ready" and found["original"] == os.path.realpath(src)
+
+
+def test_a_replaced_original_plays_from_the_backup_folder(place):
+    """What it tests: the original was moved to the backup folder and the job recorded where: ready, with that file as the original."""
+    media, _, backup, settings = place
+    made, kept = written(media / "Night Train" / "e01.mkv", 1200), written(backup / "Night Train" / "e01.mkv", 3000)
+    found = compare.pair(job(made, made, original={"replaced": True, "path": kept}), settings)
+    assert found == {"state": "ready", "original": os.path.realpath(kept), "optimized": os.path.realpath(made)}
+
+
+def test_a_replaced_original_without_a_backup_is_greyed_out(place):
+    """What it tests: replaced with no backup folder set: the button is greyed out and says the original was not kept."""
+    media, _, _, settings = place
+    made = written(media / "Night Train" / "e01.mkv", 1200)
+    assert compare.pair(job(made, made, original={"replaced": True, "path": ""}), settings) == {"state": "unavailable", "reason": compare.NOT_KEPT}
+
+
+def test_a_test_on_samples_only_has_nothing_to_play(place):
+    """What it tests: a samples-only test made no full encode, and says so."""
+    media, _, _, settings = place
+    src = written(media / "Night Train" / "e01.mkv", 3000)
+    assert compare.pair(job(src, "", kind="test", options={"test_depth": "samples"}), settings) == {"state": "unavailable", "reason": compare.NO_ENCODE}
+
+
+def test_a_full_test_that_deleted_its_output_says_why(place):
+    """What it tests: a full test without "keep the finished files" discarded its output: greyed out with that explanation."""
+    media, _, _, settings = place
+    src = written(media / "Night Train" / "e01.mkv", 3000)
+    assert compare.pair(job(src, "", kind="test", options={"test_depth": "full"}), settings) == {"state": "unavailable", "reason": compare.TEST_DELETED}
+
+
+@pytest.mark.parametrize("which, change, said", [
+    ("optimized", "gone", "The optimized file is no longer where it was."),
+    ("original", "gone", "The original is no longer where it was."),
+    ("optimized", "changed", "The optimized file has changed since this job ran."),
+    ("original", "changed", "The original has changed since this job ran."),
+])
+def test_a_file_that_is_gone_or_changed_is_named(place, which, change, said):
+    """What it tests: the reason names which of the two files is missing or no longer the size the job recorded."""
+    media, out, _, settings = place
+    src, made = written(media / "Night Train" / "e01.mkv", 3000), written(out / "Night Train" / "e01.mkv", 1200)
+    target = made if which == "optimized" else src
+    os.remove(target) if change == "gone" else open(target, "ab").write(b"more")
+    assert compare.pair(job(src, made, original={"replaced": False, "path": src}), settings) == {"state": "unavailable", "reason": said}
+
+
+@pytest.mark.parametrize("status, kind, detail", [
+    ("skipped", "convert", {}), ("failed", "convert", {}), ("cancelled", "convert", {}), ("queued", "convert", {}), ("encoding", "convert", {}),
+    ("done", "check", {"health": {"verdict": "healthy"}}),
+])
+def test_jobs_that_converted_nothing_get_no_button(place, status, kind, detail):
+    """What it tests: skipped, failed, cancelled, unfinished jobs and health checks: no button at all."""
+    media, out, _, settings = place
+    src, made = written(media / "Night Train" / "e01.mkv", 3000), written(out / "Night Train" / "e01.mkv", 1200)
+    record = {**job(src, made, kind=kind, status=status), "detail": detail}
+    assert compare.pair(record, settings) == {"state": "none"}
+    assert compare.pair({**job(src, "", status="done")}, settings) == {"state": "none"}, "done without an output (the original was kept): nothing to compare"
+
+
+def test_a_job_from_an_earlier_version_plays_only_when_the_source_is_where_it_was(place):
+    """What it tests: without a record of where the original went, an untouched source plays; a replaced one is greyed out with the reason."""
+    media, out, _, settings = place
+    src, made = written(media / "Night Train" / "e01.mkv", 3000), written(out / "Night Train" / "e01.mkv", 1200)
+    assert compare.pair(job(src, made), settings)["state"] == "ready"
+    replaced = written(media / "Night Train" / "e02.mkv", 1200)
+    assert compare.pair(job(replaced, replaced), settings) == {"state": "unavailable", "reason": compare.OLDER}
+    assert compare.pair(job(str(media / "Night Train" / "was e03.avi"), replaced), settings) == {"state": "unavailable", "reason": compare.OLDER}
+
+
+def test_files_outside_the_apps_folders_are_refused(place, tmp_path):
+    """What it tests: a record that points outside the library, the output folder and the backup folder is not played, links included."""
+    media, out, backup, settings = place
+    src, made = written(media / "Night Train" / "e01.mkv", 3000), written(out / "Night Train" / "e01.mkv", 1200)
+    elsewhere_small, elsewhere_big = written(tmp_path / "private.mkv", 1200), written(tmp_path / "private big.mkv", 3000)
+    outside_out = "The optimized file is outside the folders this app works in."
+    outside_src = "The original is outside the folders this app works in."
+    assert compare.pair(job(src, elsewhere_small, original={"replaced": False, "path": src}), settings)["reason"] == outside_out
+    assert compare.pair(job(elsewhere_big, made, original={"replaced": False, "path": elsewhere_big}), settings)["reason"] == outside_src
+    assert compare.pair(job(src, made, original={"replaced": True, "path": elsewhere_big}), settings)["reason"] == outside_src
+    link = out / "Night Train" / "link.mkv"   # a link inside the output folder to a file outside it
+    os.symlink(elsewhere_small, link)
+    assert compare.pair(job(src, str(link), original={"replaced": False, "path": src}), settings)["reason"] == outside_out
+    folder = out / "Night Train" / "folder.mkv"
+    folder.mkdir()
+    assert compare.pair(job(src, str(folder), original={"replaced": False, "path": src}), settings)["state"] == "unavailable", "a folder is not a file"
+    # a backup is accepted only inside the backup folder that is set now, and nothing is accepted from an unset folder
+    kept = written(backup / "Night Train" / "e01.mkv", 3000)
+    assert compare.pair(job(made, made, original={"replaced": True, "path": kept}), {**settings, "backup_dir": ""})["reason"] == outside_src
+    assert compare.pair(job(src, made, original={"replaced": False, "path": src}), {**settings, "output_dir": ""})["reason"] == outside_out
+
+
+def test_one_file_is_never_played_against_itself(place):
+    """What it tests: a record whose two paths are the same file has no original left to show."""
+    media, _, _, settings = place
+    made = written(media / "Night Train" / "e01.mkv", 1200)
+    record = {**job(made, made, original={"replaced": False, "path": made}), "source_size": 1200}
+    assert compare.pair(record, settings) == {"state": "unavailable", "reason": compare.NOT_KEPT}
+
+
+@pytest.mark.parametrize("mode, backup_set, replaced", [("directory", False, False), ("replace", True, True), ("replace", False, True)])
+def test_a_conversion_records_where_the_original_went(place, mode, backup_set, replaced):
+    """What it tests: placing the output writes detail.original: the untouched source, the backup copy, or "" when the original was not kept."""
+    media, out, backup, _ = place
+    src = written(media / "Night Train" / "e01.avi", 3000)
+    temp = written(out / "e01.mkv.vcpart", 1200)
+    dest = str(out / "Night Train" / "e01.mkv") if mode == "directory" else str(media / "Night Train" / "e01.mkv")
+    p = Pipeline.__new__(Pipeline)
+    st = os.stat(src)
+    p.job = {"id": 1, "root": str(media), "source_size": st.st_size, "source_mtime": st.st_mtime}
+    p.s = {"output_mode": mode, "backup_dir": str(backup) if backup_set else ""}
+    p.temp_out, p.detail = temp, {}
+    p._place(src, dest)
+    kept = str(backup / "Night Train" / "e01.avi")
+    assert p.detail["original"] == {"replaced": replaced, "path": src if not replaced else kept if backup_set else ""}
+    assert os.path.getsize(dest) == 1200 and os.path.exists(src) == (not replaced) and os.path.exists(kept) == backup_set
