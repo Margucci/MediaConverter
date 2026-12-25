@@ -153,6 +153,10 @@ def test_roles_limit_what_each_user_can_do(client):
             continue
         res = viewer.request(method, path, json={})
         assert res.status_code == 403 and res.json()["code"] == "forbidden", (method, path, res.status_code)
+    # The side-by-side player starts video work, so a viewer is refused on its reading routes as well.
+    for route in ("start", "stream", "still"):
+        res = viewer.get(f"/api/compare/1/{route}")
+        assert res.status_code == 403 and res.json()["code"] == "forbidden", route
 
     # Operator: queues and runs work.
     assert operator.post("/api/jobs", json=folder).status_code == 200
@@ -187,6 +191,8 @@ def test_every_changing_route_has_a_role_rule():
     assert auth.required_role("POST", "/api/jobs") == "operator" and auth.required_role("GET", "/api/jobs") == "viewer"
     assert auth.required_role("POST", "/api/jobs/7/pause") == "operator" and auth.required_role("POST", "/api/jobs/7/resume") == "operator"
     assert auth.required_role("PUT", "/api/settings") == "admin"
+    for method, route in (("POST", "open"), ("GET", "start"), ("GET", "stream"), ("GET", "still")):
+        assert auth.required_role(method, f"/api/compare/7/{route}") == "operator", "the player is not for viewers, also where it only reads"
 
 
 def test_user_management_keeps_an_admin_and_ends_sessions(client):

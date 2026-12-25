@@ -3,6 +3,85 @@
 All notable changes are recorded here. Versions follow [Semantic Versioning](https://semver.org/).
 The version number lives in the `VERSION` file and is shown in the web UI under About and Settings.
 
+## [0.10.0] - 2026-12-25
+
+### Highlights
+- **Side-by-side player**: the details of a finished conversion, or of a test that kept its output, have a
+  button "View side by side". It plays the original against the optimized file with a divider to drag
+  between the two, one seeker for both, and the exact frame of each file at full resolution whenever it
+  is paused. The three lowest-scoring moments are marked on the seeker and have a button each.
+- **Variable frame rate files keep their picture times.** An encode used to round every picture's time
+  to the grid of the labelled frame rate, which moved pictures by up to 21 ms and put some on the same
+  time as the one before. Files with a constant frame rate were never affected and come out unchanged.
+- Verification has a new check, **frame times**: every picture of the output must lie within 3 ms of
+  its time in the source. It would have caught the fault above.
+- **Learned from earlier files** moved from Statistics to Settings > System, closed until opened, and
+  **Reset learned data** asks twice before it clears.
+
+### Added
+- **Side-by-side player** (operators and admins; `#compare/<job>`, opened from the details window).
+  - While playing, one stream from the server holds the original in its upper half and the optimized
+    file in its lower half, each at most 1920x1080, H.264 at about 20 Mb/s, and the page draws the two
+    halves over each other with the divider between. Paused, the page fetches the exact picture of both
+    files as PNG at full resolution and marks them "Exact frame" once both have arrived.
+  - Controls: Play and Pause, 10 seconds back and forward, one frame back and forward (also `,` and
+    `.`), the seeker with the lowest-scoring moments marked 1 to 3, sound from the original or the
+    optimized file or off (stereo), Fit or 1:1 (at 1:1 the picture is dragged about), full screen. The
+    divider is dragged or moved with the arrow keys. Space plays and pauses.
+  - The button is shown where both files still exist and are unchanged: a conversion into the output
+    folder, a conversion that replaced the original with a backup folder set, and a full test from an
+    import list that kept its output. It is greyed out, with the reason beside it, where the original was
+    not kept, a test made no full encode or deleted its output, or a file is gone or changed. Skipped,
+    failed and cancelled jobs and health checks have no button. A conversion now records where the
+    original went (`detail.original`); a file that was replaced by an earlier version is greyed out.
+  - One player at a time for the whole app. Opening it in a second window takes it over, and the first
+    window says so and offers to take it back. The server's ffmpeg process ends when the page lets go of
+    the stream, after 60 seconds in which the stream is not read, and when the app stops. The player
+    works inside the Max CPU usage limit and never takes a job's place in line.
+  - Requests name a job and never a path. The two files come from the job's record and are checked on
+    every request: inside the library, the output folder or the backup folder, regular files, sizes as
+    the job recorded them.
+  - With an NVIDIA GPU and GPU decoding on, the stream is decoded, scaled and encoded on the GPU after a
+    self-test of that exact command; a file whose stream does not start that way uses the CPU, with the
+    reason in the log. Not yet run on a GPU (see Known limits).
+  - An output made by an earlier version from a variable frame rate source has rounded picture times.
+    The player notices the different spacing and says "Frames may be one apart in this file".
+- Verification check **frame times**, from listings every full encode already wrote: the output's
+  picture times against the source's, each counted from its file's first picture. Above 3 ms the
+  conversion fails and the original is kept. Where the listings cannot be paired (no listing, or a source
+  whose packets are not one picture each) the check says "not measured" and does not fail. The figure is
+  in the details and the export (`detail.frame_times`).
+
+### Changed
+- "Learned from earlier files" is on Settings > System, in a section that is closed until opened, with
+  its reset inside. The Statistics page no longer shows it. **Reset learned data** asks twice, in the
+  app's own windows: the second says that learning starts from scratch and that it cannot be undone
+  from the app. Nothing else changes: counters, the analysis record and converted files are untouched.
+- The details window opens at its top (it could open scrolled to its end).
+
+### Fixed
+- Full encodes pass `-enc_time_base demux`, so each picture keeps the time it has in the source instead
+  of the nearest point on the grid of the labelled frame rate. Measured before the fix on three
+  variable frame rate test files: pictures up to 12.6, 17.0 and 21.0 ms from their time, and 77 and 191
+  of 720 pictures sharing a time with the one before. After it: at most 0.5 ms, none shared. Constant
+  frame rate files give the same packets as before. Quality scores and the settings chosen were never
+  affected, because scoring pairs pictures by their order.
+
+### Known limits
+- Nothing in this version has run on a GPU. For the frame time fix that means NVENC is expected to
+  behave like the CPU encoder (the rounding happened before any encoder) but is not confirmed; convert
+  one variable frame rate file and look for a passed "frame times" check.
+- The player was run with the CPU path only, on small synthetic files, in Chromium. Not run: the GPU
+  path, real 4K files (start time, speed while playing, the time to an exact frame), playing beside
+  running jobs, Safari and Firefox, full screen, and playing through a reverse proxy or tunnel.
+- Files with a variable frame rate that an earlier version converted keep their rounded picture times
+  until they are converted again, and so do kept outputs of an import list run on 0.9.0.
+- The frame number the player shows is the time multiplied by the frame rate: exact for a constant
+  frame rate, marked "about" for a variable one. A lowest-scoring moment of a variable frame rate file
+  is placed by its time, which is approximate there (as in 0.9.0).
+- Pictures are drawn with square pixels: an anamorphic file looks narrower or wider than in a player
+  that applies its aspect ratio. Both sides are affected the same way.
+
 ## [0.9.0] - 2026-12-25
 
 ### Highlights

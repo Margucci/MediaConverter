@@ -9,13 +9,13 @@ from contextlib import asynccontextmanager
 from urllib.parse import urlsplit
 
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Response
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 import threading
 
-from . import __version__, about, audio, audiocheck, auth, classify, config, hardware, issues, learn, log, scanner, telemetry, testbench, testprofile, tools
+from . import __version__, about, audio, audiocheck, auth, classify, compare, config, hardware, issues, learn, log, scanner, telemetry, testbench, testprofile, tools
 from .db import ACTIVE, FINISHED, Database
 from .probe import probe
 from .worker import Manager
@@ -52,6 +52,7 @@ async def lifespan(app: FastAPI):
     manager.start()
     sampler.start()
     yield
+    compare.player.close()
     sampler.stop()
     manager.stop()
     log.log.info("Media Converter stopped")
@@ -359,7 +360,48 @@ def job(job_id: int):
     found = db.get_job(job_id)
     if not found:
         raise HTTPException(404, "job not found")
+    # Whether the original and the optimized file can be played side by side: the details window shows, greys out or leaves out its button.
+    return {**found, "compare": compare.availability(found, db.settings())}
+
+
+# The side-by-side player. A job id is all a request names: the two paths come from the job's record and are
+# checked again each time (compare.pair). Operators and admins only (auth.required_role).
+@app.exception_handler(compare.Refused)
+async def player_refused(request: Request, exc: compare.Refused):
+    return _refuse(exc.status, exc.message, exc.code)
+
+
+def _played(job_id: int) -> dict:
+    found = db.get_job(job_id)
+    if not found:
+        raise HTTPException(404, "job not found")
     return found
+
+
+@app.post("/api/compare/{job_id}/open")
+def player_open(job_id: int):
+    """Take the player for the page that asks. Only one plays at a time: another page that had it stops."""
+    return compare.player.open(_played(job_id), db.settings())
+
+
+@app.get("/api/compare/{job_id}/start")
+def player_start(job_id: int, session: str = "", t: float = 0.0):
+    """The picture at or before `t` seconds: where a stream or a pair of stills begins."""
+    return compare.player.start(_played(job_id), db.settings(), session, t)
+
+
+@app.get("/api/compare/{job_id}/stream")
+def player_stream(job_id: int, session: str = "", t: float = 0.0, back: float = 0.02, audio: int = -1):
+    """Both files from `t` on as one video: original in the upper half, optimized in the lower. Ends with the connection."""
+    body = compare.player.play(_played(job_id), db.settings(), session, t, back, audio if audio in (0, 1) else None)
+    return StreamingResponse(body, media_type="video/mp4", headers={"Cache-Control": "no-store"})
+
+
+@app.get("/api/compare/{job_id}/still")
+def player_still(job_id: int, session: str = "", side: int = 0, t: float = 0.0, back: float = 0.02):
+    """The exact picture of the original (side 0) or the optimized file (side 1) at `t`, at full resolution."""
+    data = compare.player.picture(_played(job_id), db.settings(), session, side, t, back)
+    return Response(data, media_type="image/png", headers={"Cache-Control": "no-store"})
 
 
 @app.post("/api/jobs")

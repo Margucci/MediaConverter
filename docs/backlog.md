@@ -3,16 +3,22 @@
 What is queued, waiting on data, on hold, or decided against. Shipped work is in CHANGELOG.md; remove an
 item here when it ships. Nothing is built until the owner says so (see AGENTS.md).
 
-## Queued for the next build (asked for by the owner, 2026-12-25)
+## Queued for the next build (asked for by the owner, 2026-12-25; not built until he says so)
 
-- A side-by-side player: original against converted output, with a slider between the two pictures,
-  opened by a button at the top of the details of a test or a History item. Kept outputs of an import
-  list are what it plays for tests (`output_path`, `detail.result.kept`).
-- A fix for a timing fault with variable frame rate sources, found while the player was designed.
-- The section "Learned from earlier files" moves from Statistics to Settings > System, collapsed until
-  opened, and "Reset learned data" asks twice before it clears.
+- The Statistics page drawn with rings, in the layout the owner picked ("Ring wall").
+- First, because it has a date: the checks' ffmpeg build (see "The ffmpeg build under the checks").
 
 ## Next data to collect
+
+From 0.10.0, on the owner's server:
+
+- One variable frame rate file converted on NVENC: a passed "frame times" check in its details
+  confirms the fix on the GPU. A failed one means NVENC handles times differently from the CPU
+  encoders and needs its own look.
+- The side-by-side player on real files: whether the GPU path starts (the log says which path each
+  stream used and why), how long a stream takes to start and whether it keeps up at 2160p, how long
+  the exact frame takes after a pause, playing beside running jobs, Safari and Firefox, and playing
+  through the owner's reverse proxy.
 
 The owner runs the Test bench on their server and exports the results (tests and logs). The run of
 0.7.0 (7 files at full depth under a CPU limit) gave the figures behind 0.8.0 (docs/tuning.md). Since

@@ -263,3 +263,9 @@ def test_a_whole_import_keeps_the_verified_output_and_changes_nothing_else(libra
     assert exported["tests"][0]["detail"]["lowest_moments"]["moments"] == job["detail"]["lowest_moments"]["moments"]
     redacted = c.get("/api/tests/export?redact=true").text
     assert "Night Train" not in redacted and "lowest_moments" in redacted, "the redacted export names neither the file nor the kept output's place"
+    # and the kept output opens in the side-by-side player, from the record this real run wrote (tests/test_player_*.py have the rest)
+    assert c.get(f"/api/jobs/{job['id']}").json()["compare"] == {"state": "ready"}
+    opened = c.post(f"/api/compare/{job['id']}/open")
+    assert opened.status_code == 200 and len(opened.json()["moments"]) == len(job["detail"]["lowest_moments"]["moments"])
+    from vc import compare
+    compare.player.close()

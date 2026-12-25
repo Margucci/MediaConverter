@@ -138,6 +138,27 @@ def check_supported(info: MediaInfo, s: dict, test: bool = False) -> None:
         raise Failed("could not determine the source video bitrate")
 
 
+FRAME_TIME_LIMIT = 0.003   # seconds a picture's time in the output may differ from the source's
+
+
+def frame_times(output: list[float] | None, source: list[float] | None) -> dict:
+    """How far the output's picture times are from the source's, each counted from its file's first picture.
+
+    Both lists are sorted by time first: a listing is in the order the pictures are stored, which is
+    not the order they are shown in. "measured" is False, with the reason, when a listing is missing,
+    a packet carries no time, or the two do not hold the same number of entries (a source whose
+    packets are not one picture each; a real difference in pictures is the frame count check's to find).
+    """
+    if not output or not source:
+        return {"measured": False, "why": "no listing of picture times was written for this encode"}
+    if len(output) != len(source):
+        return {"measured": False, "why": f"the listings hold {len(output)} and {len(source)} entries, so times cannot be paired"}
+    a, b = sorted(output), sorted(source)
+    worst = max(abs((x - a[0]) - (y - b[0])) for x, y in zip(a, b))
+    shared = sum(1 for x, y in zip(a, a[1:]) if y - x < 1e-6) - sum(1 for x, y in zip(b, b[1:]) if y - x < 1e-6)
+    return {"measured": True, "worst_ms": round(worst * 1000, 2), "shared": max(0, shared), "frames": len(a)}
+
+
 def temp_name(dest: str) -> str:
     """Where an output is written until it has passed verification."""
     folder, name = os.path.split(dest)
@@ -226,6 +247,7 @@ class Pipeline:
         self._encoded_packets = 0                        # video frames in the last full encode's output, from its packet listing
         self._out_rates: dict = {}                       # average and peak bitrate of the last full encode's video
         self._extra_stats = True                         # write per-packet figures during a full encode (switched off if the tool refuses)
+        self._frame_times: dict | None = None            # how far the output's picture times are from the source's (see _read_packet_stats)
         self._held_back: list[tuple] = []                # handled warnings: listed as issues only if the job does not finish
         self._audio_rows: list[dict] = []                # verification rows of the converted audio tracks
         self._audio_stats: dict[int, str] = {}           # packet listing of each converted audio track from the last full encode
@@ -282,6 +304,7 @@ class Pipeline:
 
     # reporting ------------------------------------------------------------
     keep = False   # set per job in __init__; a pipeline is an ordinary one until then
+    _frame_times: dict | None = None
 
     @property
     def measuring(self) -> bool:
@@ -1211,6 +1234,16 @@ class Pipeline:
                       {"stated_fps": round(info.fps, 3), "measured_fps": round(measured_fps, 3), "decoded_frames": decoded})
         else:
             check("frame rate", header_fps_ok, f"{out.fps:.3f} vs {info.fps:.3f}")
+        # Every picture at the time it has in the source: what "-enc_time_base demux" is there for (see _encode_full).
+        times = self._frame_times or {"measured": False, "why": "no listing of picture times was written for this encode"}
+        if times["measured"]:
+            self.detail["frame_times"] = times
+            fine = times["worst_ms"] <= FRAME_TIME_LIMIT * 1000   # shared times are told, the distance decides
+            check("frame times", fine, f"every picture within {times['worst_ms']:g} ms of its time in the source" if fine else
+                  f"pictures are up to {times['worst_ms']:g} ms from their time in the source (limit {FRAME_TIME_LIMIT * 1000:g} ms)"
+                  + (f"; {times['shared']} share a time with the picture before, which they do not in the source" if times["shared"] else ""))
+        else:
+            check("frame times", True, f"not measured: {times['why']}")
         check("bit depth", out.bit_depth == 10, f"{out.bit_depth}-bit")
         check("audio tracks", len(out.audio) == len(info.audio), f"{len(out.audio)} of {len(info.audio)}")
         if len(out.audio) == len(info.audio):
@@ -1367,7 +1400,10 @@ class Pipeline:
                    "-map_metadata", "0", "-map_chapters", "0", "-ignore_unknown"]
             if va.filters:
                 cmd += ["-vf", ",".join(va.filters)]
-            cmd += [*va.codec, "-fps_mode", "passthrough"]
+            # passthrough hands the encoder every picture with its own time. demux keeps those times in the source's
+            # own time base: without it they are rounded to the grid of the labelled frame rate, which moves pictures
+            # of a variable frame rate file by up to a frame (measured: 21 ms, and frames sharing one time).
+            cmd += [*va.codec, "-fps_mode", "passthrough", "-enc_time_base", "demux"]
             cmd += audio.ffmpeg_args(plan) if plan else []
             cmd += ["-c:s", "copy"]
             for pos, sub in enumerate(info.subtitles):
@@ -1380,7 +1416,7 @@ class Pipeline:
                     for tag in STALE_TAGS:
                         cmd += [f"-metadata:s:{spec_}", f"{tag}="]
             if stats:  # size and time of every encoded video packet, for the output's average and peak bitrate
-                cmd += ["-stats_mux_pre:v:0", out_stats, "-stats_mux_pre_fmt:v:0", "{t} {size}"]
+                cmd += ["-stats_mux_pre:v:0", out_stats, "-stats_mux_pre_fmt:v:0", "{t} {size} {pts} {tb}"]
                 for pos, path in self._audio_stats.items():  # and of every converted audio packet, to match against the checked track
                     cmd += [f"-stats_mux_pre:a:{pos}", path, f"-stats_mux_pre_fmt:a:{pos}", "{pts} {size}"]
             # passthrough: a track is marked default only when the source marked it, instead of the muxer guessing
@@ -1392,7 +1428,7 @@ class Pipeline:
                 cmd += ["-map", f"0:{info.v_index}", "-c", "copy", "-f", "framecrc", src_stats]
             return cmd
 
-        self._out_rates, self._encoded_packets = {}, 0
+        self._out_rates, self._encoded_packets, self._frame_times = {}, 0, None
         self._audio_stats = {a["position"]: os.path.join(self.workdir, f"audio_{a['position']}_encoded.packets")
                              for a in plan if a["action"] != "copy" and a.get("packets")}
 
@@ -1445,23 +1481,42 @@ class Pipeline:
         try:
             with open(out_stats, errors="replace") as fh:
                 rows = []
+                out_times: list[float] | None = []
                 for line in fh:
                     parts = line.split()
                     try:
                         rows.append((float(parts[0]), int(parts[1])))
                     except (ValueError, IndexError):
                         continue
+                    try:  # the exact time: "{t}" is printed with six digits, too coarse late in a long file
+                        num, _, den = parts[3].partition("/")
+                        out_times.append(int(parts[2]) * int(num) / int(den))
+                    except (ValueError, IndexError, ZeroDivisionError, AttributeError):
+                        out_times = None
             self._out_rates = quality._profile(rows)
             self._encoded_packets = len(rows)
             source_bytes = 0
+            base, src_times = 0.0, []
             with open(src_stats, errors="replace") as fh:
                 for line in fh:  # "stream, dts, pts, duration, size, checksum"; lines beginning "#" describe the stream
                     parts = line.split(",")
+                    if line.startswith("#tb"):  # "#tb 0: 1/1000": the unit of the times below
+                        try:
+                            num, _, den = line.split(":", 1)[1].strip().partition("/")
+                            base = int(num) / int(den)
+                        except (ValueError, IndexError, ZeroDivisionError):
+                            base = 0.0
                     if len(parts) >= 6 and not line.startswith("#"):
                         try:
                             source_bytes += int(parts[4])
                         except ValueError:
                             continue
+                        try:
+                            pts = int(parts[2])
+                            src_times = None if src_times is None or abs(pts) > 2 ** 62 else [*src_times, pts]  # a packet without a time
+                        except ValueError:
+                            src_times = None
+            self._frame_times = frame_times(out_times, [t * base for t in src_times] if src_times and base > 0 else None)
         except OSError:
             return
         finally:
@@ -1525,6 +1580,7 @@ class Pipeline:
             os.chown(self.temp_out, st.st_uid, st.st_gid)
         except OSError:
             pass
+        # Where the original is afterwards, for the side-by-side player (compare.pair): "" when it was not kept.
         if self.s["output_mode"] == "replace":
             backup = self.s["backup_dir"]
             if backup:
@@ -1534,12 +1590,15 @@ class Pipeline:
                 os.makedirs(os.path.dirname(target), exist_ok=True)
                 shutil.move(src, target)
                 os.replace(self.temp_out, dest)
+                self.detail["original"] = {"replaced": True, "path": target}
             else:
                 os.replace(self.temp_out, dest)  # atomic when the name is unchanged
                 if os.path.abspath(dest) != os.path.abspath(src):
                     os.remove(src)
+                self.detail["original"] = {"replaced": True, "path": ""}
         else:
             os.replace(self.temp_out, dest)
+            self.detail["original"] = {"replaced": False, "path": src}
         self.temp_out = ""
 
 

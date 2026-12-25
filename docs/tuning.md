@@ -136,6 +136,12 @@ That data came with 0.8.0 (the two rows above). More files scored on "Full: ever
 profile with `"verify_subsample": 1`) keep adding to `coverage_check`; files whose result lies within
 0.2 of a limit are the ones that say most about the margins.
 
+The frame time limit (`pipeline.FRAME_TIME_LIMIT`, 3 ms) is set between two measured groups. Without
+`-enc_time_base demux`, three generated clips whose frame rate changes came out with pictures 12.6,
+17.0 and 21.0 ms from their source times; with it, 0 to 0.5 ms, which is the rounding of the
+container's millisecond clock. Constant frame rate files measure 0 to 0.5 ms either way. All on CPU
+encoders; real variable frame rate files and NVENC have not been measured.
+
 The lowest-scoring moments (`pipeline.LOWEST_MOMENTS` 3, `LOWEST_APART` 10 seconds) are judgement, not
 measurement: three places to look at, far enough apart to be different scenes.
 
