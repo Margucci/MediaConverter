@@ -99,8 +99,34 @@ def as_spaced(frames: list[float], spacing: int) -> list[float]:
     return [frames[n] for n in scored_frames(len(frames), spacing)]
 
 
+def lowest_moments(scores: list[float], total: int, spacing: int, fps: float, count: int = 3, apart: float = 10.0) -> list[dict]:
+    """The lowest-scoring frames of a scoring pass, each at least `apart` seconds from the others.
+
+    `scores` are the pass's scores in order, `total` the frames of the file and `spacing` the
+    pass's spacing, which together say which frame of the file each score belongs to. The time
+    is the frame number over `fps`: exact for a constant frame rate, approximate otherwise.
+    """
+    if not scores or fps <= 0:
+        return []
+    numbers = scored_frames(max(total, len(scores)), spacing) if spacing > 1 else range(len(scores))
+    picked: list[dict] = []
+    for value, frame in sorted(zip(scores, numbers)):
+        seconds = frame / fps
+        if all(abs(seconds - p["seconds"]) >= apart for p in picked):
+            picked.append({"seconds": round(seconds, 2), "frame": frame, "vmaf": round(value, 2)})
+            if len(picked) == count:
+                break
+    return sorted(picked, key=lambda p: p["vmaf"])
+
+
 def frames_fed(total: int, subsample: int) -> int:
-    """Frames that reach libvmaf out of `total` once the drift drop is applied."""
+    """Frames that reach libvmaf out of `total` at this spacing: every frame, all but the drift drop, or the kept groups.
+
+    It is also the number of frames the scoring run writes, which is what its progress is counted in.
+    """
+    if subsample in GROUPS:
+        period = GROUPS[subsample] * subsample + 1
+        return total // period * 3 * GROUPS[subsample] + sum(1 for n in range(total % period) if _in_group(n, subsample))
     return total - total // DRIFT_PERIOD if subsample > 1 else total
 
 
@@ -114,7 +140,7 @@ def pool(frame_scores: list[float]) -> Score:
 
 def vmaf_frames(distorted: str, reference: str, info: MediaInfo, workdir: str,
                 subsample: int = 1, on_progress=None, cancel=None, duration: float = 0.0,
-                ref_stream: str = "v:0", ref_start: float = 0.0, note: dict | None = None) -> list[float]:
+                ref_stream: str = "v:0", ref_start: float = 0.0, note: dict | None = None, frames: int = 0) -> list[float]:
     """Per-frame VMAF of `distorted` against `reference` (both decoded from frame 0).
 
     `subsample` is the spacing of the scored frames: 1 every frame, 3 every 3rd, 6 and 12 the
@@ -122,6 +148,10 @@ def vmaf_frames(distorted: str, reference: str, info: MediaInfo, workdir: str,
     (seconds, by timestamp), for a distorted file encoded from the same reference with the same
     trim (see Sample). `note`, when given, is told where the frames of a grouped pass were
     selected ("selected": "on the GPU" or "after decoding") and why the GPU was not used.
+    `frames` is the number of frames both files hold, when known: progress is then counted in
+    frames. The scoring clock gives every frame 40 ms whatever the file's frame rate, and a
+    spaced pass writes only the frames it keeps, so time over `duration` reads 100% early for a
+    30 fps file and stops near a quarter at every 12th frame.
     """
     log = os.path.join(workdir, f"vmaf_{os.getpid()}_{abs(hash((distorted, reference))) % 10**8}.json")
     model = ":model=version=vmaf_4k_v0.6.1" if info.height >= 1800 or info.width >= 3200 else ""
@@ -141,7 +171,8 @@ def vmaf_frames(distorted: str, reference: str, info: MediaInfo, workdir: str,
 
     def score(decode: list[str], lavfi: str) -> None:
         run_ffmpeg([*decode, "-i", distorted, *decode, "-i", reference, "-lavfi", lavfi, "-f", "null", "-"],
-                   duration=duration, on_progress=on_progress, cancel=cancel, binary=FFMPEG_VMAF, scoring=True)
+                   duration=duration, on_progress=on_progress, cancel=cancel, binary=FFMPEG_VMAF, scoring=True,
+                   frames=frames_fed(frames, subsample) if frames > 0 else 0)
 
     decode = GPU_DECODE if info.gpu_measure else []  # decoders are exact, so the scores do not depend on where they run
     try:

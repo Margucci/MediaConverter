@@ -162,6 +162,29 @@ def _limits() -> cpu.Limits | None:
     return work.limits if work is not None and work.limits is not None else _default_limits
 
 
+_cpu_encodes = 0   # full encodes running now whose frames are decoded or converted on the CPU
+
+
+@contextlib.contextmanager
+def encoding(on_cpu: bool):
+    """Around a full encode. While one that handles its frames on the CPU runs, scoring that starts leaves it more CPUs."""
+    global _cpu_encodes
+    if not on_cpu:
+        yield
+        return
+    with _scoring_lock:
+        _cpu_encodes += 1
+    try:
+        yield
+    finally:
+        with _scoring_lock:
+            _cpu_encodes -= 1
+
+
+def _scoring_cpus(limits: cpu.Limits) -> tuple[int, ...]:
+    return (limits.scoring_tight or limits.scoring) if _cpu_encodes else limits.scoring
+
+
 def scoring_threads() -> int:
     """Threads a scoring process should start now: the scoring CPUs, shared with the other jobs that are scoring.
 
@@ -169,7 +192,7 @@ def scoring_threads() -> int:
     threads when a search begins beside it. Both stay on the scoring CPUs whatever they start.
     """
     limits, mine = _limits(), _work.get()
-    budget = len(limits.scoring) if limits is not None else (os.cpu_count() or 2)
+    budget = len(_scoring_cpus(limits)) if limits is not None else (os.cpu_count() or 2)
     with _scoring_lock:
         others = sum(1 for work in _scoring if work is not mine and work.scoring_now())
     return max(cpu.MIN_SCORING_THREADS, budget // (others + 1))
@@ -201,7 +224,7 @@ def spawn(cmd: list[str], scoring: bool = False, cancel=None, **options) -> subp
     work, limits = _work.get(), _limits()
     if work is not None:
         work.wait_while_paused(cancel)
-    with _pinned((limits.scoring if scoring else limits.all) if limits is not None else None):
+    with _pinned((_scoring_cpus(limits) if scoring else limits.all) if limits is not None else None):
         proc = subprocess.Popen(cmd, **options)
     if work is not None:
         work.add(proc, scoring)
@@ -329,10 +352,13 @@ class _Watch:
 
 
 def run_ffmpeg(args: list[str], duration: float = 0.0, on_progress=None, cancel=None, binary: str | None = None,
-               errors: ErrorLines | None = None, scoring: bool = False) -> dict:
+               errors: ErrorLines | None = None, scoring: bool = False, frames: int = 0) -> dict:
     """Run ffmpeg with machine-readable progress. Returns {"frames": frames written, "stalls": times it was restarted}.
 
-    on_progress(fraction, fps, speed) is called about once a second.
+    on_progress(fraction, fps, speed) is called about once a second. The fraction is the output's
+    time over `duration`, or, when `frames` says how many frames the run will write, the frames
+    written over that number. Give `frames` whenever the output's clock is not the file's own
+    (scoring retimes its frames, and a spaced pass writes only the frames it keeps).
     cancel is a threading.Event; when set the process is terminated and Cancelled raised.
     errors, when given, collects every error-level line, also from a run that succeeds.
     scoring marks quality scoring, which stays off the CPUs reserved for the encoder (vc/cpu.py).
@@ -341,7 +367,7 @@ def run_ffmpeg(args: list[str], duration: float = 0.0, on_progress=None, cancel=
     """
     for attempt in (1, 2):
         try:
-            result = _ffmpeg_once(args, duration, on_progress, cancel, binary, errors, scoring)
+            result = _ffmpeg_once(args, duration, on_progress, cancel, binary, errors, scoring, frames)
             result["stalls"] = attempt - 1
             return result
         except Stalled as exc:
@@ -354,7 +380,7 @@ def run_ffmpeg(args: list[str], duration: float = 0.0, on_progress=None, cancel=
 
 
 def _ffmpeg_once(args: list[str], duration: float, on_progress, cancel, binary: str | None, errors: ErrorLines | None,
-                 scoring: bool = False) -> dict:
+                 scoring: bool = False, expected: int = 0) -> dict:
     cmd = [binary or FFMPEG, "-hide_banner", "-nostdin", "-y", "-v", "error", "-nostats", "-progress", "pipe:1", *args]
     with tempfile.TemporaryFile(mode="w+", errors="replace") as err:
         proc = spawn(cmd, scoring=scoring, cancel=cancel, stdout=subprocess.PIPE, stderr=subprocess.PIPE if errors is not None else err,
@@ -384,7 +410,9 @@ def _ffmpeg_once(args: list[str], duration: float, on_progress, cancel, binary: 
                     seconds = _float(value) / 1_000_000
                     if errors is not None and seconds > 0:
                         errors.position = seconds
-                    if on_progress and duration > 0:
+                    if on_progress and expected > 0:
+                        on_progress(max(0.0, min(1.0, frames / expected)), fps, speed)
+                    elif on_progress and duration > 0:
                         on_progress(max(0.0, min(1.0, seconds / duration)), fps, speed)
         finally:
             try:

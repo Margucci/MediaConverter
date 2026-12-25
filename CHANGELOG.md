@@ -3,6 +3,102 @@
 All notable changes are recorded here. Versions follow [Semantic Versioning](https://semver.org/).
 The version number lives in the `VERSION` file and is shown in the web UI under About and Settings.
 
+## [0.9.0] - 2026-12-25
+
+### Highlights
+- **Import list** on the Library page: paste a list of files and each one is encoded and verified as a
+  full test, with the verified output kept in the output folder under the list's name, for checking by
+  hand. Originals, the record of analyzed files and Statistics are not touched.
+- Every verified file now lists its **three lowest-scoring moments** with their time in the file, at
+  least ten seconds apart: where to look first when an output is checked by eye.
+- The verification progress bar and clock **count frames, not time**. A 29.97 fps file no longer shows
+  100% for the last sixth of its verification, and a pass at every 12th frame no longer stops near 25%.
+- Verification of long files does less repeated work: a second pass follows an every-6th or every-12th
+  pass only within 0.2 of a limit (was 0.3), and a result at every 3rd frame that scored 10,000 frames or
+  more stands without an every-frame pass. Rests on five whole files scored on every frame with NVENC.
+- Quality scoring leaves **4 threads** to the encoder instead of 8 while encodes keep their frames on the
+  GPU, and 8 while an encode handles its frames on the CPU. Measured with 4: a 2160p encode at 73 frames
+  per second with the encoder 99.9% busy.
+- Smaller: Max CPU usage saves once when the value stops changing, and the graph's hover box lists CPU,
+  GPU, GPU decoder, GPU encoder.
+
+### Added
+- **Import list** (Library page, admins only). The button opens the same dialog as Test bench > Import
+  profile; a list is a test profile (docs/test-profiles.md). From the Library the outputs are kept whether
+  or not the text says so. In a profile's text the same is asked for with `"keep": true`, which needs
+  `"depth": "full"`.
+  - A kept output goes to `<output folder>/<list name>/<the file's folders in the library>/<name>.mkv`,
+    with one more folder per run label when the list has several runs. The list's name and run labels are
+    made safe as folder names, and the place is checked to lie inside the output folder and not on the
+    source. An output of the same name from an earlier import of the list is replaced.
+  - The preview names the folder, refuses an output folder that does not exist, cannot be written to, or
+    is the library or above it, and warns when less space is free than the sources' total size. A kept
+    test checks the folder again before it starts work.
+  - A kept test is encoded with the real bitrate maximum, as a conversion would encode it, not in the
+    Test bench's measuring mode. Its sample trials use the same limit.
+  - A test does not stop where a conversion would have left a file alone (saving under the minimum, or
+    an output not smaller than the source). Such an output is kept too and marked in the job's result
+    ("A conversion would have ...").
+  - Only an output that passed verification is kept. A test that fails keeps nothing.
+- **Lowest-scoring moments.** After the whole-file quality check the three lowest-scoring frames of the
+  pass that decided are recorded: time in the file, frame number and VMAF, each at least ten seconds from
+  the others. Shown in the file's details and carried in the Test bench export and the log export
+  (`detail.lowest_moments`). After a spaced pass these are the lowest of the frames scored, and the
+  details say so. Times are the frame number over the measured frame rate: exact for a constant frame
+  rate, approximate for a variable one.
+- The Test bench export marks a profile whose outputs were kept (`profiles[].keep`), and the CPU limit in
+  the log export states the reserve in force beside a CPU encode (`cpu_limit.reserve_cpu_encode`).
+
+### Changed
+- **Second verification pass only within 0.2 of a limit** after a pass at every 6th or 12th frame (was
+  0.3). Data: five whole files from the test server scored on every frame (NVENC on an RTX 3050, 1080p
+  and 2160p, 39,225 to 179,239 frames). Against every frame the 1% low read within 0.110 at every 6th
+  frame and within 0.114 at every 12th, the mean within 0.027, and pass or fail was the same at every
+  spacing on all five. Of 40 whole-file results recorded so far, 9 lay within 0.3 of a limit and 4
+  within 0.2.
+- **No every-frame pass on long files.** When the pass at every 3rd frame scored 10,000 frames or more,
+  its result stands. On the same five files every 3rd frame read the 1% low within 0.034 of every frame,
+  and within 0.017 on the four files where it scored 20,000 frames or more. On a 124-minute 2160p film
+  the every-frame pass took about two hours to move the 1% low from 92.136 to 92.119. A file where every
+  3rd frame scores fewer than 10,000 frames (under about 30,000 frames) keeps the every-frame pass
+  within 0.2 of a limit. The cost of both changes: a file within about 0.1 of a limit can be judged the
+  other way.
+- **Scoring reserve 4** (hidden setting `cpu_scoring_reserve`, was 8). Measured on the test server at
+  28 of 72 threads with encodes keeping their frames on the GPU: a 2160p encode ran at 73 frames per
+  second with the encoder 99.9% busy beside searches; 2160p sample searches finished about 15% sooner
+  than with 8, in a comparison that was not a clean one; 1080p showed no difference. Nothing has been
+  measured with fewer than 8 for an encode that decodes or converts its frames on the CPU (no NVIDIA
+  card, a failed self-test, a file that fell back, a CPU encoder), so scoring that starts while such an
+  encode runs keeps 8 free. A scoring process keeps the CPUs it started with.
+- The stored value of the reserve is not changed by the upgrade: a server that never set it gets 4,
+  one that set it keeps its value.
+
+### Fixed
+- **Verification progress.** Scoring gives every frame it writes 40 ms, whatever the file's frame rate,
+  and a spaced pass writes only the frames it keeps; the bar read that time against the file's length. A
+  29.97 fps file showed 100% from 83% of its frames on, a 59.94 fps file from 42%, a 23.976 fps file
+  ended at 96% (all since 0.1), and passes at every 6th and 12th frame ended near 50% and 25% (since
+  0.8.0). The bar and the position clock now count the frames written against the number the pass will
+  write. Nothing was wrong with the verification itself.
+- **Max CPU usage** saved and logged every step of the field's arrows (15 times in 8 seconds on the
+  test server). It now saves once, when the value has stood still for a moment.
+- The hover box of the Queue page graph lists CPU, GPU, GPU decoder, GPU encoder, the order of the bars
+  above it. Colours and line styles are unchanged.
+
+### Checks
+- The automated checks use a dated ffmpeg build with a checksum instead of the newest one. The newest
+  build of 2026-12-25 carries x265 4.4, which failed one test without any change to the code
+  (docs/testing.md). The image is not affected: it encodes with the Jellyfin build.
+
+### Known limits
+- Nothing in this version has run on a GPU before release. The kept-output path, the lowest moments and
+  the progress fix are tested with CPU encoders and stand-in programs; the reserve of 8 beside a CPU
+  encode is a carried-over value, not a measured one.
+- The margins rest on five files of one library. A file within about 0.1 of a limit can be judged the
+  other way than every frame would judge it.
+- The lowest moments of a spaced pass are the lowest of the frames scored; a single bad frame between
+  them is not seen. For a variable frame rate the times are approximate.
+
 ## [0.8.0] - 2026-12-24
 
 ### Highlights

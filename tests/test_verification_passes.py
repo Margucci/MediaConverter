@@ -1,10 +1,10 @@
 """Which frames the whole-file quality check scores, and when a denser pass follows.
 
 What is tested: a file of ten minutes or more is first scored at the widest spacing (every 12th,
-6th or 3rd frame) that still scores 10,000 frames; a result at every 6th or 12th frame within 0.3
-of a limit is followed by every 3rd frame, and a result at every 3rd frame within 0.2 of a limit
-by every frame; a clear result stands; files under ten minutes and a setting of "every frame" keep
-every frame; what each spacing would have said is recorded whenever every frame is scored; and
+6th or 3rd frame) that still scores 10,000 frames; a result at every 6th or 12th frame within 0.2
+of a limit is followed by every 3rd frame; a result at every 3rd frame stands when it scored
+10,000 frames or more, and with fewer one within 0.2 of a limit is settled by every frame; a clear
+result stands; files under ten minutes and a setting of "every frame" keep every frame; what each spacing would have said is recorded whenever every frame is scored; and
 the frame count check holds without every frame being scored. The scoring itself is replaced by
 fixed numbers, so no ffmpeg is needed.
 """
@@ -19,6 +19,7 @@ from vc.probe import MediaInfo
 FILM = 172800     # two hours at 24 frames a second: every 12th frame still scores 14,400
 EPISODE = 72000   # fifty minutes: every 6th frame scores 12,000, every 12th would score 6,000
 SHORT = 36000     # twenty-five minutes: every 3rd frame scores 12,000
+BRIEF = 24000     # under seventeen minutes: every 3rd frame scores under 8,000, fewer than the 10,000 that decide
 
 
 class NoDatabase:
@@ -77,7 +78,7 @@ def coverage(checks):
 
 def test_the_rule_in_numbers():
     """What it tests: the numbers the rule is made of, so a change to one of them is a deliberate one."""
-    assert (FIRST_PASS_SUBSAMPLE, FIRST_PASS_MARGIN, WIDE_PASS_MARGIN, FIRST_PASS_MIN_SECONDS) == (3, 0.2, 0.3, 600)
+    assert (FIRST_PASS_SUBSAMPLE, FIRST_PASS_MARGIN, WIDE_PASS_MARGIN, FIRST_PASS_MIN_SECONDS) == (3, 0.2, 0.2, 600)
     assert quality.SPACINGS == (12, 6, 3) and quality.MIN_SCORED == 10_000
 
 
@@ -97,38 +98,62 @@ def test_a_clear_result_at_the_first_spacing_is_not_scored_again(job, frames, sp
     p, info, best, asked = job({spacing: (97.0, 93.0)}, frames=frames)
     checks, score, passes = p._verify(info, [], best, 1)
     assert asked == [spacing] and len(passes) == 1 and row(checks)["ok"]
-    assert f"every {spacing}" in coverage(checks) and "That result stood" in coverage(checks)
+    assert f"every {spacing}" in coverage(checks) and ("That result stands" if spacing == 3 else "That result stood") in coverage(checks)
     assert all(c["ok"] for c in checks), "the frame count is checked on the frames that were scored"
 
 
 def test_a_wide_result_near_a_limit_is_followed_by_every_third_frame(job):
-    """What it tests: every 12th frame says 92.25, inside 0.3 of the floor; every 3rd frame says 92.6, clear by 0.2, and decides."""
-    p, info, best, asked = job({12: (97.0, 92.25), 3: (97.0, 92.6)})
+    """What it tests: every 12th frame says 92.15, inside 0.2 of the floor; every 3rd frame says 92.6 and decides."""
+    p, info, best, asked = job({12: (97.0, 92.15), 3: (97.0, 92.6)})
     checks, score, passes = p._verify(info, [], best, 1)
     assert asked == [12, 3] and [x["subsample"] for x in passes] == [12, 3]
     assert row(checks)["ok"] and round(score.p1, 2) == 92.6
-    assert "Then every 3rd frame" in coverage(checks) and "within 0.3 of a limit" in coverage(checks) and "That result stood" in coverage(checks)
+    assert "Then every 3rd frame" in coverage(checks) and "within 0.2 of a limit" in coverage(checks) and "That result stands" in coverage(checks)
     assert "coverage_check" not in p.detail, "nothing to compare unless every frame was scored"
 
 
-def test_a_result_still_near_a_limit_at_every_third_frame_is_settled_by_every_frame(job):
-    """What it tests: 12th, then 3rd, then every frame; the every-frame result decides and all three passes are recorded."""
-    p, info, best, asked = job({12: (97.0, 92.1), 3: (97.0, 92.1), 1: (97.0, 91.9)})
+def test_a_wide_result_a_quarter_point_clear_now_stands(job):
+    """What it tests: 0.25 above the floor at every 12th frame brought a second pass under the old margin of 0.3; under 0.2 it stands."""
+    p, info, best, asked = job({12: (97.0, 92.25)})
     checks, score, passes = p._verify(info, [], best, 1)
-    assert asked == [12, 3, 1] and not row(checks)["ok"] and round(score.p1, 1) == 91.9
-    assert "Then every 3rd frame" in coverage(checks) and "Then every frame" in coverage(checks)
+    assert asked == [12] and row(checks)["ok"] and "both at least 0.2 above their limits" in coverage(checks)
+
+
+@pytest.mark.parametrize("low, passes_quality", [(92.1, True), (92.01, True), (91.95, False)])
+def test_on_a_long_file_every_third_frame_decides_however_close_it_is(job, low, passes_quality):
+    """What it tests: 12th, then 3rd, and no every-frame pass: every 3rd frame scored far more than 10,000 frames, so its result stands either way."""
+    p, info, best, asked = job({12: (97.0, 92.1), 3: (97.0, low)})
+    checks, score, passes = p._verify(info, [], best, 1)
+    assert asked == [12, 3] and row(checks)["ok"] is passes_quality and round(score.p1, 2) == low
+    assert "is not repeated on every frame" in coverage(checks) and "Then every frame" not in coverage(checks)
+    assert "coverage_check" not in p.detail
+
+
+def test_a_long_file_that_starts_at_every_third_frame_is_not_scored_on_every_frame(job):
+    """What it tests: 25 minutes start at every 3rd frame, which scores about 11,900 frames: a result 0.1 from the floor stands."""
+    p, info, best, asked = job({3: (97.0, 92.1)}, frames=SHORT)
+    checks, score, passes = p._verify(info, [], best, 1)
+    assert asked == [3] and row(checks)["ok"] and "is not repeated on every frame" in coverage(checks)
+    assert quality.scored_count(SHORT, 3) >= quality.MIN_SCORED > quality.scored_count(BRIEF, 3)
+
+
+def test_every_frame_scoring_still_records_what_each_spacing_would_have_said(job):
+    """What it tests: with fewer than 10,000 frames at every 3rd, a close result is settled by every frame and the comparison is recorded."""
+    p, info, best, asked = job({3: (97.0, 92.1), 1: (97.0, 91.9)}, frames=BRIEF)
+    checks, score, passes = p._verify(info, [], best, 1)
+    assert asked == [3, 1] and not row(checks)["ok"] and round(score.p1, 1) == 91.9
     record = p.detail["coverage_check"][0]
-    assert record["every_frame"]["p1"] == 91.9 and record["first_pass"]["subsample"] == 12
-    assert [x["subsample"] for x in record["earlier_passes"]] == [12, 3]
+    assert record["every_frame"]["p1"] == 91.9 and record["first_pass"]["subsample"] == 3
+    assert [x["subsample"] for x in record["earlier_passes"]] == [3]
     for name in ("every_3rd", "every_6th", "every_12th"):
-        assert record[name]["from"] == "the every-frame scores" and record[name]["frames"] > 10_000, name
+        assert record[name]["from"] == "the every-frame scores" and record[name]["frames"] > 1_000, name
 
 
 def test_a_wide_result_clearly_below_a_limit_fails_without_a_second_pass(job):
-    """What it tests: a miss by more than 0.3 at every 12th frame is a miss; no time is spent confirming it."""
+    """What it tests: a miss by more than 0.2 at every 12th frame is a miss; no time is spent confirming it."""
     p, info, best, asked = job({12: (97.0, 91.5)})
     checks, score, passes = p._verify(info, [], best, 1)
-    assert asked == [12] and not row(checks)["ok"] and "more than 0.3 below" in coverage(checks)
+    assert asked == [12] and not row(checks)["ok"] and "more than 0.2 below" in coverage(checks)
 
 
 def test_a_wide_result_just_below_a_limit_gets_its_second_look(job):
@@ -139,20 +164,20 @@ def test_a_wide_result_just_below_a_limit_gets_its_second_look(job):
 
 
 def test_the_mean_is_held_to_the_same_margins(job):
-    """What it tests: a mean within 0.3 of the target also brings the denser pass, not only the 1% low."""
-    p, info, best, asked = job({12: (96.3, 95.0), 3: (96.5, 95.0)})
+    """What it tests: a mean within 0.2 of the target also brings the denser pass, not only the 1% low."""
+    p, info, best, asked = job({12: (96.15, 95.0), 3: (96.5, 95.0)})
     checks, score, passes = p._verify(info, [], best, 1)
     assert asked == [12, 3]
 
 
-def test_a_file_that_starts_at_every_third_frame_goes_straight_to_every_frame(job):
-    """What it tests: with every 3rd frame as the first spacing, a result within 0.2 is settled by every frame."""
-    p, info, best, asked = job({3: (97.0, 92.1), 1: (97.0, 92.15)}, frames=SHORT)
+def test_a_file_too_short_for_ten_thousand_frames_goes_from_every_third_to_every_frame(job):
+    """What it tests: under 10,000 frames at every 3rd frame, a result within 0.2 of a limit is settled by every frame; a clear one stands."""
+    p, info, best, asked = job({3: (97.0, 92.1), 1: (97.0, 92.15)}, frames=BRIEF)
     checks, score, passes = p._verify(info, [], best, 1)
     assert asked == [3, 1] and row(checks)["ok"] and "Then every frame" in coverage(checks)
-    clear = job({3: (97.0, 92.25)}, frames=SHORT)
+    clear = job({3: (97.0, 92.25)}, frames=BRIEF)
     checks, score, passes = clear[0]._verify(clear[1], [], clear[2], 1)
-    assert clear[3] == [3], "0.25 above the floor is clear at every 3rd frame (margin 0.2), though it would not be at every 12th"
+    assert clear[3] == [3] and "That result stood" in coverage(checks)
 
 
 def test_a_file_under_ten_minutes_keeps_every_frame(job):

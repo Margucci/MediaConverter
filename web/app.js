@@ -235,10 +235,15 @@ function gauge(label, value, pct) {
     h("div", { class: "track" }, h("i", { style: `width:${Math.max(0, Math.min(100, pct || 0))}%` })));
 }
 
+const CPU_SAVE_AFTER = 900;  // ms the Max CPU usage field waits after its last change before it saves
+
 // ---------- system panel ----------
 // Colours are assigned in this order, which is the order the palette was validated in. The decoder line is
 // also dashed, so it does not depend on telling its yellow from the encoder's orange.
 const SERIES = [["gpu", "GPU", "var(--s1)"], ["enc", "GPU encoder", "var(--s2)"], ["cpu", "CPU", "var(--s3)"], ["dec", "GPU decoder", "var(--s4)", "5 3"]];
+// The order of the hover box and of the bars above the graph: the processor first, then the card as the bars list it.
+const READ_ORDER = ["cpu", "gpu", "dec", "enc"];
+const inReadOrder = (series) => READ_ORDER.map((key) => series.find((s) => s[0] === key)).filter(Boolean);
 const RANGES = [["2m", "2 min"], ["15m", "15 min"], ["1h", "1 h"], ["24h", "24 h"]];
 const AXIS = {  // where the time ruler's ticks sit, in seconds before now
   "2m": [[120, "-2:00"], [90, "-1:30"], [60, "-1:00"], [30, "-0:30"], [0, "now"]],
@@ -257,12 +262,12 @@ function setRange(name) {
 }
 
 function timeline(history, shown) {
-  // GPU, encoder, decoder and CPU on one 0 to 100% chart, with a mark wherever a job changed stage.
+  // CPU, GPU, decoder and encoder on one 0 to 100% chart, with a mark wherever a job changed stage.
   const W = state.chartW || 320, H = 196, left = 34, right = 6, top = 22, bottom = 22;
   const pw = W - left - right, ph = H - top - bottom, span = history.seconds, now = Date.now() / 1000;
   const x = (t) => left + pw * Math.max(0, Math.min(1, 1 - (now - t) / span)), y = (v) => top + ph - ph * Math.max(0, Math.min(100, v)) / 100;
   const chart = svg("svg", { class: "chart timeline", width: W, height: H, viewBox: `0 0 ${W} ${H}`, role: "img",
-    "aria-label": `${shown.map((s) => s[1]).join(", ")} load over the last ${RANGES.find((r) => r[0] === history.range)[1]}` });
+    "aria-label": `${inReadOrder(shown).map((s) => s[1]).join(", ")} load over the last ${RANGES.find((r) => r[0] === history.range)[1]}` });
   for (const p of [0, 25, 50, 75, 100]) {
     chart.append(svg("line", { x1: left, x2: left + pw, y1: y(p), y2: y(p), class: p ? "grid" : "grid base" }),
       svg("text", { x: left - 6, y: y(p) + 3.5, "text-anchor": "end", class: "tick" }, `${p}%`));
@@ -300,7 +305,7 @@ function timeline(history, shown) {
     const near = history.events.filter((e) => Math.abs(e.t - best.t) <= span / 30);
     cross.setAttribute("x1", x(best.t)); cross.setAttribute("x2", x(best.t)); cross.setAttribute("visibility", "visible");
     tip.replaceChildren(h("b", {}, timeOfDay(best.t, span <= 3600)),
-      ...shown.map(([key, name, color]) => h("div", { class: "tiprow" }, h("i", { style: `background:${color}` }), h("span", {}, name), h("span", { class: "mono" }, percent(best[key])))),
+      ...inReadOrder(shown).map(([key, name, color]) => h("div", { class: "tiprow" }, h("i", { style: `background:${color}` }), h("span", {}, name), h("span", { class: "mono" }, percent(best[key])))),
       ...near.map((e) => h("div", { class: "msg" }, `${e.job ? `Job ${e.job}: ` : ""}${e.label}`)));
     tip.hidden = false;
     tip.style.left = `${Math.min(W - 176, Math.max(0, x(best.t) + 10))}px`;
@@ -487,7 +492,7 @@ function viewTests() {
     h("section", { class: "panel block" },
       h("div", { class: "between" }, h("span", { class: "label" }, "Test bench"),
         h("div", { class: "actions" },
-          h("button", { need: "admin", class: "quiet", onclick: profileDialog, title: "Paste a described test run: its goal, files and settings" }, "Import profile"),
+          h("button", { need: "admin", class: "quiet", onclick: () => profileDialog(false), title: "Paste a described test run: its goal, files and settings" }, "Import profile"),
           h("button", { need: "operator", onclick: scanNow, disabled: sel.running }, sel.running ? "Scanning…" : "Scan folders"))),
       h("div", { class: "msg", style: "padding:0 12px 12px" }, "A scan reads the header of every video file in the chosen folders and remembers it, so a later scan only reads files that are new or changed. The test set is then built from combinations of traits: every combination gets one test before any gets a second, and the rest follow how common each combination is. The largest file and the highest-bitrate file of each resolution are always included, so the bitrate the encoder needs can be measured where it is highest; tests encode with no bitrate limit in the way and record the average and peak they reach. Files the current settings would skip, HDR included, are left out. Originals are never modified and test outputs are deleted."),
       h("div", { class: "form" },
@@ -544,27 +549,36 @@ function viewTests() {
 // ---------- test profile import ----------
 // A profile is text written outside the app (docs/test-profiles.md): a goal, the media to test and the settings to test it with.
 // Pasting it shows what it would do; nothing is queued until Queue is pressed.
-function profileDialog() {
-  const box = h("textarea", { id: "profile-text", class: "mono profilebox", rows: 10, spellcheck: "false", "aria-label": "Test profile", placeholder: "Paste the test profile here" });
+// One dialog for both: a test profile (Test bench) and an import list (Library). An import list is a profile whose
+// verified outputs are kept in the output folder; from the Library they are kept whether or not the text says so.
+function profileDialog(keep) {
+  const what = keep ? "list" : "test profile";
+  const box = h("textarea", { id: "profile-text", class: "mono profilebox", rows: 10, spellcheck: "false", "aria-label": keep ? "Import list" : "Test profile", placeholder: `Paste the ${what} here` });
   const out = h("div", { id: "profile-preview", "aria-live": "polite" });
   const preview = async () => {
     let p;
-    try { p = await api("/tests/profile/preview", "POST", { text: box.value }); }
+    try { p = await api("/tests/profile/preview", "POST", { text: box.value, keep }); }
     catch (e) { out.replaceChildren(h("div", { class: "st bad", style: "padding:10px 12px;margin-top:12px" }, e.message)); return; }
     const text = box.value;
     const queueNow = guard(async () => {
-      const done = await api("/tests/profile/queue", "POST", { text });
+      const done = await api("/tests/profile/queue", "POST", { text, keep });
       $("#dialog").close(); toast(done.message); refresh();
     });
     out.replaceChildren(...[
       h("h3", { style: "margin:16px 0 4px" }, p.name),
       h("p", { class: "msg", style: "margin:0 0 10px" }, p.goal),
-      kv([["Depth", p.depth === "full" ? "Full: every file is encoded and verified, then the output is discarded" : "Samples only"],
+      kv([["Depth", p.depth !== "full" ? "Samples only" : p.keep ? "Full: every file is encoded and verified, and the verified output is kept"
+        : "Full: every file is encoded and verified, then the output is discarded"],
+        ...(p.keep ? [["Outputs kept in", p.keep.folder]] : []),
         ["Tests", `${p.tests} (${p.files.length} file${p.files.length === 1 ? "" : "s"} × ${p.runs.length} run${p.runs.length === 1 ? "" : "s"})`]]),
       h("div", { class: "label", style: "margin-top:12px" }, "Settings for these tests only"),
       h("div", { class: "checks one", style: "margin-top:6px" }, p.runs.map((r) => h("div", {},
         h("b", {}, r.label || "This run"), ": ", r.differs.length ? r.differs.map((d) => `${settingName(d.key)}: ${settingValue(d.key, d.to)} (yours: ${settingValue(d.key, d.from)})`).join("; ") : "the same as your settings"))),
       h("div", { class: "msg", style: "margin-top:6px" }, "Your saved settings are not changed. Tests never replace or change a file of the library."),
+      p.keep ? h("div", { class: "msg", style: "margin-top:6px" }, "Each output goes into that folder under the same folders as its file has in the library" + (p.runs.length > 1 ? ", one folder for each run" : "")
+        + ". An output of the same name from an earlier import of this list is replaced. The files are tests: they are not counted in Statistics and the originals stay where they are.") : null,
+      p.keep && p.keep.problem ? h("div", { class: "st bad", style: "padding:10px 12px;margin-top:10px" }, p.keep.problem) : null,
+      p.keep && p.keep.warning ? h("div", { class: "msg handnote" }, p.keep.warning) : null,
       p.by_hand.length ? h("div", { class: "msg handnote" }, h("b", {}, "Set by hand before you queue. "), "These belong to the whole app, so a profile cannot change them: ",
         p.by_hand.map((b) => `${b.name}: ${settingValue(b.key, b.to)}${b.differs ? ` (now ${settingValue(b.key, b.from)})` : " (already so)"}`).join("; "), ".") : null,
       h("div", { class: "label", style: "margin-top:12px" }, `Files found · ${p.files.length}`),
@@ -577,10 +591,11 @@ function profileDialog() {
         h("div", { class: "checks one", style: "margin-top:6px" }, p.skipped.map((m) => h("div", { class: "no" }, `${base(m.path)}: ${m.reason}`)))) : null,
       p.too_many ? h("div", { class: "st bad", style: "padding:10px 12px;margin-top:10px" }, "That is more tests than one profile may queue (500).") : null,
       h("div", { class: "actions", style: "margin-top:14px" },
-        h("button", { onclick: queueNow, disabled: !p.tests || p.too_many }, `Queue ${p.tests} test${p.tests === 1 ? "" : "s"}`))].filter(Boolean));
+        h("button", { onclick: queueNow, disabled: !p.tests || p.too_many || !!(p.keep && p.keep.problem) }, `Queue ${p.tests} ${keep ? "file" : "test"}${p.tests === 1 ? "" : "s"}`))].filter(Boolean));
   };
-  openDialog(h("h2", {}, "Import a test profile"),
-    h("p", { class: "msg" }, "Paste a test profile: a description of a test run with its goal, the files to test and the settings to test them with. Preview shows what it would do. Nothing is queued until you press Queue."),
+  openDialog(h("h2", {}, keep ? "Import a list of files" : "Import a test profile"),
+    h("p", { class: "msg" }, keep ? "Paste a list: a test profile that names files and the settings to encode them with. Every file is encoded and verified as a full test, and the verified outputs are kept in the output folder for you to look at. The originals are not changed. Preview shows what it would do. Nothing is queued until you press Queue."
+      : "Paste a test profile: a description of a test run with its goal, the files to test and the settings to test them with. Preview shows what it would do. Nothing is queued until you press Queue."),
     box,
     h("div", { class: "actions", style: "margin-top:10px" }, h("button", { onclick: preview }, "Preview")),
     out);
@@ -613,7 +628,8 @@ const showJob = guard(async (id) => {
     ["Sample VMAF", d.prediction.sample_vmaf], ["Sample 1% low", d.prediction.sample_p1], ["Predicted size", bytes(d.prediction.predicted_size)], ["Predicted saving", d.prediction.predicted_saving_pct + "%"],
     ["Bitrate needed", d.bitrate_need ? `average ${d.bitrate_need.avg_mbps} Mb/s, highest second ${d.bitrate_need.peak_mbps} Mb/s (${d.bitrate_need.from})` : ""]]));
   else if (stepNote || limitNote) parts.push(h("h3", {}, "Encoder"), kv([["Quality steps", stepNote], ["Stated bitrate maximum", limitNote]]));
-  if (d.result) parts.push(h("h3", {}, "Result"), kv([["Output size", bytes(job.output_size)], ["Saving", d.result.saving_pct + "%"], ["VMAF mean", d.result.vmaf_mean], ["VMAF 1% low", d.result.vmaf_p1], ["Output", job.output_path]]));
+  if (d.result) parts.push(h("h3", {}, "Result"), kv([["Output size", bytes(job.output_size)], ["Saving", d.result.saving_pct + "%"], ["VMAF mean", d.result.vmaf_mean], ["VMAF 1% low", d.result.vmaf_p1], ["Output", job.output_path || (job.kind === "test" ? "discarded (a test)" : "")],
+    ...(d.result.a_conversion_would_have ? [["A conversion would have", d.result.a_conversion_would_have]] : [])]));
   const healthPart = (title, report) => {
     const list = (name, items) => (items && items.length ? [h("div", { class: "label", style: "margin-top:8px" }, name),
       h("div", { class: "checks one" }, items.map((e) => h("div", { class: name === "Minor notes" ? "ok" : "no" }, `${e.count > 1 ? `${e.count} × ` : ""}${e.message}${e.near !== null && e.near !== undefined ? ` (first near ${clock(e.near)})` : ""}`)))] : []);
@@ -632,6 +648,12 @@ const showJob = guard(async (id) => {
   if (d.extra_samples) parts.push(h("h3", {}, "More samples before the encode"), h("div", { class: "msg" }, `A long file and a close call (${d.extra_samples.reason}), so ${d.extra_samples.samples} more samples were scored first.`),
     h("div", { class: "checks one" }, (d.extra_samples.rounds || []).map((r) => h("div", { class: r.passed ? "ok" : "no" }, `q ${r.q}: VMAF ${r.vmaf}, 1% low ${r.p1}, ${r.passed ? "passed" : "missed"}`))));
   if (d.checks) parts.push(h("h3", {}, "Verification"), h("div", { class: "checks" }, d.checks.map((c) => h("div", { class: c.ok ? "ok" : "no" }, `${c.name}: ${c.detail}`))));
+  if (d.lowest_moments && d.lowest_moments.moments && d.lowest_moments.moments.length) {
+    const low = d.lowest_moments;
+    parts.push(h("h3", {}, "Lowest-scoring moments"),
+      h("div", { class: "msg" }, `The ${low.moments.length === 1 ? "lowest-scoring frame" : `${low.moments.length} lowest-scoring frames`} of ${low.of === "every frame" ? "the file (every frame was scored)" : low.of}, lowest first and at least ${low.apart_seconds || 10} seconds apart: where to look first when you check the output by eye. Times are from the start of the file.`),
+      h("div", { class: "checks one moments" }, low.moments.map((m) => h("div", {}, h("b", { class: "mono" }, clock(m.seconds)), ` VMAF ${m.vmaf.toFixed(1)} (frame ${m.frame.toLocaleString()})`))));
+  }
   if (d.search && d.search.length) {
     parts.push(h("h3", {}, "Quality search"), h("div", { class: "scroll" }, h("table", { style: "min-width:520px" },
       h("thead", {}, h("tr", {}, ["Configuration", "Trials (q: VMAF mean / 1% low)", "Result"].map((t) => h("th", { scope: "col" }, t)))),
@@ -779,6 +801,7 @@ function viewLibrary() {
   return [h("section", { class: "panel block" },
     h("div", { class: "between" }, h("span", { class: "label" }, "Library"),
       h("div", { class: "actions" },
+        h("button", { need: "admin", class: "quiet", onclick: () => profileDialog(true), title: "Paste a list of files to encode into the output folder, to check by hand" }, "Import list"),
         b.path ? h("button", { need: "admin", class: "quiet", onclick: guard(async () => { await api("/watch", "POST", { path: b.path, interval_minutes: 60 }); toast("Folder is now watched."); }) }, "Watch this folder") : null,
         b.path ? h("button", { need: "operator", class: "quiet", onclick: () => addPaths([b.path]) }, "Add entire folder") : null,
         h("button", { need: "operator", class: "quiet", onclick: () => { const d = dirs(); if (!d.length) return toast("Tick at least one folder first.");
@@ -1180,7 +1203,12 @@ function viewSettings() {
       beside = h("span", { class: "mono beside", id: id + "-threads" }, said(s[key]));
       input = h("input", { id, type: "number", min: 1, max: 100, step: 1, value: s[key] || 100, disabled: locked,
         oninput: (e) => { beside.textContent = said(Math.max(0, Math.min(100, Number(e.target.value) || 0))); },
-        onchange: (e) => { const v = Math.round(Number(e.target.value)); save(key, v >= 100 || v <= 0 ? 0 : v); } });
+        // The arrows of a number field report every step, so the value is saved once it has stood still for a moment.
+        onchange: (e) => {
+          const v = Math.round(Number(e.target.value)), wanted = v >= 100 || v <= 0 ? 0 : v;
+          clearTimeout(state.cpuSave);
+          state.cpuSave = setTimeout(() => { state.cpuSave = null; if (wanted !== (s[key] || 0)) save(key, wanted); }, CPU_SAVE_AFTER);
+        } });
       input = h("div", { class: "withnote" }, input, beside);
     } else if (type === "select") {
       const numeric = typeof options[0][0] === "number";

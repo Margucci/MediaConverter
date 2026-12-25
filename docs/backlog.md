@@ -3,6 +3,15 @@
 What is queued, waiting on data, on hold, or decided against. Shipped work is in CHANGELOG.md; remove an
 item here when it ships. Nothing is built until the owner says so (see AGENTS.md).
 
+## Queued for the next build (asked for by the owner, 2026-12-25)
+
+- A side-by-side player: original against converted output, with a slider between the two pictures,
+  opened by a button at the top of the details of a test or a History item. Kept outputs of an import
+  list are what it plays for tests (`output_path`, `detail.result.kept`).
+- A fix for a timing fault with variable frame rate sources, found while the player was designed.
+- The section "Learned from earlier files" moves from Statistics to Settings > System, collapsed until
+  opened, and "Reset learned data" asks twice before it clears.
+
 ## Next data to collect
 
 The owner runs the Test bench on their server and exports the results (tests and logs). The run of
@@ -10,16 +19,14 @@ The owner runs the Test bench on their server and exports the results (tests and
 0.8.0 a run is described by a test profile that is pasted into the Test bench
 ([test-profiles.md](test-profiles.md)). The next runs answer:
 
-- First: 3 to 5 HEVC files at 1080p and 2160p, one over 90 minutes, with "Full: every frame"
-  (`"verify_subsample": 1`). `detail.coverage_check` then holds every 3rd, 6th and 12th frame against
-  every frame on NVENC output, which is what the margins 0.3 and 0.2 and the 10,000 frames need.
-- Whether the GPU self-tests pass on the card (Settings > System, and the log): frames picked on the
-  GPU, encode frames kept on the GPU for 8-bit and 10-bit sources. Whether any job fell back
-  (`detail.decode`, the coverage notes).
-- Speed with the CPU limit set in Settings and no container limit: scoring frames per second, encode
-  speed beside a search, and CPU temperature under pinning.
-- The scoring reserve: runs of the same files with `cpu_scoring_reserve` 4, 8 and 12.
-- A hand check of Pause and Resume during a GPU encode and during verification.
+- First (0.9.0): an import list of about two dozen files spread over the library, run from
+  Library > Import list, so the owner can check the kept outputs by eye, starting at each file's
+  lowest-scoring moments. Its export also shows how the 0.9.0 verification rule behaves on real files
+  (which passes ran, how close the results were to a limit).
+- Files whose whole-file result lies within 0.2 of a limit, scored on every frame, to hold the margins
+  against more than five files.
+- CPU temperature under pinning, and an encode that handles its frames on the CPU beside scoring (the
+  reserve of 8 for that case is not measured).
 - What average and peak bitrate the largest and highest-bitrate files of each resolution really need.
   The limits in `encoders.HEVC_LEVELS` are to be replaced by that need plus a buffer (2160p peak so far
   69.9 Mb/s against a limit of 160).
@@ -35,13 +42,24 @@ The owner runs the Test bench on their server and exports the results (tests and
 
 - Measured bitrate limits per resolution (above).
 - Margin on the sample-stage 1% low (docs/tuning.md, Quality target).
-- The verification spacing figures (10,000 frames, 0.3, 0.2) and the scoring reserve of 8.
+- The reserve beside an encode that uses the CPU for its frames (8, carried over).
 - The 2.0, the 30 minutes and the 25 samples of the extra-samples step.
 - A retry that overshot on one file in the 0.7.0 run: compare the predicted and the measured slope on
   more files before changing the retry.
 - Animation detector: held-frame and grain limits, folder-name allowance.
 - Audio thresholds on real content.
 - Whether learned data may ever adjust quality margins. Not until the owner's data confirms the pattern.
+
+## The ffmpeg build under the checks
+
+- CI uses the static build of 2026-12-20 by address and checksum (docs/testing.md). Upstream deletes a
+  daily build after about two weeks, so this must be replaced before then: run the checks with the
+  versioned Jellyfin portable build for encoding and probing (the image's own encoder) and the static
+  build for libvmaf only. Eight tests need their test files adjusted for that; two of them
+  (`test_health`, `test_unlabelled_wide_colour`) have not been looked into and may show a real
+  difference in the image's build.
+- x265 4.4 changes sizes at the same quality level and makes single samples disagree with a joined
+  run. Look at the CPU encoder's sample method before the image's build moves to it.
 
 ## Open questions from the 0.5.0 run
 

@@ -18,7 +18,7 @@ positions it as a Tdarr alternative fitted to their own needs.
 | [docs/tuning.md](docs/tuning.md) | Every tuned number, the data behind it, and results from real hardware |
 | [docs/testing.md](docs/testing.md) | How to test, what the tests cover, and what has never been tested |
 | [docs/backlog.md](docs/backlog.md) | Work that is queued, on hold, or decided against |
-| [docs/test-profiles.md](docs/test-profiles.md) | The format of a test profile: how a test run is described and pasted into the Test bench |
+| [docs/test-profiles.md](docs/test-profiles.md) | The format of a test profile and of an import list (a profile with `keep`): how a run is described and pasted into the Test bench or the Library |
 | [docs/data/](docs/data/README.md) | Anonymized Test bench results the tuning rests on |
 | [CHANGELOG.md](CHANGELOG.md) | What changed in each version |
 
@@ -121,6 +121,14 @@ Release checklist:
   the job's details.
 - A test profile may set only the settings in `testprofile.ALLOWED`. A new setting is added there only
   if it is safe for one test to carry it; app-wide settings go in `testprofile.APP_WIDE`.
+- A test writes outside the temp folder in one case only: a full test from an import list
+  (`options.test_keep`, set by `testprofile.queue` and by nothing a request can reach). Its output goes
+  through `Pipeline._keep_output`, which never moves, replaces or deletes the source and refuses a place
+  outside the output folder. Folder names made from pasted text go through `testprofile.folder_name`.
+- Progress of a run whose output clock is not the file's own (scoring, spaced passes) is counted in
+  frames: pass `frames=` to `tools.run_ffmpeg` / `quality.vmaf_frames`. Time over duration misleads there.
+- A full encode that decodes or converts frames on the CPU runs inside `tools.encoding(on_cpu=True)`
+  (decided by `encoders.frames_on_gpu`), so scoring that starts beside it leaves it 8 CPUs.
 - A result that means the program should change is recorded with `issues.record()` or, for a job that
   goes on, `Pipeline.warn()`. Every kind is named once in `vc/issues.py` (`KINDS`). A damaged file or a
   "nothing saved" result is not an issue.

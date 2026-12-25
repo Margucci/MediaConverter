@@ -178,6 +178,14 @@ class VideoArgs:
     codec: list[str]       # encoder and its options
 
 
+def frames_on_gpu(cand: Candidate, info: MediaInfo) -> bool:
+    """Whether an encode of this file keeps its frames on the GPU from decoder to encoder (see video_args).
+
+    Where it does not, the CPU decodes or converts every frame, so the encode needs CPU time of its own.
+    """
+    return cand.encoder in ("hevc_nvenc", "av1_nvenc") and bool(info.gpu_decode and info.gpu_frames)
+
+
 def video_args(cand: Candidate, q: float, info: MediaInfo, measuring: bool = False, keyframes: list[int] | None = None) -> VideoArgs:
     """ffmpeg arguments for encoding the primary video stream in 10-bit.
 
@@ -192,7 +200,7 @@ def video_args(cand: Candidate, q: float, info: MediaInfo, measuring: bool = Fal
     a: list[str] = ["-c:v:0", enc]
 
     if enc in ("hevc_nvenc", "av1_nvenc"):
-        on_gpu = info.gpu_decode and info.gpu_frames
+        on_gpu = frames_on_gpu(cand, info)
         if on_gpu:
             # Decoded on the GPU, made 10-bit there and encoded there: no frame passes through memory,
             # which leaves the CPU to the quality scoring. Used only where a start-up test showed that

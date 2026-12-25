@@ -12,6 +12,29 @@ ffmpeg 6.1 packaged by Debian and Ubuntu gives wrong VMAF results). The full sui
 minutes on a few CPU cores because it encodes and measures real synthetic video. No GPU is needed. The
 audio tests also need ffmpeg's libopus and the `zimtohrli` package from the requirements.
 
+### The ffmpeg build the checks use
+
+CI downloads one dated static build and verifies its checksum (`.github/workflows/build.yml`). Until
+0.9.0 it took the newest build on every run. On 2026-12-25 that build moved x265 from 4.3 to 4.4, and
+one test failed although no code had changed: at the same quality level the new encoder wrote a file
+40% smaller on the noisy test clip, and the two sample methods, which had agreed within 1%, were 6%
+apart (`tests/test_sample_methods.py`, limit 3%). The same code passes with the build of 2026-12-20.
+
+What this means and what is open:
+
+- The image is not affected. It encodes with the Jellyfin build (x265 4.3 in 8.1.3) and uses the static
+  build only for libvmaf. The Dockerfile still takes the newest static build.
+- The suite was also run with the Jellyfin portable build 8.1.3 for encoding and probing and the static
+  build for libvmaf, as the image is set up: 346 of 354 pass. Six of the 8 that differ are audio tests.
+  For the four in `tests/test_audio_precheck.py` the cause is confirmed: their test tone comes out as
+  a FLAC track of 126 kb/s from one build and 99 kb/s from the other, either side of the "already
+  small" threshold of the audio plan, so the track is copied instead of converted. The two audio tests
+  in `tests/test_pipeline.py` build the same kind of file. `tests/test_health.py` (the timestamp
+  fault) and `tests/test_unlabelled_wide_colour.py` (the real file) have not been looked into. Moving
+  the checks to that build is in docs/backlog.md.
+- Before a newer x265 reaches the image, the CPU encoder's sample predictions need a look: the test
+  above says a sample encoded on its own and the same sample inside one run no longer agree.
+
 | File | Covers | Time |
 |---|---|---|
 | `tests/test_units.py` | Search logic, prediction, classifier rules, encoder lists, probe rules, Test bench selection | seconds |
@@ -45,6 +68,9 @@ audio tests also need ffmpeg's libopus and the `zimtohrli` package from the requ
 | `tests/test_gpu_frames.py` | Encode frames kept on the GPU: the arguments, the self-test with stand-in results, one retry through memory when that encode fails | seconds |
 | `tests/test_cpu_limit.py` | Max CPU usage: threads for a percentage, whole cores over two sockets, the scoring reserve, a container quota, pinned child processes and job threads, the settings route | seconds |
 | `tests/test_pause.py` | Pause and Resume of one file: its processes stop and continue, paused time is not a stall or a timeout, cancel while paused, the routes and roles | seconds |
+| `tests/test_import_list.py` | Import lists: `keep` in the format, the Library route's flag, the preview's folder check, safe folder names, where a kept output lands, outputs a conversion would not have kept, source and ledger untouched, one whole import with the CPU encoder | under a minute |
+| `tests/test_lowest_moments.py` | The three lowest-scoring moments: ten seconds apart, the real frame numbers of a spaced pass, what a verification records | seconds |
+| `tests/test_verification_progress.py` | Verification progress counted in frames: a 29.97 and a 23.976 fps file with a stand-in program, the frames each spacing writes, one real spaced pass on a 30 fps clip | seconds |
 | `tests/test_test_profile.py` | Test profiles: the format, refused keys and values, media by path, test number and traits, files outside the media folders, runs, the CPU limit rule, preview and queue routes, the export | seconds |
 | `tests/test_unlabelled_wide_colour.py` | 10-bit 2160p labelled BT.2020 without a transfer label is skipped; unlabelled and labelled files are not; catalog rows of earlier versions are read again | seconds |
 | `tests/test_database_threads.py` | Rows read and written by several threads through the one connection are always whole; claiming a job while pages read | seconds |
@@ -77,12 +103,15 @@ These have only been exercised on the owner's server or not at all. State them i
 | One process per trial (0.6.0) | Confirmed with HEVC NVENC on the RTX 3050: same scores as separate processes, about a third less time per trial. Quick Sync, VAAPI and AV1 untested |
 | Sized retry (0.6.0) | Seen working once on the RTX 3050: a 2160p film that missed the floor by 0.90 passed on the next attempt |
 | Encode and verify queues (0.7.0) | CPU encoders and simulated stages only. Never run on a GPU, with large files, or with temporary storage near full |
-| Verification by spacing (0.8.0) | The rule is tested with fixed scores, and the scores at spacing 6 and 12 with real video on the CPU. The margins 0.3 and 0.2 are not measured on NVENC output. `detail.coverage_check` in the exports is the evidence to collect |
-| Frames picked on the GPU (0.8.0) | A simpler form of the command was run by hand on an RTX 3050 with an 8-bit HEVC source: identical scores. The shipped expression with shifting groups, H.264 and 10-bit sources have not run on a GPU. The self-test at start-up and the fallback per file are tested with stand-in results only |
-| Encode frames kept on the GPU (0.8.0) | Never run on a GPU. Arguments, self-test logic and the retry through memory are tested with stand-in results |
-| Max CPU usage (0.8.0) | Pinning tested on a 4-thread machine and with stand-in processor layouts (two sockets, hyper-threading). Not run on a two-socket server; whether NVENC, NVDEC or the driver object to a restricted CPU set is unknown; temperature under pinning not measured. The container quota is read from stand-in cgroup files |
-| Pause of one file (0.8.0) | Stand-in processes and CPU encoders. Stopping and continuing a process that holds an NVENC or NVDEC session has not been run; whether the driver tolerates a long stop is unknown |
-| Test profiles (0.8.0) | Automated tests and a browser check on generated clips; not used on a real library |
+| Verification by spacing (0.8.0; margins 0.9.0) | The rule is tested with fixed scores, and the scores at spacing 6 and 12 with real video on the CPU. On the RTX 3050 (0.8.0): five whole files on every frame gave the figures in docs/tuning.md, and real passes at every 6th and 12th frame ran without a fallback. The 0.9.0 rule (0.2 after a wide pass, every 3rd final from 10,000 frames) has not run on a GPU; it changes which pass follows, not how a pass is scored |
+| Frames picked on the GPU (0.8.0) | Run on the RTX 3050 in 0.8.0: self-test passed, 8-bit H.264 (398 frames per second at 1080p alone) and 10-bit HEVC sources, no fallbacks. Other cards untested; each tests itself at start-up |
+| Encode frames kept on the GPU (0.8.0) | Run on the RTX 3050 in 0.8.0: self-test passed for 8-bit and 10-bit, every encode of two runs kept its frames on the GPU, none fell back. The retry through memory has only run with stand-in results |
+| Max CPU usage (0.8.0), scoring reserve (0.9.0) | Run on a two-socket server at 39% (28 of 72 threads, no container limit): encodes beside scoring at 254 to 256 frames per second (1080p) and 71 to 81 (2160p). Temperature under pinning not measured. The reserve of 4 was measured there through a test profile; that scoring started beside a CPU-frame encode takes the smaller set is tested on a 4-thread machine only, and the 8 for that case is not measured. The container quota is read from stand-in cgroup files |
+| Pause of one file (0.8.0) | Tried by hand on the RTX 3050: one pause during an encode and one during a verification, both resumed and finished with the right frame count, paused time recorded (13.6 and 10.7 s). Long stops untested |
+| Test profiles (0.8.0) | Two profiles run on a real library (9 files) |
+| Import list (0.9.0) | Automated tests with the CPU encoder on generated clips and a browser check. Not run on a GPU or a real library: the move into a real output folder (another filesystem than the temp folder is not involved: the output is written beside its destination), ownership of the kept file, and space on a real pool are unverified |
+| Lowest-scoring moments (0.9.0) | Fixed scores and one CPU run. Whether the moments are the ones that look worst on real content is for the owner's check by eye |
+| Verification progress in frames (0.9.0) | Stand-in program and one real spaced pass on a 30 fps clip on the CPU. Not seen on the GPU path (frames picked on the GPU report the same `frame=` counter) |
 | Audio check before the encode (0.7.0) | Opus and FLAC from synthetic audio on the CPU. Whether the packet listings agree on real multichannel tracks, and with GPU decoding of the video in the same command, is untested; a mismatch falls back to measuring the output |
 | NVENC preset p5 as default (0.7.0) | Measured on one whole 1080p file and on samples of 11 files (preset set by an imported settings file). 2160p speed and AV1 untested |
 | More samples before a long encode (0.7.0) | Tested with fixed scores only; never run on a real long file |
