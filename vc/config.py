@@ -31,8 +31,8 @@ DEFAULTS: dict = {
     "hw_decode": True,               # decode on the NVIDIA GPU for encodes and quality measurement (used only if its self-test passes)
     "source_check": "off",           # off | quick | thorough: health check before a file is converted
     "cpu_limit_pct": 0,              # share of the container's CPU threads video work may use, 1 to 100; 0 = no limit (vc/cpu.py)
-    "cpu_scoring_reserve": 8,        # CPUs of that share kept free of scoring and sample trials, for the encoder. Not offered in the
-                                     # UI: 8 is a first guess to be compared with 4 and 12 on real files (docs/tuning.md)
+    "cpu_scoring_reserve": 4,        # CPUs of that share kept free of scoring and sample trials, for the encoder. Not offered in the
+                                     # UI. 8 at least while an encode handles its frames on the CPU (vc/cpu.py, docs/tuning.md)
     "concurrency": 1,                # files analyzed (and their settings searched) at once. One file encodes and one is verified at a time
     "unsupported_tracks": "skip",    # skip | convert | drop: an audio, subtitle or attachment track a Matroska file cannot hold as it is
     "queue_order": "added",          # added | savings (biggest expected saving first)

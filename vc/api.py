@@ -493,13 +493,14 @@ def tests_select(body: TestSelect):
 
 class ProfileText(BaseModel):
     text: str = ""
+    keep: bool = False   # keep the verified outputs in the output folder, whether or not the text says so (the Library's "Import list")
 
 
 @app.post("/api/tests/profile/preview")
 def tests_profile_preview(body: ProfileText):
     """What a pasted test profile would queue: its goal, the files found, what is missing, the settings that differ. Changes nothing."""
     try:
-        return testprofile.public(testprofile.preview(db, body.text))
+        return testprofile.public(testprofile.preview(db, body.text, body.keep))
     except testprofile.ProfileError as exc:
         raise HTTPException(400, str(exc))
 
@@ -510,11 +511,11 @@ def tests_profile_queue(body: ProfileText, request: Request):
     if testbench.state()["running"]:
         raise HTTPException(409, "a scan is running; wait for it to finish")
     try:
-        result = testprofile.queue(db, body.text)
+        result = testprofile.queue(db, body.text, body.keep)
     except testprofile.ProfileError as exc:
         raise HTTPException(400, str(exc))
-    log.log.info("Test profile imported by %s: %s, %d tests queued over %d run(s)", request.state.user["username"],
-                 json.dumps(result["name"]), result["queued"], len(result["runs"]))
+    log.log.info("Test profile imported by %s: %s, %d tests queued over %d run(s)%s", request.state.user["username"],
+                 json.dumps(result["name"]), result["queued"], len(result["runs"]), ", outputs kept" if result["keep"] else "")
     return result
 
 
@@ -534,6 +535,8 @@ def tests_export(redact: bool = False):
         name = job["options"].get("test_profile")
         if name:
             entry = profiles.setdefault(name, {"name": name, "goal": job["options"].get("test_goal", ""), "runs": {}})
+            if job["options"].get("test_keep"):
+                entry["keep"] = True   # an import list: the verified outputs were kept in the output folder
             entry["runs"][job["options"].get("test_run", "")] = entry["runs"].get(job["options"].get("test_run", ""), 0) + 1
     data["profiles"] = list(profiles.values())
     if redact:

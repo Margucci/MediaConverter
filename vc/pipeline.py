@@ -10,14 +10,14 @@ import time
 from contextlib import contextmanager
 from dataclasses import replace
 
-from . import __version__, audio, audiocheck, classify, config, cpu, hardware, health, issues, learn, quality, telemetry
+from . import __version__, audio, audiocheck, classify, config, cpu, hardware, health, issues, learn, quality, telemetry, testprofile
 from .db import ACTIVE
-from .encoders import SPECS, Candidate, candidates, fmt_q, rate_limit, video_args
+from .encoders import SPECS, Candidate, candidates, fmt_q, frames_on_gpu, rate_limit, video_args
 from .log import log
 from .redact import quote
 from .probe import TAG_MARKER, MediaInfo, previously_transcoded, probe, unlabelled_wide_colour
 from .quality import whole
-from .tools import Cancelled, ErrorLines, Stalled, ToolError, Work, run_ffmpeg, working
+from .tools import Cancelled, ErrorLines, Stalled, ToolError, Work, encoding, run_ffmpeg, working
 
 CODEC_NAMES = {"hevc": "hevc", "av1": "av1"}
 
@@ -32,20 +32,28 @@ STALE_TAGS = ("BPS", "NUMBER_OF_BYTES", "NUMBER_OF_FRAMES", "DURATION", "_STATIS
 # The whole-file quality check. With verification coverage on "Automatic", a file of ten minutes or
 # more is first scored at the widest spacing (every 12th, 6th or 3rd frame) that still scores 10,000
 # frames (quality.spacing_for). A result at every 6th or 12th frame that is within WIDE_PASS_MARGIN of
-# a limit is followed by every 3rd frame, which scores other frames; a result at every 3rd frame within
-# FIRST_PASS_MARGIN of a limit is settled by every frame. A result that is clear of both limits, or
-# clearly below one, stands. Shorter files keep every frame: it is cheap there, and on a 66-second
-# file every 3rd frame read the 1% low 0.89 and 1.44 lower than every frame.
-# What the numbers rest on (docs/tuning.md): on a public 720p film every 3rd frame read the 1% low
-# within 0.07 of every frame and within 0.19 on 95% of excerpts of 3 to 6 minutes (worst 0.24); every
-# 6th and 12th frame were measured on that one film only (within 0.15 to 0.21), with a CPU encoder.
-# No whole-file result of the owner's own runs has yet fallen within 0.2 of a limit, so both margins
-# are provisional: the Test bench records what every spacing would have said whenever every frame is
-# scored (detail.coverage_check).
+# a limit is followed by every 3rd frame, which scores other frames. A result at every 3rd frame
+# stands when it scored quality.MIN_SCORED frames or more; with fewer, one within FIRST_PASS_MARGIN
+# of a limit is settled by every frame. A result that is clear of both limits, or clearly below one,
+# stands. Shorter files keep every frame: it is cheap there, and on a 66-second file every 3rd frame
+# read the 1% low 0.89 and 1.44 lower than every frame.
+# What the numbers rest on (docs/tuning.md): five whole files scored on every frame with NVENC on an
+# RTX 3050 (1080p and 2160p, 39,000 to 179,000 frames). The 1% low at every 3rd frame was within
+# 0.034 of every frame, and within 0.017 on the four files where every 3rd frame scored 20,000 frames
+# or more; at every 6th within 0.110 and at every 12th within 0.114. The mean was within 0.027 at
+# every spacing, and pass or fail was the same at every spacing on all five. Hence 0.2 after a wide
+# pass (it was 0.3, set from one public film; of 40 whole-file results so far 9 fall within 0.3 of a
+# limit and 4 within 0.2), and no every-frame pass on a long file: on a 124-minute 2160p film that
+# pass took about two hours to move the 1% low from 92.136 to 92.119. The cost: a file within about
+# 0.1 of a limit can be judged the other way.
 FIRST_PASS_SUBSAMPLE = 3
 FIRST_PASS_MARGIN = 0.2
-WIDE_PASS_MARGIN = 0.3
+WIDE_PASS_MARGIN = 0.2
 FIRST_PASS_MIN_SECONDS = 600
+
+# The lowest-scoring moments recorded for each verified file, and how far apart they must be to count
+# as different moments (seconds).
+LOWEST_MOMENTS, LOWEST_APART = 3, 10.0
 # Before a file at least this long is encoded with a sample 1% low less than EXTRA_SAMPLE_MARGIN
 # above the floor, EXTRA_SAMPLES other samples are scored at the chosen setting and the setting is
 # lowered if they miss. A missed full encode of a long file costs far more than the few minutes this
@@ -155,8 +163,8 @@ def purge_leftovers(db) -> int:
             removed += 1
     settings = db.settings()
     for job in db.list_jobs(list(ACTIVE), 1000, 0):
-        if job.get("kind") == "test":
-            continue  # test output lives in the work folder, already gone
+        if job.get("kind") == "test" and not job["options"].get("test_keep"):
+            continue  # test output lives in the work folder, already gone (a kept test writes beside its destination)
         try:
             temp = temp_name(Pipeline(db, job, settings, None)._destination())
         except Exception:
@@ -204,6 +212,9 @@ class Pipeline:
         # Test jobs measure and report. They never write to the library, the ledger or the savings totals.
         self.test = job.get("kind") == "test"
         self.test_full = self.test and job["options"].get("test_depth") == "full"
+        # An import list: a full test whose verified output is kept in the output folder to be looked at. It is
+        # encoded as a conversion would encode it (the real bitrate maximum), not in the Test bench's measuring mode.
+        self.keep = self.test_full and bool(job["options"].get("test_keep"))
         # Only conversions are remembered in the record of analyzed files. Tests and health checks leave it alone.
         self.remember = job.get("kind", "convert") == "convert"
         self.detail: dict = {"test": {"depth": "full" if self.test_full else "samples"}} if self.test else {}
@@ -270,6 +281,13 @@ class Pipeline:
                   f"and scored on its own instead: {reason}", {"reason": reason})
 
     # reporting ------------------------------------------------------------
+    keep = False   # set per job in __init__; a pipeline is an ordinary one until then
+
+    @property
+    def measuring(self) -> bool:
+        """The Test bench's measuring mode: a bitrate maximum too high to matter. Not for a kept test, whose output is looked at."""
+        return self.test and not self.keep
+
     def report(self, status: str | None = None, progress: float | None = None, message: str | None = None, force: bool = True):
         now = time.time()
         if not force and now - self._last_write < 1.0:
@@ -365,6 +383,10 @@ class Pipeline:
         self.detail["source"] = source_facts(info)
         self._check_supported(info, codec)
         self._check_container(info)
+        if self.keep:  # before any work: the folder may have changed since the list was imported
+            problem = testprofile.folder_problem(s["output_dir"])
+            if problem:
+                raise Failed(problem + " The output of this test was to be kept there.")
         if s["hw_decode"]:
             tested = hardware.gpu_decode()
             info.gpu_decode, info.gpu_measure = tested["available"], tested["measure"]
@@ -798,7 +820,7 @@ class Pipeline:
         fine = tested["usable"]
         self.detail["quality_step"] = {"encoder": encoder, "step": 0.5 if fine else 1, "test": tested["detail"]}
         log.info("Job %d: quality steps of %s with %s (%s)", self.job["id"], "0.5" if fine else "1", label, tested["detail"])
-        limit = rate_limit(info, self.test) if SPECS[encoder].vendor == "nvidia" else None
+        limit = rate_limit(info, self.measuring) if SPECS[encoder].vendor == "nvidia" else None
         if limit:
             self.detail["rate_limit"] = limit
         span = sum(x.frames for x in samples) / max(1.0, info.fps or 24.0)  # seconds of video in one trial
@@ -831,7 +853,7 @@ class Pipeline:
             self._search_runs += 1
             try:
                 common = dict(on_trial=on_trial, on_step=on_step, cancel=self.cancel, max_bytes=budget, half_steps=fine,
-                              state=self._trial_state, measuring=self.test)
+                              state=self._trial_state, measuring=self.measuring)
                 if first is None:
                     result = quality.search(samples, cand, info, self.workdir, target, floor, hint=hint, **common)
                 else:  # later candidates only need the neighbourhood of the first answer
@@ -908,6 +930,12 @@ class Pipeline:
     def _destination(self) -> str:
         src = self.job["path"]
         stem = os.path.splitext(os.path.basename(src))[0] + ".mkv"
+        if self.keep:  # a folder of its own in the output folder, with the library's folders below it. Never the source's folder
+            root = self.job["root"]
+            rel_dir = os.path.relpath(os.path.dirname(src), root) if root and src.startswith(root.rstrip("/") + "/") else ""
+            options = self.job["options"]
+            return os.path.normpath(os.path.join(testprofile.kept_folder(self.s["output_dir"], options.get("test_profile", ""),
+                                                                         options.get("test_run", "")), rel_dir, stem))
         if self.test:  # scratch space only; removed when the test ends
             return os.path.join(self.workdir, "output", stem)
         if self.s["output_mode"] == "replace":
@@ -959,7 +987,7 @@ class Pipeline:
                      "audio_check_seconds": round(took_audio, 1), "passes": passes}
             if self._out_rates:
                 entry["bitrate"] = self._out_rates
-                if self.test:
+                if self.measuring:
                     self.detail["bitrate_need"] = {"from": "full encode", **self._out_rates}
             self.detail["attempts"].append(entry)
             self.detail["checks"] = checks
@@ -1102,7 +1130,7 @@ class Pipeline:
                 for number in range(EXTRA_ROUNDS):
                     self.report(progress=0.2 + 0.8 * number / EXTRA_ROUNDS, message=f"Scoring {len(more)} more samples at q {fmt_q(q)} before the long encode")
                     frames, size, _ = quality.run_trial(more, cand, q, info, self.workdir, spent, None, self.cancel,
-                                                        state=self._trial_state, measuring=self.test)
+                                                        state=self._trial_state, measuring=self.measuring)
                     score = quality.pool(frames)
                     passed = score.passes(target, floor)
                     record["rounds"].append({"q": whole(q), "vmaf": round(score.mean, 2), "p1": round(score.p1, 2), "bytes": size, "passed": passed})
@@ -1209,7 +1237,7 @@ class Pipeline:
                 with self._step("score", attempt=attempt, frames=spaced(step)) as took:
                     frames = quality.vmaf_frames(self.temp_out, info.path, info, self.workdir, subsample=step,
                                                  on_progress=self._stage_progress, cancel=self.cancel,
-                                                 duration=info.duration, ref_stream=str(info.v_index), note=note)
+                                                 duration=info.duration, ref_stream=str(info.v_index), note=note, frames=count)
                     result = quality.pool(frames)
                     took.update(vmaf=round(result.mean, 2), p1=round(result.p1, 2), frames_scored=len(frames), **note)
                 if note.get("fallback"):
@@ -1230,6 +1258,11 @@ class Pipeline:
             for margin, wide, denser in ((WIDE_PASS_MARGIN, True, FIRST_PASS_SUBSAMPLE), (FIRST_PASS_MARGIN, False, 1)):
                 if sub == 1 or (sub > FIRST_PASS_SUBSAMPLE) != wide:
                     continue
+                if not wide and len(frames) >= quality.MIN_SCORED:
+                    # Every 3rd frame of a long file reads like every frame (see the figures above), so it decides.
+                    coverage += (f". That result stands: {spaced(sub)} scored {len(frames):,} frames, and a pass that scores "
+                                 f"{quality.MIN_SCORED:,} or more is not repeated on every frame")
+                    break
                 if not near(score, margin):
                     coverage += (f". That result stood: mean {score.mean:.2f} and 1% low {score.p1:.2f}, "
                                  + (f"both at least {margin:g} above their limits" if score.passes(target, floor)
@@ -1254,6 +1287,11 @@ class Pipeline:
                     record["first_pass"] = passes[0]
                     record["earlier_passes"] = passes[:-1]
                 self.detail.setdefault("coverage_check", []).append(record)
+            # Where to look first when the output is checked by eye: the lowest-scoring frames of the pass
+            # that decided, each at least LOWEST_APART seconds from the others so they are different moments.
+            self.detail["lowest_moments"] = {
+                "attempt": attempt, "of": "every frame" if sub == 1 else f"the frames scored ({spaced(sub)})", "apart_seconds": LOWEST_APART,
+                "moments": quality.lowest_moments(frames, count or len(frames), sub, measured_fps or info.fps, LOWEST_MOMENTS, LOWEST_APART)}
             if count:
                 # The scored frames are held against the number this spacing scores of a file with as many
                 # frames as the encoder was given: a picture missing on either side ends the scoring early.
@@ -1275,14 +1313,50 @@ class Pipeline:
         return checks, score, passes
 
     def _finish_test(self, info: MediaInfo, out_size: int, cand: Candidate, q: float, score) -> None:
-        """Record what a full test encode achieved, then discard the output."""
-        os.remove(self.temp_out)
-        self.temp_out = ""
+        """Record what a full test encode achieved, then discard the output, or keep it when the test is from an import list."""
         saving = 100 * (1 - out_size / info.size)
         self.detail["result"] = {"encoder": cand.encoder, "config": cand.label, "q": whole(q),
                                  "vmaf_mean": round(score.mean, 2), "vmaf_p1": round(score.p1, 2), "saving_pct": round(saving, 1)}
-        self.db.update_job(self.job["id"], status="done", progress=1, output_size=out_size, detail=self.detail, finished=time.time(),
-                           message=f"Test (full): verified, {saving:.0f}% saving at q {fmt_q(q)}, VMAF {score.mean:.1f}. Output discarded")
+        dest, fate = "", "Output discarded"
+        if self.keep:
+            dest = self._destination()
+            self.report("finalizing", 0, "Moving the output into the output folder")
+            self._keep_output(info.path, dest)
+            # A test does not stop where a conversion would have left the file alone: say so, since the output is looked at.
+            minimum = float(self.s["min_savings_pct"])
+            would = ("kept the original: the output is not smaller than the source" if out_size >= info.size
+                     else f"skipped this file: the saving is below the {minimum:g}% minimum" if saving < minimum else "")
+            self.detail["result"]["kept"] = dest
+            fate = "Output kept"
+            if would:
+                self.detail["result"]["a_conversion_would_have"] = would
+                fate += f"; a conversion would have {would}"
+        else:
+            os.remove(self.temp_out)
+            self.temp_out = ""
+        self.db.update_job(self.job["id"], status="done", progress=1, output_size=out_size, output_path=dest, detail=self.detail,
+                           finished=time.time(),
+                           message=f"Test (full): verified, {saving:.0f}% saving at q {fmt_q(q)}, VMAF {score.mean:.1f}. {fate}")
+
+    def _keep_output(self, src: str, dest: str) -> None:
+        """Move a kept test's verified output to its place in the output folder. The source is never moved, replaced or deleted."""
+        try:
+            st = os.stat(src)
+        except OSError as exc:
+            raise Failed(f"source disappeared during the test: {exc}")
+        if st.st_size != self.job["source_size"] or abs(st.st_mtime - self.job["source_mtime"]) > 2:
+            raise Failed("source changed during the test; output discarded")
+        inside = os.path.realpath(self.s["output_dir"]).rstrip("/") + "/"
+        if not os.path.realpath(dest).startswith(inside) or (os.path.exists(dest) and os.path.samefile(dest, src)):
+            # Never outside the output folder and never over the source, whatever the profile and its runs are called.
+            raise Failed("the kept output's place is outside the output folder or is the source itself; output discarded")
+        try:  # ownership and permissions of the original, as a conversion's output has
+            os.chmod(self.temp_out, st.st_mode & 0o7777)
+            os.chown(self.temp_out, st.st_uid, st.st_gid)
+        except OSError:
+            pass
+        os.replace(self.temp_out, dest)
+        self.temp_out = ""
 
     def _encode_full(self, info: MediaInfo, cand: Candidate, q: float, plan: list[dict]) -> None:
         out_stats, src_stats = os.path.join(self.workdir, "encoded_packets.txt"), os.path.join(self.workdir, "source_packets.txt")
@@ -1340,9 +1414,10 @@ class Pipeline:
                 return run_ffmpeg(command(False, va), duration=info.duration, on_progress=self._stage_progress,
                                   cancel=self.cancel, errors=errors), errors
 
-        va = video_args(cand, q, info, measuring=self.test)
+        va = video_args(cand, q, info, measuring=self.measuring)
         try:
-            ran, errors = encode(va)
+            with encoding(on_cpu=not frames_on_gpu(cand, info)):
+                ran, errors = encode(va)
         except Stalled:
             raise
         except ToolError as exc:
@@ -1355,8 +1430,9 @@ class Pipeline:
                         self.job["id"], why)
             info.gpu_frames = False
             self.detail.setdefault("decode", {})["encode_frames"] = f"through memory, after the encode on the GPU's own frames failed: {why}"
-            va = video_args(cand, q, info, measuring=self.test)
-            ran, errors = encode(va)
+            va = video_args(cand, q, info, measuring=self.measuring)
+            with encoding(on_cpu=True):
+                ran, errors = encode(va)
         self._decoded_frames = int(ran.get("frames") or 0)
         if ran.get("stalls"):
             self.warn("stall", "The full encode stopped making progress once and was started again; the second run finished.")

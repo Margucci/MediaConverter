@@ -6,12 +6,17 @@ the exported results, and pasted into **Test bench › Import profile** by an ad
 preview (the goal, the files it found, what is missing or left out, the settings that differ from
 the saved ones) and queues nothing until **Queue** is pressed.
 
+An **import list** (since 0.9.0) is the same thing with one difference: the verified outputs are
+kept in the output folder, to be looked at by hand. It is pasted into **Library › Import list**, or
+it is a profile that says `"keep": true`. See "Keeping the outputs" below.
+
 All file and folder names in this document are made up.
 
 ## What a profile can and cannot do
 
 - It queues **tests**. A test never changes or replaces a file of the library; a full-depth test
-  encodes into the temp folder and discards the output.
+  encodes into the temp folder and discards the output, or, with `keep`, moves the verified output
+  into a folder of its own inside the output folder.
 - Its settings apply to its own tests only. The saved settings are never changed.
 - It may set only the settings listed below, each checked like a value typed into Settings.
   It cannot set where output goes, backups, users, logs or the theme, and it carries no commands
@@ -47,6 +52,7 @@ One JSON object. Text around it (a sentence, a code fence) is ignored.
 | `name` | Up to 80 characters. Stored with every test and written to the export. |
 | `goal` | Up to 600 characters: what the run is meant to find out. Stored and exported too. |
 | `depth` | `"samples"` (default): search on samples only. `"full"`: also encode and verify the whole file. |
+| `keep` | Optional, `true` or `false` (default). `true` keeps every verified output in the output folder. Only with `"depth": "full"`; with `"samples"` the profile is refused. |
 | `settings` | Settings for every test of the profile (see the list below). Optional. |
 | `runs` | Optional. Up to 8 runs, each `{"label": "...", "settings": {...}}`. Every file is tested once per run, with the profile's settings plus the run's. Use it to compare settings on the same files. |
 | `media` | 1 to 200 entries, each one of the three kinds below. A file named twice is tested once. |
@@ -64,6 +70,59 @@ Media entries:
   spread evenly over the matches in path order, so the same profile picks the same files.
 
 Files that a test cannot use (HDR, interlaced, under 20 seconds and so on) are listed as left out.
+
+## Keeping the outputs
+
+```json
+{
+  "format": 1,
+  "name": "Library sample 1",
+  "goal": "A spread of the library encoded with the present settings, to check by eye",
+  "depth": "full",
+  "keep": true,
+  "settings": { "search_depth": "balanced" },
+  "media": [
+    { "path": "/media/Films/Harbour Lights (1998)/Harbour Lights (1998).mkv" },
+    { "path": "/media/Shows/Night Train/Season 01/Night Train S01E01.mkv" }
+  ]
+}
+```
+
+- `"keep": true` goes at the top level, beside `depth`. Pasting a profile into **Library › Import
+  list** keeps the outputs whether or not the text says so (the request carries the flag); pasting
+  it into **Test bench › Import profile** keeps them only when the text says so.
+- Where an output goes: `<output folder>/<name>/<the file's folders below its media folder>/<file
+  name>.mkv`. With several runs there is one more folder per run:
+  `<output folder>/<name>/<run label>/...`. The output folder is the one in Settings, whatever
+  "After a successful conversion" is set to: a kept test never replaces an original. For the example
+  above with the output folder `/output`:
+  `/output/Library sample 1/Films/Harbour Lights (1998)/Harbour Lights (1998).mkv`.
+- `name` and run labels become folder names: the characters `< > : " / \ | ? *` and control
+  characters become `_`, dots and spaces at either end are dropped, 80 characters at most. A name
+  that leaves nothing becomes `import list` (a run label: `run`).
+- An output of the same name from an earlier import of the same list is replaced.
+- The preview names the folder. It refuses to queue when the output folder does not exist, cannot be
+  written to, or is a media folder or above one, and it warns (without refusing) when less space is
+  free than the total size of the sources. Each kept test checks the folder again before it starts.
+- Only an output that passed verification is kept. A test that fails, is cancelled, or whose source
+  changed while it ran keeps nothing.
+- What differs from an ordinary test: a kept test is encoded with the real bitrate maximum, as a
+  conversion would encode it, where an ordinary test states a maximum too high to matter so that the
+  bitrate a file needs can be measured. So a kept test records no `detail.bitrate_need` for its full
+  encode.
+- What differs from a conversion: a test searches without the saving budget and does not skip a
+  file whose saving is below the minimum or whose output is not smaller than the source. Such an
+  output is kept as well and marked: `detail.result.a_conversion_would_have` says
+  "skipped this file: the saving is below the N% minimum" or "kept the original: the output is not
+  smaller than the source". The minimum is `min_savings_pct` of the test's own settings. Files the
+  settings skip for another reason (HDR, interlaced, under 20 seconds, the product of an earlier
+  lossy transcode while `skip_transcoded` is on, a same-codec source under the bits-per-pixel floor,
+  and so on) are left out at the preview, as for any profile. A file this app converted before is
+  not left out of a test.
+- Nothing else is touched: no entry in the record of analyzed files, nothing in Statistics, and the
+  original stays where it is.
+- No setting is refused or ignored because of `keep`. The settings a profile may set are the list
+  below, the same as without it.
 
 ## Settings a profile may set
 
@@ -106,8 +165,12 @@ preview asks for it to be set by hand.
 ## In the results
 
 Every test of a profile carries `test_profile`, `test_goal` and `test_run` in its `options`, in the
-Test bench list and in both exports. The export also has a `profiles` list: each profile's name,
-goal and the number of tests per run. The redacted export keeps these and still replaces file and
+Test bench list and in both exports; a kept test also carries `test_keep: true`. The export also has
+a `profiles` list: each profile's name, goal and the number of tests per run, and `keep: true` when
+its outputs were kept. A kept test's job has `output_path` and `detail.result.kept` (where the output
+is), and every verified test has `detail.lowest_moments`: `attempt`, `of` ("every frame" or "the
+frames scored (every 12th frame)"), `apart_seconds`, and `moments`, up to three of
+`{"seconds", "frame", "vmaf"}`, lowest first. The redacted export keeps these and still replaces file and
 folder names with codes, so do not put titles into a profile's name, goal or run labels.
 
 Code: `vc/testprofile.py`; tests: `tests/test_test_profile.py`.

@@ -55,17 +55,25 @@ step. One process. Port 7645. Everything the program keeps is under the data fol
    fingerprint from step 4 and measures the track on the output only when they differ. `_coverage`
    picks the frames to score: every frame for a file under ten minutes or when the setting says so,
    otherwise the widest spacing of `quality.SPACINGS` (12, 6, 3) that still scores `MIN_SCORED`
-   (10,000) frames. A result within 0.3 of a limit is scored again at every 3rd frame and one within
-   0.2 at every frame. At spacing 6 and 12 `quality.group_select` keeps groups of three neighbouring
+   (10,000) frames. A result at every 6th or 12th frame within 0.2 of a limit is scored again at every
+   3rd frame. A result at every 3rd frame is final when it scored 10,000 frames or more; with fewer, one
+   within 0.2 of a limit is scored again at every frame. At spacing 6 and 12 `quality.group_select` keeps groups of three neighbouring
    frames in a period of 97 frames (so the kept positions drift through any fixed cadence) and libvmaf
    scores the middle of each group (`n_subsample=3`); where the self-test passed the frames are picked
    on the GPU before `hwdownload`, otherwise after decoding. The frame count is checked against the
-   encode's own counts, not against what was scored. A quality miss retries: a configuration already
+   encode's own counts, not against what was scored. Progress is counted in frames written against
+   `quality.frames_fed` (scoring retimes every frame to 40 ms, so time would mislead). The three
+   lowest-scoring frames of the deciding pass, ten seconds apart, go to `detail.lowest_moments`
+   (`quality.lowest_moments`). A quality miss retries: a configuration already
    measured on the samples that covers the miss, or a step of miss divided by the file's own slope,
    whichever predicts the smaller file; the minimum saving is checked again first.
 8. **Finalize**: only a verified, smaller output is moved into place. Otherwise the original stays.
 
 A test job (Test bench) runs steps 1 to 5, or all of them at full depth, and never writes to the library.
+A full test from an import list (`options.test_keep`, set only by `testprofile.queue`) moves its verified
+output to `<output folder>/<list name>[/<run label>]/<folders below the media folder>/` instead of
+deleting it (`Pipeline._finish_test`, `_keep_output`) and encodes with the real bitrate maximum
+(`Pipeline.measuring` is false). It still leaves the ledger, the savings and the source alone.
 
 ### Stages
 
@@ -85,8 +93,12 @@ encoder and GPU decoder load (`telemetry.average`, from a 12-hour ring of sample
 
 ### CPU limit and pause
 
-`vc/cpu.py` turns the settings `cpu_limit_pct` and `cpu_scoring_reserve` into two CPU sets
-(`cpu.limits()`): all CPUs video work may use, and the smaller set for scoring. CPUs are taken as whole
+`vc/cpu.py` turns the settings `cpu_limit_pct` and `cpu_scoring_reserve` into CPU sets
+(`cpu.limits()`): all CPUs video work may use, the smaller set for scoring (reserve 4 by default), and
+a still smaller one (`scoring_tight`, at least 8 kept free) that scoring uses when it starts while a
+full encode handles its frames on the CPU. The pipeline marks such an encode with
+`tools.encoding(on_cpu=...)`, decided by `encoders.frames_on_gpu`; `tools.spawn` and
+`tools.scoring_threads` pick the set at the moment a scoring process starts. CPUs are taken as whole
 cores with both threads, alternating between sockets (read from `/sys/devices/system/cpu`). A cgroup
 quota lower than the limit bounds the count and produces a notice. Nothing is limited when the setting
 is 0 and there is no quota.
@@ -122,7 +134,7 @@ the handles (`Manager.pause`, `resume`, `paused_ids`); the routes are `POST /api
 | `scanner.py` | Finds video files for manual adds and watch folders |
 | `telemetry.py` | System utilization history, CPU temperature from the host's sensors, job stage marks for the dashboard timeline |
 | `testbench.py` | Header scan kept in the database, trait combinations, the representative test set |
-| `testprofile.py` | Test profiles: parsing and checking the pasted text, resolving its media, the preview and the tests to queue |
+| `testprofile.py` | Test profiles and import lists: parsing and checking the pasted text, resolving its media, the preview and the tests to queue; `keep`, the folder names of kept outputs and the check of the output folder |
 | `about.py`, `redact.py` | About data, settings export and import, log export, redaction |
 | `log.py` | Log files limited by size and age, usage figure, purge |
 | `tools.py` | Running ffmpeg and the other tools, with progress, cancellation and the stall guard; the encode-into-score pipe; a job's `Work` handle (CPU pinning, pause) |

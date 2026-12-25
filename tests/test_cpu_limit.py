@@ -118,8 +118,8 @@ def test_the_container_limit_is_read_from_either_cgroup_layout(tmp_path):
 
 
 def test_the_settings_accept_a_percentage_and_refuse_nonsense():
-    """What it tests: the limit is a setting from 0 to 100, off by default, and the reserve is a hidden one that defaults to 8."""
-    assert config.DEFAULTS["cpu_limit_pct"] == 0 and config.DEFAULTS["cpu_scoring_reserve"] == 8
+    """What it tests: the limit is a setting from 0 to 100, off by default, and the reserve is a hidden one that defaults to 4."""
+    assert config.DEFAULTS["cpu_limit_pct"] == 0 and config.DEFAULTS["cpu_scoring_reserve"] == 4
     assert config.clean_setting("cpu_limit_pct", 39) == 39
     for bad in (-1, 101, "half"):
         with pytest.raises((TypeError, ValueError)):
@@ -192,3 +192,60 @@ def test_a_helper_thread_keeps_its_jobs_limits():
     plain.start()
     plain.join()
     assert seen == [work, None]
+
+
+def test_four_threads_are_kept_for_an_encode_on_the_gpu_and_eight_for_one_that_uses_the_cpu(tmp_path):
+    """What it tests: at 39% of 72 threads scoring has 24 with the default reserve of 4, and 20 while an encode handles its frames on the CPU."""
+    root, cpus = machine(tmp_path)
+    limits = cpu.limits({"cpu_limit_pct": 39, "cpu_scoring_reserve": config.DEFAULTS["cpu_scoring_reserve"]}, cpus, None, root)
+    assert (len(limits.all), len(limits.scoring), len(limits.scoring_tight), limits.reserve) == (28, 24, 20, 4)
+    assert limits.public()["reserve"] == 4 and limits.public()["reserve_cpu_encode"] == cpu.ENCODE_CPU_RESERVE == 8
+    work = tools.Work(limits, "verify")
+    with tools.working(work):
+        assert tools.scoring_threads() == 24
+        with tools.encoding(on_cpu=False):
+            assert tools.scoring_threads() == 24, "frames kept on the GPU: the encode needs no more"
+        with tools.encoding(on_cpu=True):
+            assert tools.scoring_threads() == 20
+            with tools.encoding(on_cpu=True):
+                assert tools.scoring_threads() == 20
+            assert tools.scoring_threads() == 20, "a second encode ending does not end the first one's reserve"
+        assert tools.scoring_threads() == 24, "back to 4 when that encode has ended, also when it failed"
+        with pytest.raises(RuntimeError):
+            with tools.encoding(on_cpu=True):
+                raise RuntimeError("the encode failed")
+        assert tools.scoring_threads() == 24
+
+
+def test_a_larger_reserve_in_the_settings_is_kept_and_a_small_machine_gives_up_a_third_at_most(tmp_path):
+    """What it tests: a reserve of 12 is capped at a third of the limit (9 of 28) in both cases; with 4 threads both keep 1; a reserve of 0 still leaves 8 beside a CPU encode."""
+    root, cpus = machine(tmp_path)
+    twelve = cpu.limits({"cpu_limit_pct": 39, "cpu_scoring_reserve": 12}, cpus, None, root)
+    assert (len(twelve.scoring), len(twelve.scoring_tight)) == (19, 19), "capped at a third of 28, which is 9"
+    none = cpu.limits({"cpu_limit_pct": 0, "cpu_scoring_reserve": 0}, cpus, None, root)
+    assert (len(none.scoring), len(none.scoring_tight)) == (72, 64)
+    small = cpu.limits({"cpu_limit_pct": 0, "cpu_scoring_reserve": 4}, cpus[:4], None, root)
+    assert (len(small.scoring), len(small.scoring_tight)) == (3, 3)
+
+
+@needs_two
+def test_scoring_started_beside_a_cpu_encode_is_pinned_to_the_smaller_set():
+    """What it tests: the CPUs a scoring process is started on follow the reserve in force at that moment."""
+    mine = cpu.available()
+    limits = cpu.Limits(all=mine, scoring=mine, scoring_tight=mine[:1], total=len(mine), percent=0, reserve=0, quota=None, by_quota=False)
+    with tools.working(tools.Work(limits, "search")):
+        with tools.encoding(on_cpu=True):
+            proc = tools.spawn(SHOW, scoring=True, stdout=subprocess.PIPE, text=True)
+            assert eval(proc.communicate()[0]) == list(mine[:1])
+        proc = tools.spawn(SHOW, scoring=True, stdout=subprocess.PIPE, text=True)
+        assert eval(proc.communicate()[0]) == list(mine)
+
+
+def test_an_encode_knows_whether_its_frames_stay_on_the_gpu():
+    """What it tests: only an NVIDIA encode of a file whose bit depth passed the self-test keeps its frames on the GPU; everything else uses the CPU for them."""
+    from vc.encoders import Candidate, frames_on_gpu
+    from vc.probe import MediaInfo
+    on = MediaInfo(path="a.mkv", size=1, duration=1, container="matroska", gpu_decode=True, gpu_frames=True)
+    off = MediaInfo(path="a.mkv", size=1, duration=1, container="matroska", gpu_decode=True, gpu_frames=False)
+    nvenc, x265 = Candidate("hevc_nvenc", "p5"), Candidate("libx265", "medium")
+    assert frames_on_gpu(nvenc, on) and not frames_on_gpu(nvenc, off) and not frames_on_gpu(x265, on)

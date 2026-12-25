@@ -27,7 +27,7 @@ from . import config
 KEY_FILE = "redaction.key"
 REDACTED = "(redacted)"
 TITLE_KEYS = {"title"}  # track titles name the content as surely as a file name does
-PATH_KEYS = {"path", "output_path", "root", "output_dir", "backup_dir"}
+PATH_KEYS = {"path", "output_path", "root", "output_dir", "backup_dir", "kept"}
 MIN_NAME = 4  # shorter names are only replaced as part of a whole path
 # Extensions that say what kind of file something is without saying which file.
 KEPT_EXTENSIONS = config.VIDEO_EXTENSIONS | {".srt", ".ass", ".ssa", ".sub", ".idx", ".sup", ".vcpart", ".json", ".hevc", ".bin", ".txt", ".log"}

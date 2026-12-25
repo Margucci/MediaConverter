@@ -6,7 +6,9 @@ whoever analyzes the Test bench results, and pasted into the Test bench page by 
 Importing one shows a preview first; nothing is queued until the admin confirms.
 
 What a profile can do is kept narrow on purpose, because it is text from outside:
-  - It queues tests, which never change or replace a file of the library.
+  - It queues tests, which never change or replace a file of the library. With "keep", the
+    verified outputs of full tests are put in a folder of their own inside the output folder
+    (an import list: files to look at by hand); without it they are discarded.
   - It may set only the settings in ALLOWED, each checked like a setting typed into Settings, and
     they apply to its own tests only. The saved settings are never changed.
   - It names files only inside the media folders. It carries no commands and no ffmpeg arguments.
@@ -18,6 +20,8 @@ from __future__ import annotations
 
 import json
 import os
+import re
+import shutil
 
 from . import config, cpu, testbench
 from .probe import MediaInfo, probe
@@ -43,6 +47,52 @@ NAMES = {"concurrency": "Files analyzed at once", "queue_order": "Queue order", 
          "schedule_start": "Schedule start", "schedule_end": "Schedule end", "paused": "Pause queue"}
 # What a "pick" may filter on besides the traits of a scan (testbench.traits).
 LENGTHS = ("min_minutes", "max_minutes")
+
+
+def folder_name(text: str, fallback: str) -> str:
+    """A profile's name or a run's label as one folder name: no separators, nothing that leads out of the folder it is made in."""
+    name = re.sub(r'[<>:"/\\|?*\x00-\x1f]+', "_", str(text or "")).strip(" .")
+    return name[:80].strip(" .") or fallback
+
+
+def kept_folder(output_dir: str, name: str, run: str = "") -> str:
+    """Where the kept outputs of a profile's run go: <output folder>/<profile name>[/<run label>]."""
+    return os.path.join(output_dir, folder_name(name, "import list"), *([folder_name(run, "run")] if run else []))
+
+
+def folder_problem(folder: str) -> str:
+    """Why kept outputs cannot go into this output folder; "" when they can."""
+    folder = str(folder or "")
+    real = os.path.realpath(folder) if folder else ""
+    roots = [os.path.realpath(root) for root in config.MEDIA_ROOTS]
+    if not real or not os.path.isdir(real):
+        return f"The output folder ({folder or 'not set'}) does not exist. Set it in Settings or mount it into the container."
+    if not os.access(real, os.W_OK | os.X_OK):
+        return f"The output folder ({folder}) cannot be written to."
+    if any(root == real or root.startswith(real.rstrip("/") + "/") for root in roots):
+        return (f"The output folder ({folder}) is a media folder or holds one. Kept outputs mirror the library's folders, "
+                "so they need an output folder that is not the library or above it.")
+    return ""
+
+
+def keep_check(settings: dict, profile: dict, files: list[dict]) -> dict:
+    """Where a profile with "keep" puts its outputs, and whether that folder can take them.
+
+    "problem" stops the import. "warning" does not: outputs are usually smaller than their
+    sources, and an encode waits while the folder is short of room.
+    """
+    folder = str(settings.get("output_dir") or "")
+    found = {"folder": kept_folder(folder, profile["name"]), "problem": folder_problem(folder), "warning": "", "needed": 0, "free": 0}
+    if not found["problem"]:
+        found["needed"] = sum(int(item.get("size") or 0) for item in files) * len(profile["runs"])
+        try:
+            found["free"] = shutil.disk_usage(os.path.realpath(folder)).free
+        except OSError:
+            found["free"] = 0
+        if found["free"] < found["needed"]:
+            found["warning"] = (f"The outputs can need up to {found['needed'] / 1e9:.1f} GB (the size of their sources), and the output folder "
+                                f"has {found['free'] / 1e9:.1f} GB free. Outputs are usually smaller, and an encode waits while the folder is short of room.")
+    return found
 
 
 class ProfileError(ValueError):
@@ -97,13 +147,16 @@ def parse(text: str) -> dict:
         raise ProfileError(f"The text is not valid JSON: {exc}") from None
     if not isinstance(data, dict):
         raise ProfileError("The text holds no profile: it must be one JSON object, starting with { and ending with }")
-    _only(data, ("format", "name", "goal", "depth", "settings", "runs", "media"), "The profile")
+    _only(data, ("format", "name", "goal", "depth", "keep", "settings", "runs", "media"), "The profile")
     if data.get("format") != FORMAT:
         raise ProfileError(f"\"format\" must be {FORMAT}: this version reads no other profile format")
     profile = {"name": _text(data.get("name"), "\"name\"", 80), "goal": _text(data.get("goal"), "\"goal\"", 600),
                "depth": data.get("depth", "samples")}
     if profile["depth"] not in ("samples", "full"):
         raise ProfileError("\"depth\" must be \"samples\" or \"full\"")
+    if not isinstance(data.get("keep", False), bool):
+        raise ProfileError("\"keep\" must be true or false")
+    profile["keep"] = _keep(profile["depth"], data.get("keep", False))
     shared, by_hand = _settings(data.get("settings"), "\"settings\"")
     runs = data.get("runs") or [{"label": ""}]
     if not isinstance(runs, list) or len(runs) > MAX_RUNS:
@@ -125,6 +178,12 @@ def parse(text: str) -> dict:
         raise ProfileError(f"\"media\" must list between 1 and {MAX_FILES} entries")
     profile["media"] = [_entry(entry, n) for n, entry in enumerate(media, 1)]
     return profile
+
+
+def _keep(depth: str, keep: bool) -> bool:
+    if keep and depth != "full":
+        raise ProfileError("Outputs can be kept only with \"depth\": \"full\": a samples test makes no whole output to keep")
+    return keep
 
 
 def _entry(entry, n: int) -> dict:
@@ -243,7 +302,7 @@ def resolve(db, profile: dict) -> dict:
             skipped.append({**item, "reason": reason})
         else:
             found = testbench.traits(info)
-            usable.append({**item, "about": testbench.combination(found), "traits": found, "minutes": round(info.duration / 60)})
+            usable.append({**item, "about": testbench.combination(found), "traits": found, "minutes": round(info.duration / 60), "size": info.size})
     return {"files": usable, "missing": missing, "skipped": skipped}
 
 
@@ -259,9 +318,10 @@ def cap_problem(settings: dict, own: dict) -> str:
     return ""
 
 
-def preview(db, text: str) -> dict:
-    """What importing this text would queue. Nothing is changed."""
+def preview(db, text: str, keep: bool = False) -> dict:
+    """What importing this text would queue. Nothing is changed. `keep` keeps the outputs whether or not the text says so (an import list)."""
     profile = parse(text)
+    profile["keep"] = _keep(profile["depth"], profile["keep"] or bool(keep))
     settings = db.settings()
     for run in profile["runs"]:
         problem = cap_problem(settings, run["settings"])
@@ -275,6 +335,7 @@ def preview(db, text: str) -> dict:
                for key, value in profile["by_hand"].items()]
     tests = len(found["files"]) * len(runs)
     return {"name": profile["name"], "goal": profile["goal"], "depth": profile["depth"], "runs": runs, "by_hand": by_hand,
+            "keep": keep_check(settings, profile, found["files"]) if profile["keep"] else None,
             "files": [{k: v for k, v in item.items() if k != "traits"} for item in found["files"]],
             "missing": found["missing"], "skipped": found["skipped"], "tests": tests,
             "too_many": tests > MAX_TESTS, "_found": found, "_profile": profile}
@@ -284,23 +345,29 @@ def public(result: dict) -> dict:
     return {key: value for key, value in result.items() if not key.startswith("_")}
 
 
-def queue(db, text: str) -> dict:
+def queue(db, text: str, keep: bool = False) -> dict:
     """Queue the profile's tests: every usable file once for every run. Originals are never modified."""
-    result = preview(db, text)
+    result = preview(db, text, keep)
     profile, found = result["_profile"], result["_found"]
     if result["too_many"]:
         raise ProfileError(f"The profile asks for {result['tests']:,} tests; the most one profile may queue is {MAX_TESTS}")
     if not found["files"]:
         raise ProfileError("None of the profile's media was found on this server, so there is nothing to queue")
+    if result["keep"] and result["keep"]["problem"]:
+        raise ProfileError(result["keep"]["problem"])
     queued = 0
     for run in profile["runs"]:
         for item in found["files"]:
             root = next((r for r in config.MEDIA_ROOTS if item["path"].startswith(r.rstrip("/") + "/")), os.path.dirname(item["path"]))
             options = {"search_depth": "thorough", **run["settings"], "test_depth": profile["depth"], "test_group": item["about"],
                        "test_traits": item["traits"], "test_profile": profile["name"], "test_goal": profile["goal"], "test_run": run["label"]}
+            if profile["keep"]:
+                options["test_keep"] = True
             if db.add_job(item["path"], root=root, options=options, kind="test", run=f"{profile['name']}\x1f{run['label']}") is not None:
                 queued += 1
     message = f"Profile \"{profile['name']}\": queued {queued:,} test{'' if queued == 1 else 's'}"
+    if profile["keep"]:
+        message += f", outputs kept in {result['keep']['folder']}"
     if queued < result["tests"]:
         message += f"; {result['tests'] - queued:,} already queued or running"
     testbench._set(message=message + ".")

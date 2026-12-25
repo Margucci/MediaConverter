@@ -58,7 +58,14 @@ Decided after a run in which the encoder was idle for a third of the time while 
 - Verification scales with the file's length (0.8.0, after a 4K 60 frames-per-second film took over
   three hours to score): every frame under ten minutes, otherwise the widest of every 12th, 6th or 3rd
   frame that still scores 10,000 frames, with a denser second pass on a close result. "Every frame" for
-  every file stays a choice; "every 3rd" and "every 5th" as fixed choices were removed.
+  every file stays a choice; "every 3rd" and "every 5th" as fixed choices were removed. Since 0.9.0, on
+  the owner's approval of the analysis of five every-frame runs: the second pass follows only within
+  0.2 of a limit, and a result at every 3rd frame that scored 10,000 frames or more is final.
+- The verification progress bar and clock show the share of the work done, whatever the file's frame
+  rate and the spacing (0.9.0; the owner saw a 29.97 fps file stand at 100%).
+- Each verified file lists its three lowest-scoring moments with timestamps, at least about ten seconds
+  apart, in its details and in the exports (0.9.0, owner's approval of a proposal), so a check by eye
+  starts where the output is most likely to look worse.
 - Converted audio is checked before the video is encoded.
 - Before the encode of a file of 30 minutes or more whose sample 1% low is less than 2.0 above the
   floor, extra samples are checked (only files at risk, not every long file).
@@ -147,6 +154,13 @@ A development aid the owner intends to remove once tuning is done, so it is kept
 - The largest file of each resolution is always in the set (and, by the developer's reading, the
   highest-bitrate one), so the bitrate maximum can be set from what the biggest files really need, with a
   buffer on top. Test bench files are not played, so their encodes run with a maximum that cannot interfere.
+- A list of files can be imported on the Library page and encoded into the output folder for a manual
+  check (0.9.0, owner's request: "encode a representative sample of my media to the output folder and
+  then check them manually"). Built as a test profile whose verified outputs are kept (`"keep": true`,
+  full depth only), in a folder named after the list with the library's folders below it. The developer's
+  choices, open to change: the Library button keeps outputs whatever the text says; kept tests use the
+  real bitrate maximum; outputs a conversion would not have kept are kept and marked; a same-named
+  output of an earlier import is replaced; the output folder may not be the library or above it.
 - A test profile can be imported (0.8.0, owner's request): a text written by whoever analyzes the
   results, pasted into a dialog, that names a goal, files and settings; the app previews it and queues
   the tests on confirmation. Several named runs test the same files under different settings, which

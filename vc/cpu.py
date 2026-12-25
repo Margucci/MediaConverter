@@ -13,6 +13,15 @@ Two sets are worked out from the settings:
            server under a container limit of 28 CPUs: the same 1080p file encoded at 68 fps with
            a search beside it and at 192 fps without (docs/tuning.md).
 
+The reserve is 4 by default. That is enough for an encode whose frames stay on the GPU from
+decoder to encoder, which is what the reserve was measured with (an RTX 3050, 28 of 72 threads:
+a 2160p encode ran at 73 fps with the encoder 99.9% busy beside searches, and 2160p searches
+finished about 15% sooner than with 8, in a comparison that was not a clean one; 1080p showed no
+difference). An encode that decodes or converts its frames on the CPU (no NVIDIA card, a failed
+self-test, a file that falls back, a CPU encoder) needs more, and nothing has been measured for
+it with fewer than 8: while one runs, scoring that starts keeps ENCODE_CPU_RESERVE free
+(`Limits.scoring_tight`, chosen in vc/tools.py). A process keeps the CPUs it started with.
+
 CPUs are taken as whole cores with both their threads, alternating between the sockets: for the
 same number of threads that gives less work, and less heat, than one thread on twice as many
 cores, and heat is what a limit is usually for.
@@ -31,6 +40,7 @@ from functools import lru_cache
 SYS_CPU = "/sys/devices/system/cpu"
 CGROUP = "/sys/fs/cgroup"
 MIN_SCORING_THREADS = 2
+ENCODE_CPU_RESERVE = 8   # CPUs kept free of scoring while a full encode handles its frames on the CPU
 
 try:  # read once, at import, on the main thread: a thread that is starting a process may be pinned for a moment
     _AVAILABLE: tuple[int, ...] = tuple(sorted(os.sched_getaffinity(0)))
@@ -123,6 +133,8 @@ class Limits:
     reserve: int                 # CPUs of `all` kept free of scoring
     quota: float | None          # the container's own CPU time limit, in CPUs
     by_quota: bool               # the container's limit, not the setting, decided the number
+    # Scoring's CPUs while a full encode handles its frames on the CPU: at least ENCODE_CPU_RESERVE kept free. Empty: the same as `scoring`.
+    scoring_tight: tuple[int, ...] = ()
 
     @property
     def notice(self) -> str:
@@ -135,7 +147,7 @@ class Limits:
 
     def public(self) -> dict:
         return {"percent": self.percent, "threads": len(self.all), "scoring_threads": len(self.scoring), "total": self.total,
-                "reserve": self.reserve, "quota": self.quota, "notice": self.notice,
+                "reserve": self.reserve, "reserve_cpu_encode": len(self.all) - len(self.scoring_tight or self.scoring), "quota": self.quota, "notice": self.notice,
                 "cpus": list(self.all), "scoring_cpus": list(self.scoring)}
 
 
@@ -155,6 +167,7 @@ def limits(settings: dict, cpus: tuple[int, ...] | None = None, quota_cpus: floa
         want = max(1, int(held))
     chosen = pick(want, cpus, root)
     # Never more than a third held back, so a small machine keeps most of its CPUs for scoring.
-    reserve = min(max(0, int(settings.get("cpu_scoring_reserve", 0) or 0)), len(chosen) // 3)
+    asked = max(0, int(settings.get("cpu_scoring_reserve", 0) or 0))
+    reserve, tight = min(asked, len(chosen) // 3), min(max(asked, ENCODE_CPU_RESERVE), len(chosen) // 3)
     return Limits(all=chosen, scoring=chosen[:len(chosen) - reserve], total=len(cpus), percent=percent, reserve=reserve,
-                  quota=held, by_quota=by_quota)
+                  quota=held, by_quota=by_quota, scoring_tight=chosen[:len(chosen) - tight])

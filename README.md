@@ -21,7 +21,8 @@ before it is kept.
 - HDR sources (HDR10, HLG, Dolby Vision, HDR10+) are skipped and left untouched: the quality measure is not proven for HDR. 10-bit 4K video labelled BT.2020 without a transfer label is skipped too, as probable HDR with a label missing.
 - Max CPU usage: a limit in Settings for all video work, as a percentage with the thread count beside it. Work is pinned to whole cores and scoring leaves threads free for the encoder.
 - Pause and Resume on every running file, besides pausing the queue.
-- Verification scales with the file's length: every frame under ten minutes, then every 3rd, 6th or 12th frame while at least 10,000 frames are scored, with a denser second pass on a close result. "Every frame" for every file is a setting.
+- Verification scales with the file's length: every frame under ten minutes, then every 3rd, 6th or 12th frame while at least 10,000 frames are scored, with a second pass at every 3rd frame on a close result. "Every frame" for every file is a setting. Each verified file lists its three lowest-scoring moments with their times.
+- Import list on the Library page: a pasted list of files is encoded and verified, and the verified outputs are kept in the output folder under the list's name for checking by hand. Originals are not touched.
 - Sign-in with three roles (Admin, Operator, Viewer), your own user name and password chosen at first sign-in, and slowed retries after failed attempts.
 - Issues page: files whose result points at something the program should handle better, with a count on the tab and an export without file names.
 - Quality levels in half steps where the encoder acts on them, tested on the GPU at start-up and written to the log.
@@ -49,11 +50,12 @@ before it is kept.
 | Half quality steps (0.6.0) | Confirmed on an RTX 3050 (chosen in 21 of 48 configurations). Other GPUs test themselves at start-up and log the result |
 | One encode and one scoring run per trial (0.6.0) | Confirmed on an RTX 3050 with HEVC NVENC: same scores, about a third less time per trial. Quick Sync and VAAPI not yet run |
 | Encode and verify queues (0.7.0) | Covered by automated tests on CPU encoders. Not yet run on a GPU or under a real library's load |
-| Verification by spacing (0.8.0) | Scores at spacing 6 and 12 equal the every-frame scores of the same frames in tests on the CPU. How far the 1% low of a spaced pass is from every frame rests on one public film; the margins 0.3 and 0.2 are provisional. Each job scored on every frame records all three spacings |
-| Frames picked on the GPU, encode frames kept on the GPU (0.8.0) | A simpler form of the pick was run by hand on an RTX 3050 (identical scores, 3.4 times as fast as 0.7.0). The shipped commands have not run on a GPU; each has a self-test and falls back to the 0.7.0 method |
-| Max CPU usage and pinning (0.8.0) | Tested with stand-in processor layouts and on a 4-thread machine. Not yet run on a two-socket server; temperature under pinning not measured |
-| Pause of one file (0.8.0) | Tested with CPU encoders and stand-in processes. Pausing a GPU encode or decode has not been run |
-| Test profiles (0.8.0) | Covered by automated tests and a browser check. Not yet used on a real library |
+| Verification by spacing (0.8.0, margins changed in 0.9.0) | Five whole files scored on every frame with NVENC on an RTX 3050: the 1% low at every 3rd, 6th and 12th frame within 0.034, 0.110 and 0.114 of every frame, same pass or fail at every spacing. A 106-minute 2160p film verified at every 12th frame in 21 minutes against 129 at every frame. Five files of one library; the 0.9.0 rule itself has not run on a GPU |
+| Frames picked on the GPU, encode frames kept on the GPU (0.8.0) | Run on an RTX 3050: all self-tests passed, no file fell back, 8-bit H.264 and 10-bit HEVC sources included. Other cards test themselves at start-up and fall back to the 0.7.0 method |
+| Max CPU usage and pinning (0.8.0), scoring reserve 4 (0.9.0) | Run on a two-socket server at 39% (28 of 72 threads) with no container limit: 1080p encodes at 254 to 256 frames per second and 2160p at 71 to 81 beside scoring. Reserve 4 measured there with frames kept on the GPU; the 8 beside an encode that uses the CPU for frames is not measured |
+| Pause of one file (0.8.0) | Tried by hand on an RTX 3050 during an encode and during a verification: both continued and finished correctly, and the paused time was recorded |
+| Test profiles (0.8.0) | Two profiles run on a real library (9 files). |
+| Import list, lowest-scoring moments, progress counted in frames (0.9.0) | Covered by automated tests with CPU encoders and a browser check. Not yet run on a GPU or a real library |
 | Audio check before the encode (0.7.0) | Tested with Opus and FLAC from synthetic audio. Not yet run on real tracks |
 | NVENC preset p5 as default (0.7.0) | Measured on one 1080p file on an RTX 3050 and on samples of 11 files. 2160p speed and AV1 not measured |
 | Tracks Matroska cannot hold (0.7.0) | Tested on a generated FLV file with Nellymoser audio. Not yet run on real files |
@@ -87,7 +89,8 @@ before it is kept.
    HDR signalling) and whole-file VMAF are checked. Frame count and rate are held against what the source
    decoded to, not against its header. A file under ten minutes is scored on every frame; a longer
    one at the widest of every 12th, 6th or 3rd frame that still scores 10,000 frames, again at every 3rd
-   when the result is within 0.3 of a limit, and on every frame when it is within 0.2. A quality miss triggers a retry sized to
+   when the result is within 0.2 of a limit. A result at every 3rd frame is final once it scored 10,000 frames;
+   a shorter file within 0.2 of a limit is scored on every frame. The three lowest-scoring moments are recorded. A quality miss triggers a retry sized to
    the miss. One file is verified at a time while the next one encodes.
 5. **Finalize.** Only a fully verified, smaller output is moved into place. Otherwise the original is kept
    and the reason is recorded.
