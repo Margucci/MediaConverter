@@ -552,22 +552,41 @@ class Pipeline:
             self.issue("full_file_miss", f"Original kept: {last_reason}", {"attempts": self.detail.get("attempts", [])[-int(s["max_attempts"]):]})
         raise Failed(f"Original kept: {last_reason}")
 
-    def _wait_note(self, what: str):
-        """Tell the queue that this job is standing in line, and for what."""
+    def _wait_note(self, what: str, attempt: int = 1):
+        """Tell the queue that this job is standing in line, and for what.
+
+        The job keeps the status and progress of the step it finished last (a file whose first encode
+        missed the quality target stands in the encoder's line as "verifying, 100%"), so every list
+        must go by `detail.waiting` first: `api.summary` carries it for that reason.
+        """
         def waiting(reason: str) -> None:
             self.detail["waiting"] = what
+            self.detail.pop("waiting_attempt", None)
+            if what == "encode" and attempt > 1:
+                self.detail["waiting_attempt"] = attempt
             self.detail.pop("live", None)
-            self.report(message=("Waiting to encode" if what == "encode" else "Encoded, waiting to be verified") + f": {reason}")
+            if what != "encode":
+                said = "Encoded, waiting to be verified"
+            elif attempt > 1:
+                said = f"Waiting to encode again (attempt {attempt}, after a quality miss)"
+            else:
+                said = "Waiting to encode"
+            self.report(message=f"{said}: {reason}")
         return waiting
 
-    def _take_encode_place(self, again: bool = False) -> None:
+    def _stop_waiting(self) -> None:
+        self.detail.pop("waiting", None)
+        self.detail.pop("waiting_attempt", None)
+
+    def _take_encode_place(self, attempt: int = 1) -> None:
         """Wait for the encoder. A file that failed verification goes to the head of the line for its next attempt."""
         if self.stages is None or self._holding == "encode":
             return
         self._leave_verify()
-        waited = self.stages.enter_encode(self.job["id"], self.cancel, self._wait_note("encode"), space=self._space_short, front=again)
+        waited = self.stages.enter_encode(self.job["id"], self.cancel, self._wait_note("encode", attempt), space=self._space_short,
+                                          front=attempt > 1)
         self._holding = "encode"
-        self.detail.pop("waiting", None)
+        self._stop_waiting()
         if waited >= 1:
             timing = self.detail.setdefault("timing", {})
             timing["wait_seconds"] = round(timing.get("wait_seconds", 0) + waited, 1)
@@ -580,7 +599,7 @@ class Pipeline:
         self._holding = ""
         waited = self.stages.enter_verify(self.job["id"], self.cancel, self._wait_note("verify"))
         self._holding = "verify"
-        self.detail.pop("waiting", None)
+        self._stop_waiting()
         if waited >= 1:
             timing = self.detail.setdefault("timing", {})
             timing["verify_wait_seconds"] = round(timing.get("verify_wait_seconds", 0) + waited, 1)
@@ -983,7 +1002,7 @@ class Pipeline:
         for attempt in range(1, int(s["max_attempts"]) + 1):
             spec = cand.spec
             tried.add((cand.label, float(q)))
-            self._take_encode_place(again=attempt > 1)
+            self._take_encode_place(attempt)
             self.report("encoding", 0, f"Encoding with {spec.label}, {cand.label}, q {fmt_q(q)} (attempt {attempt})")
             with self._step("encode", attempt=attempt) as encoded:
                 self._encode_full(info, cand, q, plan)

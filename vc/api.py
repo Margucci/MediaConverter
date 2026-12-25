@@ -303,10 +303,14 @@ class PathIn(BaseModel):
 
 
 def summary(job: dict) -> dict:
-    """Job without the bulky parts of its detail, for list views."""
+    """Job without the bulky parts of its detail, for list views.
+
+    `waiting` must stay in: a job standing in line keeps the status and progress of its last step,
+    and a list that does not know it is waiting shows that step as if it were running.
+    """
     d = job["detail"]
     slim = {k: d[k] for k in ("source", "content", "prediction", "result", "live", "audio_offer", "timing", "test", "health",
-                              "warnings", "needs_program_change") if k in d}
+                              "warnings", "needs_program_change", "waiting", "waiting_attempt") if k in d}
     return {**{k: v for k, v in job.items() if k != "detail"}, "detail": slim}
 
 

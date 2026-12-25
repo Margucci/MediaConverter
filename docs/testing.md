@@ -77,6 +77,7 @@ What this means and what is open:
 | `tests/test_player_pairing.py` | The player's pairing: files whose pictures carry their frame number, in Matroska, MP4 and transport streams, at 23.976, 59.94 and a changing rate; the stream's two halves and both stills show the same picture at the start, between two pictures and at the end; sound from either side; a rounded output is noticed | minutes |
 | `tests/test_player_files.py` | Which jobs can be played and the reason where not: output folder, replaced with and without a backup, tests, changed, missing and outside files, links | seconds |
 | `tests/test_player_routes.py` | The player's routes: roles, answers without paths, numbers out of range, the take-over, tool errors without file names in a redacted log; with a real server: the ffmpeg process ends after a disconnect, an unread stream, a second open and at shutdown | about a minute |
+| `tests/test_waiting_status.py` | A file standing in line is recorded as waiting and the list views are told: first encode, another attempt after a quality miss, waiting to be verified | seconds |
 | `tests/test_database_threads.py` | Rows read and written by several threads through the one connection are always whole; claiming a job while pages read | seconds |
 
 While changing code, run the fast files and the tests that failed; run everything before a release.

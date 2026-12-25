@@ -87,7 +87,7 @@ const codecName = (c) => CODEC[c] || (c || "").toUpperCase();
 
 function statusCell(job) {
   const s = job.status;
-  if (STAGES.includes(s) && job.detail.waiting) return h("span", { class: "st wait" }, job.detail.waiting === "verify" ? "◌ Waiting to be verified" : "◌ Waiting to encode");
+  if (STAGES.includes(s) && job.detail.waiting) return h("span", { class: "st wait" }, job.detail.waiting === "verify" ? "◌ Waiting to be verified" : job.detail.waiting_attempt > 1 ? "◌ Waiting to encode again" : "◌ Waiting to encode");
   if (STAGES.includes(s)) return h("span", { class: "st run" }, `● ${STAGE_LABEL[STAGES.indexOf(s)]} ${Math.round(job.progress * 100)}%`);
   if (s === "queued") return h("span", { class: "st wait" }, "○ Standby");
   if (s === "done" && job.kind === "test") return h("span", { class: "st ok" }, "✓ Test complete");
