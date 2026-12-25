@@ -85,6 +85,11 @@ The version number lives in the `VERSION` file and is shown in the web UI under 
 - The hover box of the Queue page graph lists CPU, GPU, GPU decoder, GPU encoder, the order of the bars
   above it. Colours and line styles are unchanged.
 
+### Checks
+- The automated checks use a dated ffmpeg build with a checksum instead of the newest one. The newest
+  build of 2026-12-25 carries x265 4.4, which failed one test without any change to the code
+  (docs/testing.md). The image is not affected: it encodes with the Jellyfin build.
+
 ### Known limits
 - Nothing in this version has run on a GPU before release. The kept-output path, the lowest moments and
   the progress fix are tested with CPU encoders and stand-in programs; the reserve of 8 beside a CPU

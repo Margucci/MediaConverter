@@ -12,6 +12,29 @@ ffmpeg 6.1 packaged by Debian and Ubuntu gives wrong VMAF results). The full sui
 minutes on a few CPU cores because it encodes and measures real synthetic video. No GPU is needed. The
 audio tests also need ffmpeg's libopus and the `zimtohrli` package from the requirements.
 
+### The ffmpeg build the checks use
+
+CI downloads one dated static build and verifies its checksum (`.github/workflows/build.yml`). Until
+0.9.0 it took the newest build on every run. On 2026-12-25 that build moved x265 from 4.3 to 4.4, and
+one test failed although no code had changed: at the same quality level the new encoder wrote a file
+40% smaller on the noisy test clip, and the two sample methods, which had agreed within 1%, were 6%
+apart (`tests/test_sample_methods.py`, limit 3%). The same code passes with the build of 2026-12-20.
+
+What this means and what is open:
+
+- The image is not affected. It encodes with the Jellyfin build (x265 4.3 in 8.1.3) and uses the static
+  build only for libvmaf. The Dockerfile still takes the newest static build.
+- The suite was also run with the Jellyfin portable build 8.1.3 for encoding and probing and the static
+  build for libvmaf, as the image is set up: 346 of 354 pass. Six of the 8 that differ are audio tests.
+  For the four in `tests/test_audio_precheck.py` the cause is confirmed: their test tone comes out as
+  a FLAC track of 126 kb/s from one build and 99 kb/s from the other, either side of the "already
+  small" threshold of the audio plan, so the track is copied instead of converted. The two audio tests
+  in `tests/test_pipeline.py` build the same kind of file. `tests/test_health.py` (the timestamp
+  fault) and `tests/test_unlabelled_wide_colour.py` (the real file) have not been looked into. Moving
+  the checks to that build is in docs/backlog.md.
+- Before a newer x265 reaches the image, the CPU encoder's sample predictions need a look: the test
+  above says a sample encoded on its own and the same sample inside one run no longer agree.
+
 | File | Covers | Time |
 |---|---|---|
 | `tests/test_units.py` | Search logic, prediction, classifier rules, encoder lists, probe rules, Test bench selection | seconds |

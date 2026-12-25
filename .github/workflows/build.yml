@@ -20,7 +20,11 @@ jobs:
           python-version: "3.12"
       - name: Install ffmpeg with libvmaf
         run: |
-          curl -fsSL https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-linux64-gpl.tar.xz -o ff.tar.xz
+          # A dated build with its checksum, not the newest one: the newest changed the x265 encoder under
+          # the tests from one day to the next (docs/testing.md, "The ffmpeg build the checks use").
+          # Upstream keeps a daily build for about two weeks; docs/backlog.md has the lasting answer.
+          curl -fsSL https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-12-20-12-53/ffmpeg-N-130365-g34cdb7c1ee-linux64-gpl.tar.xz -o ff.tar.xz
+          echo "cc6b460c493b26e3f008eff8b5f4cc5c54f8b0c69d707224d8dba9a71cc4f0ef  ff.tar.xz" | sha256sum -c -
           mkdir ff && tar -xJf ff.tar.xz -C ff --strip-components=1
           echo "$PWD/ff/bin" >> "$GITHUB_PATH"
       - run: pip install --require-hashes -r requirements.txt -r requirements-dev.txt

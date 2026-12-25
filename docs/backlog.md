@@ -50,6 +50,17 @@ The owner runs the Test bench on their server and exports the results (tests and
 - Audio thresholds on real content.
 - Whether learned data may ever adjust quality margins. Not until the owner's data confirms the pattern.
 
+## The ffmpeg build under the checks
+
+- CI uses the static build of 2026-12-20 by address and checksum (docs/testing.md). Upstream deletes a
+  daily build after about two weeks, so this must be replaced before then: run the checks with the
+  versioned Jellyfin portable build for encoding and probing (the image's own encoder) and the static
+  build for libvmaf only. Eight tests need their test files adjusted for that; two of them
+  (`test_health`, `test_unlabelled_wide_colour`) have not been looked into and may show a real
+  difference in the image's build.
+- x265 4.4 changes sizes at the same quality level and makes single samples disagree with a joined
+  run. Look at the CPU encoder's sample method before the image's build moves to it.
+
 ## Open questions from the 0.5.0 run
 
 - One file (variable frame rate suspected, H.264 from a phone or camera encoder, 36.9 Mb/s) scored VMAF
