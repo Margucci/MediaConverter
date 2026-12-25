@@ -1507,7 +1507,7 @@ function cmpStatus() {
   const f = c.facts, at = Math.min(f.duration, Math.max(0, c.pos));
   c.el.clock.textContent = cmpTime(at);
   c.el.frame.textContent = `${f.variable ? "about frame" : "frame"} ${Math.round(at * f.fps).toLocaleString()}`;
-  if (document.activeElement !== c.el.seek || c.playing) c.el.seek.value = at;
+  if (!c.scrub) c.el.seek.value = at;
   c.el.seek.style.setProperty("--at", `${f.duration ? (100 * at) / f.duration : 0}%`);
   c.el.seek.setAttribute("aria-valuetext", cmpTime(at));
   c.el.play.textContent = c.playing ? "❚❚ Pause" : "▶ Play";
@@ -1551,7 +1551,7 @@ async function cmpPlay() {
     const each = (now, meta) => {
       if (cmp !== c || my !== c.token || !c.playing) return;
       c.exact = false;
-      c.pos = c.t0 + (meta ? meta.mediaTime : c.video.currentTime);
+      if (!c.scrub) c.pos = c.t0 + (meta ? meta.mediaTime : c.video.currentTime);   // a held seeker thumb decides the position
       cmpDraw(); cmpStatus();
       c.video.requestVideoFrameCallback ? c.video.requestVideoFrameCallback(each) : requestAnimationFrame(() => each());
     };
@@ -1682,9 +1682,32 @@ function viewCompare(id = state.compareId, from = state.compareFrom) {
   // A button clicked with the mouse lets go of the focus, so Space then plays or pauses instead of pressing that
   // button again (after "Full screen" it would leave full screen). A button reached with the keyboard keeps it.
   c.root.addEventListener("click", (e) => { const button = e.target.closest("button"); if (button && e.detail > 0) button.blur(); });
-  // The seeker: the clock follows the thumb, the picture follows once the thumb rests.
-  E.seek.addEventListener("input", () => { c.pos = Number(E.seek.value); clearTimeout(c.seeking); c.seeking = setTimeout(() => cmpGo(c.pos), 200); cmpStatus(); });
-  E.seek.addEventListener("change", () => { clearTimeout(c.seeking); cmpGo(Number(E.seek.value)); });
+  // The seeker: the clock follows the thumb, the picture follows once the thumb rests. While the thumb is held
+  // (`scrub`), playing neither moves it nor sets the position: each picture of the stream used to put the thumb
+  // back, so a drag during playback ended where it began.
+  const seekTo = (t) => { clearTimeout(c.seeking); c.seeking = null; if (c.went !== t) { c.went = t; cmpGo(t); } };
+  E.seek.addEventListener("input", () => {
+    const t = Number(E.seek.value);
+    c.scrub = true; c.went = null; c.pos = t;
+    clearTimeout(c.seeking); c.seeking = setTimeout(() => seekTo(t), 200);
+    cmpStatus();
+  });
+  const settle = () => {
+    if (!c.scrub) return;
+    const t = Number(E.seek.value);
+    c.scrub = false;
+    if (c.went !== t || c.seeking) { c.pos = t; seekTo(t); }   // otherwise it already plays or shows from there
+    c.went = null;
+    cmpStatus();
+  };
+  for (const end of ["change", "pointercancel", "blur"]) E.seek.addEventListener(end, settle);
+  // Arrow keys on the seeker move five seconds; the bar's own step is a millisecond, which no picture answers to.
+  E.seek.addEventListener("keydown", (e) => {
+    const step = { ArrowLeft: -5, ArrowDown: -5, ArrowRight: 5, ArrowUp: 5 }[e.key];
+    if (!step || e.ctrlKey || e.metaKey || e.altKey) return;
+    e.preventDefault();
+    cmpGo(Math.min(c.facts.duration, Math.max(0, c.pos + step)));
+  });
   c.video.addEventListener("ended", () => { if (cmp === c && c.playing) cmpShow(c.pos); });
   c.video.addEventListener("error", () => {
     if (cmp !== c || !c.playing) return;
