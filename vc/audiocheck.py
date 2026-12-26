@@ -10,9 +10,16 @@ from the source and from the output and compared channel by channel:
               to detect just-noticeable differences, mapped by the library to an
               approximate mean opinion score from 1 to 5.
   level       RMS difference in dB. The perceptual score ignores a plain gain change.
-  sync        offset found by cross-correlation in every window, so both a constant
-              offset and drift along the track are caught. The perceptual score is
+  sync        offset found by cross-correlation in every window. The windows are cut by
+              sample count, so this is the sound itself: a shift, a wrong pre-skip, and
+              samples dropped or added along the track all show. The perceptual score is
               tolerant of a small delay, so it is checked separately.
+  labels      the same comparison with the windows cut by the container's time labels.
+              Labels are not the sound: a block of several packed frames carries one time,
+              each reader works out the others, and two builds of ffmpeg place the same
+              untouched track up to 2 ms apart (measured). So the labels get a wider limit,
+              and the start of the track against the picture is compared in the finished
+              file (start_moved).
 
 Thresholds (constants below) were set from measurements on a synthetic stereo signal
 (tones, sweeps and modulated pink noise), not from listening tests: Opus at 160 kb/s
@@ -25,7 +32,7 @@ from __future__ import annotations
 import subprocess
 
 from .quality import sample_points
-from .tools import FFMPEG_VMAF, ToolError, run
+from .tools import FFMPEG_VMAF, FFPROBE, ToolError, run
 
 WINDOWS = 6
 WINDOW_SECONDS = 8.0
@@ -33,7 +40,9 @@ RATE = 48000
 MOS_MIN_MEAN = 4.5      # per channel, averaged over the windows
 MOS_MIN_WINDOW = 4.0    # per channel, worst single window
 LEVEL_MAX_DB = 1.0
-SYNC_MAX_MS = 2.0       # measured to one sample (0.02 ms); Matroska stores timestamps in whole milliseconds
+SYNC_MAX_MS = 2.0       # of the sound, by sample count, measured to one sample (0.02 ms); a correct encode reads 0.00
+LABEL_MAX_MS = 10.0     # of the time labels: a quarter of one picture at 24 fps; labels alone wander by 2 to 4 ms
+START_MAX_MS = 2.0      # start of a track against the picture, finished file against source; Matroska stores whole milliseconds
 SILENCE = 10 ** (-70 / 20)  # windows quieter than -70 dBFS carry nothing to compare
 
 
@@ -73,27 +82,70 @@ def check_flac(source: str, output: str, pos: int, source_stream: str | None = N
     return {"ok": same, "detail": "bit-exact, decoded MD5 matches" if same else "decoded audio differs from the source"}
 
 
-def _windows(path: str, stream: str, starts: list[float], channels: int) -> list:
-    """Decode the given windows of one track in a single pass, trimmed by timestamp.
+def _windows(path: str, stream: str, starts: list[float], channels: int) -> tuple[list, list]:
+    """Decode the given windows of one track in a single pass, twice over: cut by sample count and cut by time label.
 
-    Trimming by timestamp (rather than seeking, or counting samples) respects a track
-    that starts late or has gaps, so a constant offset and drift both show up as lag.
-    It relies on the decoder labelling Opus frames correctly: ffmpeg 6.1 presents Opus
-    from Matroska 312 samples (6.5 ms, the codec's pre-skip) late after the first frame,
-    which would read as a sync error that the file does not have. Current builds do not,
-    which is why the measurement build (the one that also carries libvmaf) decodes here.
+    By sample count, a window starts at the same sample of the track in the source and in the
+    copy, whatever times the two files give that sample. That compares the sound. By time label,
+    a window starts where the container says that moment is, which respects a track that starts
+    late or has gaps, but also reads every difference in labelling as an offset. Both are needed
+    (see the module text), and one decode gives both. Every window is filled to its full length,
+    so a track that ends early cannot move the windows behind it.
+
+    The label cut relies on the decoder labelling Opus frames correctly: ffmpeg 6.1 presents Opus
+    from Matroska 312 samples (6.5 ms, the codec's pre-skip) late after the first frame. Current
+    builds do not, which is why the measurement build (the one that also carries libvmaf) decodes here.
     """
     import numpy as np
 
-    n = len(starts)
-    graph = f"[{stream}]aresample={RATE},asplit={n}" + "".join(f"[s{i}]" for i in range(n)) + ";"
-    graph += "".join(f"[s{i}]atrim=start={t:.6f}:duration={WINDOW_SECONDS:.6f},asetpts=PTS-STARTPTS[w{i}];" for i, t in enumerate(starts))
-    graph += "".join(f"[w{i}]" for i in range(n)) + f"concat=n={n}:v=0:a=1[o]"
+    n, size = len(starts), int(round(WINDOW_SECONDS * RATE))
+    cuts = [f"atrim=start_sample={int(round(t * RATE))}:end_sample={int(round(t * RATE)) + size}" for t in starts]
+    cuts += [f"atrim=start={t:.6f}:duration={WINDOW_SECONDS:.6f}" for t in starts]
+    graph = f"[{stream}]aresample={RATE},asplit={2 * n}" + "".join(f"[s{i}]" for i in range(2 * n)) + ";"
+    graph += "".join(f"[s{i}]{cut},asetpts=PTS-STARTPTS,apad=whole_len={size}[w{i}];" for i, cut in enumerate(cuts))
+    graph += "".join(f"[w{i}]" for i in range(2 * n)) + f"concat=n={2 * n}:v=0:a=1[o]"
     raw = _decode(["-i", path, "-filter_complex", graph, "-map", "[o]", "-f", "f32le", "-"], timeout=3600)
     data = np.frombuffer(raw, dtype=np.float32)
     data = data[: len(data) - len(data) % channels].reshape(-1, channels)
-    size = int(round(WINDOW_SECONDS * RATE))
-    return [data[i * size:(i + 1) * size] for i in range(n)]
+    cut = [data[i * size:(i + 1) * size] for i in range(2 * n)]
+    return cut[:n], cut[n:]
+
+
+def _starts(path: str, stream: str) -> tuple[float, float, float] | None:
+    """(start of the track, start of the first video track, start of the file) in seconds, as the container states them."""
+    try:
+        import json
+        proc = run([FFPROBE, "-v", "error", "-show_entries", "format=start_time:stream=index,codec_type,start_time", "-of", "json", path],
+                   timeout=120, check=False)
+        facts = json.loads(proc.stdout or "{}")
+        streams = facts.get("streams") or []
+        kind, _, number = stream.split(":", 1)[1].partition(":")   # "0:3" names stream 3, "0:a:1" the second audio track
+        if number:
+            track = [x for x in streams if x.get("codec_type") == {"a": "audio", "v": "video", "s": "subtitle"}.get(kind)][int(number)]
+        else:
+            track = next(x for x in streams if int(x.get("index", -1)) == int(kind))
+        whole = float((facts.get("format") or {}).get("start_time") or 0.0)
+        video = next((float(x["start_time"]) for x in streams if x.get("codec_type") == "video" and x.get("start_time") not in (None, "N/A")), whole)
+        return float(track["start_time"]), video, whole
+    except Exception:
+        return None
+
+
+def start_moved(source: str, source_stream: str, output: str, output_stream: str) -> float | None:
+    """Milliseconds by which a track starts later in `output` than it did in `source`. None when the files do not say.
+
+    Two readings, and the smaller one counts. Against the picture: the track's start minus the video's,
+    in both files. Against the file: the track's start in the output minus its start after the file's own
+    start in the source, which is where one ffmpeg run puts it. A real shift of the track shows in both.
+    A video track that itself starts elsewhere in the output (leading pictures dropped) moves only the
+    first, and an output whose every track was moved together moves only the second.
+    """
+    a, b = _starts(source, source_stream), _starts(output, output_stream)
+    if a is None or b is None:
+        return None
+    picture = (b[0] - b[1]) - (a[0] - a[1])
+    file = (b[0] - b[2]) - (a[0] - a[2])
+    return round(1000.0 * min(picture, file, key=abs), 3)   # containers state milliseconds; no float dust beside a limit
 
 
 def _lag(a, b, limit: int) -> int:
@@ -120,11 +172,18 @@ def check_opus(source: str, output: str, pos: int, channels: int, duration: floa
     metric = zimtohrli.Pyohrli()
     mos: list[list[float]] = [[] for _ in range(channels)]
     level_diff = 0.0
-    lags: list[float] = []
+    lags: list[float] = []      # of the sound: windows cut by sample count
+    labels: list[float] = []    # of the time labels: windows cut by time
+    src, dst = _spec(pos, source_stream), _spec(pos, output_stream)
     try:
         starts = sample_points(duration, WINDOWS, WINDOW_SECONDS)
-        for ref, out in zip(_windows(source, _spec(pos, source_stream), starts, channels),
-                            _windows(output, _spec(pos, output_stream), starts, channels)):
+        ref_count, ref_time = _windows(source, src, starts, channels)
+        out_count, out_time = _windows(output, dst, starts, channels)
+        for ref, out in zip(ref_time, out_time):
+            mix_ref, mix_out = ref.mean(axis=1), out.mean(axis=1)
+            if len(mix_ref) == len(mix_out) and float(np.sqrt(np.mean(mix_ref ** 2))) > SILENCE:
+                labels.append(1000.0 * _lag(mix_ref, mix_out, RATE // 10) / RATE)
+        for ref, out in zip(ref_count, out_count):
             n = min(len(ref), len(out))
             if n < RATE:  # less than a second in common: nothing meaningful to score
                 continue
@@ -151,8 +210,14 @@ def check_opus(source: str, output: str, pos: int, channels: int, duration: floa
         return {"ok": True, "detail": "silent in every sampled window; nothing to compare", "mos_mean": None}
     mean = min(sum(m) / len(m) for m in scored)   # the weakest channel decides
     worst = min(min(m) for m in scored)
-    lags.sort()
-    offset = lags[len(lags) // 2] if lags else 0.0
+    # The window furthest from zero decides: samples dropped or added late in a track move only the windows behind them.
+    offset = max(lags, key=abs) if lags else 0.0
+    # A track that starts later in its file than the copy does in its own (a copy made alone starts at its
+    # file's start) reads as shifted by that much in every label window. That is not an offset: take it out.
+    a, b = _starts(source, src), _starts(output, dst)
+    moved = 1000.0 * ((a[0] - a[2]) - (b[0] - b[2])) if a and b else 0.0
+    labels = sorted(x + moved for x in labels)
+    label = labels[len(labels) // 2] if labels else 0.0
     problems = []
     if mean < MOS_MIN_MEAN:
         problems.append(f"score {mean:.2f} is below {MOS_MIN_MEAN:g}")
@@ -162,9 +227,14 @@ def check_opus(source: str, output: str, pos: int, channels: int, duration: floa
         problems.append(f"level differs by {level_diff:.1f} dB")
     if abs(offset) > SYNC_MAX_MS:
         problems.append(f"offset {offset:.2f} ms exceeds {SYNC_MAX_MS:g} ms")
-    summary = f"score {mean:.2f} (worst window {worst:.2f}), level within {level_diff:.1f} dB, offset {offset:.2f} ms"
+    if abs(label) > LABEL_MAX_MS:
+        problems.append(f"time labels differ by {label:.2f} ms, more than {LABEL_MAX_MS:g} ms")
+    summary = (f"score {mean:.2f} (worst window {worst:.2f}), level within {level_diff:.1f} dB, offset {offset:.2f} ms"
+               + (f", time labels within {abs(label):.1f} ms" if labels else ""))
     return {"ok": not problems, "detail": "; ".join(problems) if problems else summary,
-            "mos_mean": round(mean, 3), "mos_worst": round(worst, 3), "level_db": round(level_diff, 2), "offset_ms": round(offset, 2)}
+            "mos_mean": round(mean, 3), "mos_worst": round(worst, 3), "level_db": round(level_diff, 2), "offset_ms": round(offset, 2),
+            "offsets_ms": [round(x, 2) for x in lags], "label_ms": round(label, 2), "labels_ms": [round(x, 2) for x in labels],
+            "label_shift_ms": round(moved, 2)}
 
 
 def check(action: str, source: str, output: str, pos: int, channels: int, duration: float,
