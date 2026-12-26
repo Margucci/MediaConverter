@@ -33,7 +33,7 @@ positions it as a Tdarr alternative fitted to their own needs.
    as few releases as possible. A push to `develop` or `main` builds and publishes an image, so work in
    progress lives on another branch until a build is approved.
 3. **Tune from measurements.** A threshold, margin or default is changed because data from the owner's
-   real files says so, and the change names that data (docs/tuning.md). Learned data must not change
+   real files says so, and the change names that data (docs/tuning.md). Learned quality settings must not change
    quality margins on its own until the owner's data confirms the pattern.
 4. **Never weaken a test to make it pass.** No skipped, disabled or loosened test without the owner's word.
 5. **Say what was and was not tested.** Most GPU paths cannot be run in CI. Each release states plainly
@@ -102,8 +102,8 @@ Release checklist:
   which also checks each value. Do not merge request data into settings any other way.
 - The sign-in gate reads `request.scope["path"]`, the path the router matches. Access decisions do not
   use `request.url`.
-- User-supplied paths are checked with `api.checked()` (inside the media folders, resolved through links)
-  before anything touches them. Commands are run as argument lists, never through a shell.
+- User-supplied library paths are checked with `api.checked()` (inside the media folders, resolved through
+  links) before anything touches them. Commands are run as argument lists, never through a shell.
 - Never drop single frames with a `select` filter when measuring VMAF: the motion part of the score
   needs each scored frame's true neighbour. Wider spacing keeps groups of three neighbouring frames and
   lets libvmaf score the middle one (`quality.group_select`, `n_subsample=3`); both inputs must get the
@@ -193,6 +193,22 @@ Release checklist:
   permission: the routes behind them follow the roles as before.
 - A player request that a newer one has overtaken ends with `compare.OVERTAKEN` (409), without a
   warning and without trying another way; only the newest request of a session may start processes.
+- **Removing a file on request or by age happens in `vc/storage.py` and nowhere else.** A delete stays
+  inside a location whose role is "storage" (`vc/locations.py`) and never touches a path that is a
+  library folder, lies in one or holds one; the one exception is a job's own original in the backup
+  folder (`delete_original`). A path is resolved through links up to its last part and that part is
+  removed as what it is. The clean-up deletes only rows of the `backups` table that still match the
+  file and whose converted file is in place. `restore` removes nothing before the original is whole in
+  the library. Every removal is logged. Keep each of these when changing the module; each has a test.
+- A test that asks the app to delete must point only at folders the test created (pytest's `tmp_path`,
+  `tempfile.mkdtemp`). Never name a system path in such a request, not even to prove it is refused:
+  the local runs are root.
+- `config.MEDIA_ROOTS` is the one list of library folders. It is changed in place by `locations.apply`
+  (start-up, a role change, a factory reset). Never rebind it, and read it at the time of use.
+- A path in a location that is not library is checked with `api.located()`; `api.checked()` stays the
+  check for anything that is converted, watched or analyzed.
+- A setting whose change would start deleting files needs a confirmation flag on `PUT /api/settings`
+  (`confirm_no_backup`, `confirm_cleanup`) and a line in the settings import's list of changes.
 - All database access goes through `Database._exec`, which reads every row before it releases the
   connection's lock, or happens inside `with db._lock`. Never hand a live sqlite cursor to code that
   runs outside the lock: all threads share one connection and its statement cache.

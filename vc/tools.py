@@ -272,6 +272,7 @@ class ErrorLines:
         self.lines: list[tuple[float, str]] = []
         self.total = 0
         self.position = 0.0   # media seconds reached, from ffmpeg's progress
+        self.frames = 0       # pictures written so far
         self._keep = keep
         self._tail: list[str] = []
 
@@ -352,13 +353,17 @@ class _Watch:
 
 
 def run_ffmpeg(args: list[str], duration: float = 0.0, on_progress=None, cancel=None, binary: str | None = None,
-               errors: ErrorLines | None = None, scoring: bool = False, frames: int = 0) -> dict:
+               errors: ErrorLines | None = None, scoring: bool = False, frames: int = 0, rate: float = 0.0) -> dict:
     """Run ffmpeg with machine-readable progress. Returns {"frames": frames written, "stalls": times it was restarted}.
 
     on_progress(fraction, fps, speed) is called about once a second. The fraction is the output's
     time over `duration`, or, when `frames` says how many frames the run will write, the frames
     written over that number. Give `frames` whenever the output's clock is not the file's own
     (scoring retimes its frames, and a spaced pass writes only the frames it keeps).
+    Give `rate`, the source's frames per second, for a run that writes the source's own pictures
+    beside other tracks: the position and the speed are then taken from the pictures written.
+    ffmpeg's own clock and speed follow the track that is furthest behind, and a subtitle track
+    that has not had a line yet holds them at nothing for the whole run.
     cancel is a threading.Event; when set the process is terminated and Cancelled raised.
     errors, when given, collects every error-level line, also from a run that succeeds.
     scoring marks quality scoring, which stays off the CPUs reserved for the encoder (vc/cpu.py).
@@ -367,7 +372,7 @@ def run_ffmpeg(args: list[str], duration: float = 0.0, on_progress=None, cancel=
     """
     for attempt in (1, 2):
         try:
-            result = _ffmpeg_once(args, duration, on_progress, cancel, binary, errors, scoring, frames)
+            result = _ffmpeg_once(args, duration, on_progress, cancel, binary, errors, scoring, frames, rate)
             result["stalls"] = attempt - 1
             return result
         except Stalled as exc:
@@ -380,7 +385,7 @@ def run_ffmpeg(args: list[str], duration: float = 0.0, on_progress=None, cancel=
 
 
 def _ffmpeg_once(args: list[str], duration: float, on_progress, cancel, binary: str | None, errors: ErrorLines | None,
-                 scoring: bool = False, expected: int = 0) -> dict:
+                 scoring: bool = False, expected: int = 0, rate: float = 0.0) -> dict:
     cmd = [binary or FFMPEG, "-hide_banner", "-nostdin", "-y", "-v", "error", "-nostats", "-progress", "pipe:1", *args]
     with tempfile.TemporaryFile(mode="w+", errors="replace") as err:
         proc = spawn(cmd, scoring=scoring, cancel=cancel, stdout=subprocess.PIPE, stderr=subprocess.PIPE if errors is not None else err,
@@ -408,8 +413,12 @@ def _ffmpeg_once(args: list[str], duration: float, on_progress, cancel, binary: 
                     frames = int(_float(value))
                 elif key in ("out_time_us", "out_time_ms"):
                     seconds = _float(value) / 1_000_000
-                    if errors is not None and seconds > 0:
-                        errors.position = seconds
+                    if rate > 0:  # by the pictures written, see run_ffmpeg()
+                        seconds, speed = frames / rate, fps / rate
+                    if errors is not None:
+                        errors.frames = frames
+                        if seconds > 0:
+                            errors.position = seconds
                     if on_progress and expected > 0:
                         on_progress(max(0.0, min(1.0, frames / expected)), fps, speed)
                     elif on_progress and duration > 0:

@@ -6,6 +6,7 @@ import math
 import os
 import re
 import shutil
+import sqlite3
 import time
 from contextlib import contextmanager
 from dataclasses import replace
@@ -458,6 +459,10 @@ class Pipeline:
                              reason="cannot be copied into a Matroska file as it is: decoded and packed as FLAC")
         if audio_note:
             self.detail["audio_note"] = audio_note
+        # What the plan sets out to re-encode for a saving, so the Audio line can be corrected when a check undoes it.
+        self._audio_wanted = {a["position"] for a in plan if a["action"] != "copy" and not a.get("fix")}
+        self._audio_size = info.size
+        self._audio_hoped = 100.0 * sum(int(a.get("saved_bytes") or 0) for a in plan if a["position"] in self._audio_wanted) / max(1, info.size)
         est = audio.estimate(info)
         self.detail["audio_estimate"] = est
         self.detail["audio_offer"] = s["audio_mode"] == "copy" and est["transparent"]["saved_pct"] >= s["audio_offer_pct"]
@@ -744,6 +749,26 @@ class Pipeline:
     def _show_audio_plan(self, plan: list[dict]) -> None:
         self.detail["audio_plan"] = [{k: a.get(k) for k in ("position", "codec", "title", "action", "reason", "saved_bytes", "check")}
                                      for a in plan]
+        # The Audio line says what was done. It was written when the plan was made; a track that a check
+        # turned back to a copy since then must not stay in it as re-encoded with its saving.
+        wanted = getattr(self, "_audio_wanted", None)
+        if not wanted:
+            return
+        done = [a for a in plan if a["position"] in wanted and a["action"] != "copy"]
+        if len(done) == len(wanted):
+            return
+        n, size = len(wanted), max(1, getattr(self, "_audio_size", 0))
+        lead = "Automatic: " if str(self.detail.get("audio_note", "")).startswith("Automatic") else ""
+        if not done:
+            which = "it was" if n == 1 else "both were" if n == 2 else f"all {n} were"
+            self.detail["audio_note"] = (f"{lead}{n} lossless track{'' if n == 1 else 's'} {'was' if n == 1 else 'were'} to be re-encoded "
+                                         f"(about {self._audio_hoped:.1f}% of the file), but {which} turned down by the audio check. "
+                                         f"The original track{'' if n == 1 else 's'} {'was' if n == 1 else 'were'} kept and nothing was saved on audio.")
+        else:
+            pct = 100.0 * sum(int(a.get("saved_bytes") or 0) for a in done) / size
+            left = n - len(done)
+            self.detail["audio_note"] = (f"{lead}{len(done)} of {n} lossless tracks re-encoded, saving about {pct:.1f}% of the file. "
+                                         f"{left} {'was' if left == 1 else 'were'} turned down by the audio check and kept the original track.")
 
     @staticmethod
     def _audio_label(act: dict) -> str:
@@ -810,6 +835,7 @@ class Pipeline:
                         if os.path.exists(path):
                             os.remove(path)
                 act["check"] = {k: v for k, v in result.items() if k != "ok"}
+                self._log_audio_check(pos, label, result)
                 if not result["ok"]:
                     self._reject_audio(info, act, result["detail"])
                     continue
@@ -847,11 +873,16 @@ class Pipeline:
         """
         began = time.time()
         self._audio_rows = [r for r in self._audio_rows if "kept" in r["detail"]]
-        again = []
-        for act in (a for a in plan if a["action"] != "copy"):
+        again, late = [], []
+        for act in [a for a in plan if a["action"] != "copy"]:
             pos, label = act["position"], self._audio_label(act)
             seen = self._digest(self._audio_stats.get(pos, ""))
             if act.get("packets") and seen == act["packets"]:
+                moved = self._audio_start_moved(info, act)
+                if moved:
+                    self._reject_audio(info, act, moved)
+                    late.append(act)
+                    continue
                 count = int(seen.split(":", 1)[0])
                 self._audio_rows.append({"name": f"audio track {pos + 1} {label}", "ok": True,
                                          "detail": f"{act.get('checked', 'passed')}; measured before the encode, and the track in the output "
@@ -861,10 +892,38 @@ class Pipeline:
         for path in self._audio_stats.values():
             if os.path.exists(path):
                 os.remove(path)
+        if late:
+            self._show_audio_plan(plan)
+            self._restore_audio(info, {a["position"] for a in late}, len(plan))
         if again:
             with self._step("audio_check", tracks=len(again), when="after the encode"):
                 self._check_audio(info, plan, again)
         return time.time() - began
+
+    def _log_audio_check(self, pos: int, label: str, result: dict) -> None:
+        """Every reading of an audio check goes to the log, so an export can explain a track that was turned down."""
+        if "offsets_ms" in result:
+            log.info("Job %d: audio track %d %s check %s: %s. Sound by sample count %s ms; time labels %s ms (start difference of %s ms taken out)",
+                     self.job["id"], pos + 1, label, "passed" if result["ok"] else "FAILED", result["detail"],
+                     result["offsets_ms"], result["labels_ms"], result["label_shift_ms"])
+        else:
+            log.info("Job %d: audio track %d %s check %s: %s", self.job["id"], pos + 1, label, "passed" if result["ok"] else "FAILED", result["detail"])
+
+    def _audio_start_moved(self, info: MediaInfo, act: dict) -> str:
+        """Where a converted track starts in the finished file, against where it started in the source. "" when it is in place.
+
+        The check before the encode compares the sound of a track encoded alone. Only the finished file can say
+        whether the track still starts where it did against the picture.
+        """
+        pos = act["position"]
+        ms = audiocheck.start_moved(info.path, f"0:{info.audio[pos].index}", self.temp_out, f"0:a:{pos}")
+        if ms is None:
+            return ""
+        if isinstance(act.get("check"), dict):
+            act["check"]["start_ms"] = round(ms, 2)
+        if abs(ms) > audiocheck.START_MAX_MS:
+            return f"the track starts {abs(ms):.1f} ms {'later' if ms > 0 else 'earlier'} in the finished file, more than {audiocheck.START_MAX_MS:g} ms"
+        return ""
 
     def _search(self, encoder: str, samples: list[quality.Sample], info: MediaInfo, animation: bool, budget: float | None = None,
                 hint: int | None = None, place: tuple[int, int] = (0, 1)):
@@ -1181,10 +1240,12 @@ class Pipeline:
             result = audiocheck.check(act["action"], info.path, self.temp_out, pos, stream.channels, info.duration,
                                       source_stream=f"0:{stream.index}", decoded_lossy=bool(act.get("fix")))
             act["check"] = {k: v for k, v in result.items() if k != "ok"}
-            if result["ok"]:
+            self._log_audio_check(pos, label, result)
+            moved = self._audio_start_moved(info, act) if result["ok"] else ""
+            if result["ok"] and not moved:
                 self._audio_rows.append({"name": f"audio track {pos + 1} {label}", "ok": True, "detail": result["detail"]})
             else:
-                self._reject_audio(info, act, result["detail"])
+                self._reject_audio(info, act, moved or result["detail"])
                 failed.append(act)
         self._show_audio_plan(plan)
         if failed:
@@ -1526,15 +1587,19 @@ class Pipeline:
         self._audio_stats = {a["position"]: os.path.join(self.workdir, f"audio_{a['position']}_encoded.packets")
                              for a in plan if a["action"] != "copy" and a.get("packets")}
 
+        # The bar, the time left and "how far did it get" count the pictures written, not ffmpeg's clock: that
+        # clock follows the track furthest behind, and a subtitle track with no line yet holds it at nothing.
+        count = dict(frames=self._decoded_frames or info.frames or 0, rate=info.fps or 0.0)
+
         def encode(va) -> tuple[dict, ErrorLines]:
             errors = ErrorLines()
             try:
                 return run_ffmpeg(command(self._extra_stats, va), duration=info.duration, on_progress=self._stage_progress,
-                                  cancel=self.cancel, errors=errors), errors
+                                  cancel=self.cancel, errors=errors, **count), errors
             except Stalled:
                 raise
             except ToolError as exc:
-                if not self._extra_stats or errors.position > 0 or info.gpu_frames:
+                if not self._extra_stats or errors.position > 0 or errors.frames > 0 or info.gpu_frames:
                     raise
                 # It failed before the first picture: perhaps this ffmpeg build refuses the extra figures. Once more without them.
                 log.warning("Job %d: the encode failed at once with the bitrate figures switched on (%s); trying without them",
@@ -1542,7 +1607,7 @@ class Pipeline:
                 self._extra_stats = False
                 errors = ErrorLines()
                 return run_ffmpeg(command(False, va), duration=info.duration, on_progress=self._stage_progress,
-                                  cancel=self.cancel, errors=errors), errors
+                                  cancel=self.cancel, errors=errors, **count), errors
 
         va = video_args(cand, q, info, measuring=self.measuring)
         try:
@@ -1661,6 +1726,23 @@ class Pipeline:
                            message=f"Verified, {100 * (1 - out_size / info.size):.0f}% smaller", detail=self.detail,
                            finished=time.time())
 
+    def _backup_as_set_now(self) -> None:
+        """Use the backup folder as Settings has it at this moment, not as it was when this file started.
+
+        A job copies the settings when it starts and can run for hours. A backup folder chosen in that time
+        must be used, or the original is deleted although a folder is set. Of the two values a named folder
+        always wins: the folder set now, otherwise the one the job started with.
+        """
+        if self.test or self.s["output_mode"] != "replace":
+            return
+        try:
+            now = str(self.db.settings().get("backup_dir") or "").strip()
+        except Exception:
+            return
+        if now and now != self.s["backup_dir"]:
+            log.info("Job %s: the backup folder was changed while the file was in work; using the folder set now", self.job["id"])
+            self.s["backup_dir"] = now
+
     def _place(self, src: str, dest: str) -> None:
         """Move the finished temp file to its destination: the output folder, or over the original."""
         try:
@@ -1674,6 +1756,7 @@ class Pipeline:
             os.chown(self.temp_out, st.st_uid, st.st_gid)
         except OSError:
             pass
+        self._backup_as_set_now()
         self._check_places()  # again, now: the folder may have gone or the name been taken while this file was in work
         # Where the original is afterwards, for the side-by-side player (compare.pair): "" when it was not kept.
         if self.s["output_mode"] == "replace":
@@ -1697,6 +1780,14 @@ class Pipeline:
                     shutil.move(target, src)  # the new file could not take its place: the original goes back
                     raise
                 self.detail["original"] = {"replaced": True, "path": target}
+                # The record of what the app itself backed up: only these are ever cleaned up by age (vc/storage.py).
+                # The files are in place by now, so a record that cannot be written must not fail the job:
+                # without it the backup is simply never cleaned up by age.
+                try:
+                    self.db.backup_put(target, src, dest, self.job["id"])
+                except sqlite3.Error as exc:
+                    log.warning("Job %d: the backup %s could not be noted for the automatic clean-up (%s); it is kept until deleted by hand",
+                                self.job["id"], quote(target), exc)
             else:
                 os.replace(self.temp_out, dest)  # atomic when the name is unchanged
                 if os.path.abspath(dest) != os.path.abspath(src):

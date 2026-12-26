@@ -161,8 +161,11 @@ def test_a_conversion_records_where_the_original_went(place, mode, backup_set, r
     p.job = {"id": 1, "path": src, "root": str(media), "source_size": st.st_size, "source_mtime": st.st_mtime, "options": {}}
     p.s = {"output_mode": mode, "output_dir": str(out), "backup_dir": str(backup) if backup_set else ""}
     p.temp_out, p.detail, p.test, p.keep = temp, {}, False, False
-    p.db = SimpleNamespace(ledger_row=lambda path: None, earlier_twins=lambda job_id, folder, stem: [])  # the places are checked again before the move
+    noted = []
+    p.db = SimpleNamespace(ledger_row=lambda path: None, earlier_twins=lambda job_id, folder, stem: [],  # the places are checked again before the move
+                           backup_put=lambda *row: noted.append(row))
     p._place(src, dest)
     kept = str(backup / "Night Train" / "e01.avi")
     assert p.detail["original"] == {"replaced": replaced, "path": src if not replaced else kept if backup_set else ""}
     assert os.path.getsize(dest) == 1200 and os.path.exists(src) == (not replaced) and os.path.exists(kept) == backup_set
+    assert noted == ([(kept, src, dest, 1)] if backup_set else []), "only a backup the app made is noted for the clean-up"

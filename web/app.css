@@ -421,3 +421,21 @@ details.fold[open]{padding-bottom:12px}
   .fpanel{overflow-x:hidden}
 }
 .warnline{color:var(--bad);font-weight:600;margin:10px 0}
+
+/* A standing warning above a page: stays while its cause does */
+.notice{padding:10px 14px;border:1px solid currentColor;border-radius:6px;background:var(--panel);line-height:1.5;text-transform:none;letter-spacing:0;font-weight:400;font-size:14px;white-space:normal}
+.notice b{font-weight:700}
+.notice a{color:inherit;text-decoration:underline}
+/* A link that looks like a button (a download), and a button that removes something for good. */
+a.btn{display:inline-flex;align-items:center;justify-content:center;text-decoration:none;box-sizing:border-box}
+a.btn:hover{border-color:var(--accent-hover);color:var(--accent-hover)}
+a.btn.quiet{border-color:var(--border);color:var(--sec)}
+a.btn.small{min-height:32px;padding:0 10px;font-size:12px}
+.dhead .dacts a.btn{flex:0 1 auto;white-space:normal;line-height:1.2;padding-top:4px;padding-bottom:4px}
+button.danger,button.quiet.danger{border-color:var(--bad);color:var(--bad)}
+button.solid.danger{background:var(--bad);border-color:var(--bad);color:var(--panel)}
+button.danger:hover{border-color:var(--bad);color:var(--bad);filter:brightness(1.15)}
+/* The Library page's location selector, top left. */
+.locbar{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;min-width:0}
+.locbar select{min-width:220px;max-width:100%}
+.notice .actions button{min-height:30px}

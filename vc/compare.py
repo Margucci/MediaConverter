@@ -45,6 +45,8 @@ MATRICES = {"bt709": "bt709", "smpte170m": "bt601", "bt470bg": "bt601", "bt2020n
 TAGS = {"bt709": "bt709", "bt601": "smpte170m", "bt2020": "bt2020nc"}   # what the stream is labelled, so play and pause agree
 
 NOT_KEPT = "The original was not kept when this file was converted."
+DELETED = "The original was deleted from the backup folder, so there is nothing left to compare with."
+RESTORED = "The original was put back in the library and the converted file removed, so there is nothing left to compare."
 NO_ENCODE = "No full encode exists for this test, so there is nothing to play."
 TEST_DELETED = "Tests delete their output unless the list was imported with 'keep the finished files'."
 OVERTAKEN = "Overtaken by a newer request."
@@ -104,6 +106,10 @@ def pair(job: dict, settings: dict) -> dict:
             if os.path.realpath(job["path"]) == os.path.realpath(optimized) or not os.path.exists(job["path"]):
                 return no(OLDER)
             original = job["path"]
+        elif placed.get("restored"):
+            return no(RESTORED)
+        elif placed.get("deleted"):
+            return no(DELETED)
         elif not placed.get("path"):
             return no(NOT_KEPT)
         else:
@@ -337,6 +343,12 @@ class Player:
             return True, ""
         except Exception as exc:  # any failure leaves the CPU path in use
             return False, f"the GPU stream test failed: {hardware._last_line(exc)}"
+
+    def files(self) -> set[str]:
+        """The two files the open page plays: they are not deleted or moved while it holds them."""
+        with self._lock:
+            view = self._view
+        return {view["src"]["path"], view["out"]["path"]} if view else set()
 
     # the routes' work
     def _ready(self, job: dict, settings: dict) -> dict:

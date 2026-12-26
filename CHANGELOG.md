@@ -3,6 +3,123 @@
 All notable changes are recorded here. Versions follow [Semantic Versioning](https://semver.org/).
 The version number lives in the `VERSION` file and is shown in the web UI under About and Settings.
 
+## [0.13.0] - 2026-12-26
+
+### Highlights
+- **Storage locations with a role each.** The Library page has a location selector at the top left that
+  lists every folder mounted into the container. A location is a *media library* (converted, watched,
+  health checked, counted; nothing is deleted on request) or *storage* (browsed, downloaded and deleted;
+  never scanned or converted). A newly mounted location can only be browsed until an Admin says which it
+  is: the app does not guess.
+- **Originals can be managed from the app.** Storage is browsed with folder sizes and totals; an Admin
+  deletes ticked files after a confirmation that states the count and size. A finished conversion's
+  details offer Download original, Restore original and Delete original while its original is in the
+  backup folder. Restore copies the original back before anything is removed.
+- **Automatic backup clean-up and low space protection**, both off by default: originals the app backed
+  up can be deleted a set number of days later, and the queue can hold new files while free space is
+  below a limit.
+- **Opus audio is no longer turned down for time labels.** The audio check compares the sound itself by
+  sample count; a correct re-encode reads 0 ms. Time labels and the track's start against the picture are
+  judged on their own. The Audio line in the details says what was really done.
+- **Factory reset** (Settings, System): clears what the app has recorded and been told, never a media
+  file, a backup or an output.
+- **Library and Statistics.** Select-all box, the open folder is read again every 5 seconds, "Add
+  selected" skips a file that is gone, the ring legends show file counts ("27% (7,564)"), and an encode's
+  progress is counted in video frames.
+
+### Upgrade notes
+- **This is the first version that deletes files on request or by age.** Deleting is for Admins, asks
+  first, and stays inside locations with the role Storage and the backup folder. The automatic clean-up
+  is off until a number of days is set under Settings > Storage, and it asks before it is turned on.
+- **Nothing changes for an existing setup by itself.** The media folders named in `VC_MEDIA_ROOTS` are
+  media libraries and the mount that holds the output folder or the backup folder is storage, both
+  without a choice to make. Any further mount shows a notice to Admins until its role is chosen.
+- **To add a location**, add one more line under `volumes:` in the container's configuration and redeploy.
+- "Analysis record" is now called **Files already processed** and "Learned data" **Learned quality
+  settings**. Nothing about either has changed but the name.
+- The "Space saved" panel is gone from the History page; the Statistics page has the same figures.
+- Originals backed up by 0.11.0 and 0.12.0 are noted from the history at the first start, so they can be
+  restored, deleted and cleaned up like new ones. A backup whose history entry was cleared before the
+  update is not known to the app: it is never cleaned up by age and can be deleted in the storage browser.
+
+### Added
+- **Storage locations** (`vc/locations.py`, `GET`/`PUT /api/locations`, Settings > Storage). Locations
+  are the media folders of `VC_MEDIA_ROOTS` and the mount points that hold real storage, without the
+  app's data folder. Roles are stored in the database; `config.MEDIA_ROOTS` stays the one list of library
+  folders and is changed in place when a role changes. A library location cannot be taken out of the
+  library while a watch folder lies in it or its files are queued. A role that is set by itself cannot
+  be changed in the app.
+- **Location selector on the Library page**, with the role and the free space beside it. In storage the
+  list shows every file, each folder with the total below it and the total of the folder shown.
+- **Delete in storage** (`POST /api/storage/delete`, Admins). Without `confirm` it answers with the file
+  count, the size and what it refuses. Refused: anything outside a storage location, anything that is a
+  library folder, lies in one or holds one, the app's own data, the backup or output folder itself, a
+  folder holding the temp file of a running job, a file open in the side-by-side player. A link is
+  removed as a link and never followed. Folders left empty are removed. Every deletion is logged.
+- **Download from storage** (`GET /api/storage/download`, Operators and Admins), sent in pieces with
+  Range support, so a broken download goes on where it stopped.
+- **A conversion's original** (`GET`/`DELETE /api/jobs/{id}/original`, `POST /api/jobs/{id}/restore`).
+  The details window offers the three buttons only while the original is in the backup folder, and says
+  when it was deleted or put back; side by side is then off with the reason.
+- **Restore original** copies the original from the backup folder to a temp file beside its place,
+  checks its size, puts it in place (in one step over the converted file when both have the same name,
+  otherwise onto the free name), removes the converted file, and removes the backup last. At every moment
+  the original exists whole in the backup folder or in the library. The restored file is noted as
+  processed, so a watch folder or a plain add does not convert it again, and its saving is taken out of
+  the statistics. Refused, with nothing changed, when the backup or the converted file is not what the
+  job left, when the name is taken or when the file is queued.
+- **Backup clean-up** (`backup_days`, 0 = never). A table of the originals the app itself moved to the
+  backup folder (`backups`) is the only source: a file is deleted only when it is listed there, older
+  than the days set, still the same size and time, inside the backup folder or a storage location, and
+  its converted file is still in place. Runs hourly. Turning it on or shortening it needs a confirmation
+  that says how many originals would go now; a settings import that does so says it in its list.
+- **Low space protection** (`min_free_gb`, 0 = no limit). No new file starts while the work folder or,
+  by output handling, the media folders and backup folder or the output folder have less free space than
+  the limit. The Queue page shows a warning; the queue goes on by itself.
+- **Factory reset** (`POST /api/factory-reset`, Admins, the word RESET typed). Clears settings, watch
+  folders, queue, history, Test bench results, issues, statistics, the files already processed, the
+  library scan, location roles and logs. Two boxes, both ticked: keep user accounts, keep learned quality
+  settings (kept without file names). Refused while a file is in work. A file the app converted is still
+  recognized by the tag inside it, so none is converted twice.
+- **Select-all box** in the Library list's header: every row shown, so with a name filter only the rows
+  that match.
+- **The open Library folder is read again every 5 seconds** while the page is on screen. Ticks, the name
+  filter and the scroll position stay; a ticked file that is gone is unticked. Every folder opened is
+  read from the storage.
+- **File counts in the Statistics ring legends**, in brackets after the share. With a ring switched to
+  size the share is by size and the count is still files.
+- **Standing warnings on the Queue page**: originals are being deleted (replace mode with no backup
+  folder), the queue is on hold for low space, a new location has no role.
+
+### Changed
+- **Audio check by sample count** (`vc/audiocheck.py`). Comparison windows are cut by counting samples,
+  not by container time, so the reading is the shift of the sound itself; the limit stays 2 ms. The time
+  labels are read from the same decode with the track's start taken out and may differ by up to 10 ms.
+  The track's start against the picture is compared in the finished file (2 ms); a failure there puts the
+  original track back without a new video encode. The log carries every window's reading.
+- **Encode progress and time left are counted in video frames.** ffmpeg's own clock follows the stream
+  furthest behind, so a subtitle track with no line yet held the bar at 0%. The same for a repair.
+- **The backup folder is read again right before an original is replaced.** A folder set while the file
+  was in work is used; a folder named at either moment wins over none.
+- "Add selected" and "Check selected" leave out a file that is no longer there, queue the rest and say
+  how many were left out. Before, the request stopped at the first missing file.
+- The Audio line in a job's details is rewritten after the audio checks, so it no longer says tracks
+  were re-encoded when the check turned them down.
+- Clearer names: "Files already processed" and "Learned quality settings", each with a line that says
+  what it is.
+
+### Removed
+- The "Space saved" panel at the top of the History page.
+
+### Fixed
+- Lossless tracks turned down for an "offset" of 3 to 4 ms that was a difference between two readings of
+  the source's time labels (Matroska blocks that hold several audio frames under one time).
+- A track that starts later than the file's first stream read as shifted by that amount in the audio
+  check.
+- An original deleted although a backup folder had been set while its file was in work.
+- An encode's progress bar at 0% with no time left on files with a quiet subtitle track.
+- "Add selected" queued only the files before the first one that had been renamed or removed.
+
 ## [0.12.0] - 2026-12-26
 
 ### Highlights

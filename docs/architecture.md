@@ -135,6 +135,8 @@ the handles (`Manager.pause`, `resume`, `paused_ids`); the routes are `POST /api
 | `learn.py` | The outcomes table: statistics (also narrowed to one library folder and grouped by folder), learned starting point for the search, expected saving |
 | `catalog.py` | The library as a whole for the Statistics page: the rings grouped from the stored catalog, the record and the queue; the library scan (daily and on request) with its guard for a missing media folder; one file's entry read again after a conversion |
 | `scanner.py` | Finds video files for manual adds and watch folders; leaves out the backup and output folders (`kept_out`) |
+| `locations.py` | Storage locations and their roles: which folders are locations, the role of each (library, storage, none yet), the roles that are set by themselves, and keeping `config.MEDIA_ROOTS` in step |
+| `storage.py` | Everything that removes or moves a file on request or by age: listing storage with sizes, delete, the original of a job (download, delete), Restore original, the backup clean-up, the low space check |
 | `folders.py` | The folders the app writes to: the check of a backup or output folder (exists or can be created, writable, not a media folder, on storage mounted into the container), a file's path below its media folder, a free name for a backup, creating folders with the library folder's mode and owner, and the folder picker's listing |
 | `files.py` | The file list behind the Statistics rings: one row per file from the shared reading of the library, filters, sorting and pages, the choices for the filter menus, and everything known about one file |
 | `telemetry.py` | System utilization history, CPU temperature from the host's sensors, job stage marks for the dashboard timeline |
@@ -160,6 +162,11 @@ the same origin: the request's Origin must match its Host header or a name in `V
 (forwarded-host headers are not consulted). While an account still has a password it must change, or is
 the stand-in account `username`, only the setup step works. Failed sign-ins are slowed per address and,
 after ten in a row, per account from any address (`signin_failures` table); it is a wait, never a lock.
+
+Storage: deleting (`/api/storage/...`), a job's `DELETE .../original` and `POST .../restore`, choosing a
+location's role and the factory reset need Admin. Downloading (`GET /api/storage/download`,
+`GET /api/jobs/<job>/original`) needs Operator, because it hands out a whole media file. Browsing any
+location is open to every role.
 
 The side-by-side player's routes (`/api/compare/<job>/...`) need Operator whatever the method, because
 they start video work; that rule is the first line of `auth.required_role`. They take a job id and never
@@ -231,6 +238,34 @@ drops the video's source, which ends the server's process. Leaving the address c
 - One connection serves every thread (web routes, the queue manager, each job). `Database._exec` runs
   a statement and reads all of its rows under one lock and returns them as a `_Result`; a cursor read
   after the lock is released can be reset by another thread that runs the same SQL.
+
+## Storage locations and removing files
+
+A location is a media folder of `VC_MEDIA_ROOTS` or a mount point with real storage. `locations.listing`
+gives each its role: the given media folders are library and the mount holding the output or backup
+folder is storage, both fixed; any other location has the role an Admin chose (stored under the internal
+value `locations`) or none. `locations.apply` writes the library folders into `config.MEDIA_ROOTS` in
+place, which the scanner, the catalog, the file list and `api.checked` all read.
+
+`GET /api/browse` serves every location: folders and video files in a library, every file with folder
+totals elsewhere (`storage.listing`, folder totals kept for 20 seconds and added up within 2 seconds per
+request). The page offers Convert in a library, Delete and Download in storage, nothing but browsing
+where no role is chosen; the server enforces the same in `api.checked`, `storage._target` and the
+download route.
+
+The table `backups` holds every original the app moved to the backup folder (path, where it was, the
+converted file, size, time, when, job). `Pipeline._place` writes it; versions before 0.13.0 are caught up
+once from the job records (`Database.backfill_backups`). It is what the clean-up reads, and what marks a
+job's original as deleted when its file is removed in the storage browser.
+
+Restore original (`storage.restore`) runs in a thread of its own and reports through
+`storage.original()`, which the details window polls: a large file between two datasets takes minutes.
+The order of its steps is the safety property: copy, check, place, remove the converted file, remove
+the backup.
+
+The queue manager asks `storage.low_space` before it claims a file and keeps the answer in
+`Manager.low_space` for the status the page reads. It runs `storage.clean_up` once an hour when
+`backup_days` is above 0.
 
 ## Web UI (`web/`)
 

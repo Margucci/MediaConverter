@@ -208,5 +208,7 @@ def compare(source: MediaInfo, output_path: str, depth: str = "quick", cancel=No
 def repair(info: MediaInfo, out: str, depth: str = "quick", cancel=None, on_progress=None) -> list[dict]:
     """Write the repaired file to `out` and return the checks it went through. The caller decides what replaces what."""
     os.makedirs(os.path.dirname(out), exist_ok=True)
-    run_ffmpeg(remux_args(info, out), duration=info.duration, on_progress=on_progress, cancel=cancel)
+    # By the pictures copied: ffmpeg's clock stands still while a subtitle track has no line yet (see run_ffmpeg).
+    run_ffmpeg(remux_args(info, out), duration=info.duration, on_progress=on_progress, cancel=cancel,
+               frames=info.frames or 0, rate=info.fps or 0.0)
     return compare(info, out, depth, cancel)

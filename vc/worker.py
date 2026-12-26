@@ -5,7 +5,7 @@ import datetime as dt
 import threading
 import time
 
-from . import catalog, config, learn, scanner
+from . import catalog, config, learn, locations, scanner, storage
 from .log import log
 from .pipeline import Failed, HealthCheck, Pipeline, Skip, check_supported, purge_leftovers
 from .probe import probe
@@ -15,6 +15,7 @@ from .tools import Cancelled, Work
 # verification. One file encodes and one is verified at a time; a stage pauses when the line after
 # it is full. Set by the owner on 2026-12-23 ("5 in each queue").
 ENCODE_QUEUE = 5
+CLEAN_EVERY = 3600        # seconds between two clean-ups of old backups (only when the setting is on)
 VERIFY_QUEUE = 5
 
 # Settings that decide whether a waiting file would be skipped outright. A change makes the queue look again.
@@ -63,6 +64,8 @@ class Manager:
         self._encode_line: list[int] = []               # jobs waiting for the encoder, first in line first
         self._verify_line: list[int] = []               # finished encodes waiting to be verified
         self._thread: threading.Thread | None = None
+        self.low_space: dict | None = None              # the place that is below the free space limit, while no new file starts
+        self.player_files = lambda: ()                  # set by the app: the files open in the side-by-side player
 
     def start(self) -> None:
         try:
@@ -78,6 +81,12 @@ class Manager:
                 log.info("Startup: carried %d earlier result(s) into Statistics", carried)
         except Exception:
             log.exception("Earlier results could not be carried into Statistics")
+        try:
+            noted = self.db.backfill_backups()
+            if noted:
+                log.info("Startup: noted %d original(s) that earlier versions moved to the backup folder", noted)
+        except Exception:
+            log.exception("Earlier backups could not be noted")
         self.db.requeue_interrupted()
         self._thread = threading.Thread(target=self._loop, name="vc-manager", daemon=True)
         self._thread.start()
@@ -138,15 +147,21 @@ class Manager:
             return list(self._running)
 
     def _loop(self) -> None:
-        last_watch = 0.0
+        last_watch = last_clean = 0.0
         while not self._stop.is_set():
             try:
+                if time.time() - last_clean > CLEAN_EVERY:
+                    last_clean = time.time()
+                    self._clean_backups()
                 if time.time() - last_watch > 30:
                     last_watch = time.time()
                     scanner.scan_due_watches(self.db)
                     if catalog.due(self.db):   # the library is listed once a day for the Statistics page
                         catalog.start_scan(self.db)
                 settings = self.db.settings()
+                if self._short_of_space(settings):
+                    self._stop.wait(1.0)
+                    continue
                 if self._room(settings) and not settings["paused"] and in_schedule(settings):
                     job = self.db.claim_next(settings["queue_order"])
                     if job:
@@ -158,6 +173,26 @@ class Manager:
             except Exception as exc:  # keep the manager alive whatever a single pass does
                 log.exception("Queue manager error: %r", exc)
             self._stop.wait(1.0)
+
+    def _clean_backups(self) -> None:
+        try:
+            settings = self.db.settings()
+            if settings["backup_days"] > 0:
+                storage.clean_up(self.db, settings, locations.listing(self.db, settings), self.player_files())
+        except Exception:
+            log.exception("Backup clean-up failed")
+
+    def _short_of_space(self, settings: dict) -> bool:
+        """Whether a place the app writes to is below the free space limit. No new file starts while it is."""
+        short = storage.low_space(settings)
+        was = self.low_space
+        self.low_space = short
+        if short and not was:
+            log.warning("Low space: %s has %.1f GB free, below the limit of %.0f GB. No new file starts until space is free again.",
+                        short["path"], short["free"] / storage.GIB, short["limit"] / storage.GIB)
+        elif was and not short:
+            log.info("Low space: there is room again; the queue goes on")
+        return bool(short)
 
     def _count(self, *stages: str) -> int:
         return sum(1 for job_id in self._running if self._stage.get(job_id, "search") in stages)

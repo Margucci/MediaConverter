@@ -16,7 +16,11 @@ before it is kept.
   re-encodes a file's lossless audio only when the saving passes a threshold, and never touches Atmos, DTS:X or lossy tracks.
   Re-encoded audio is measured against the source before the video is encoded, and the original track is kept if it fails.
 - Manual queue, watch folders and a schedule window. Analysis runs ahead of the encoder: up to five analyzed files wait to encode, one encodes, up to five wait to be verified, one is verified.
-- Every analyzed file is recorded, so scans never analyze or re-encode the same file twice.
+- Every file the app has looked at is remembered ("Files already processed"), so scans never analyze or re-encode the same file twice.
+- Storage locations: every folder mounted into the container is a media library (converted, never deleted from) or storage (browsed, downloaded, deleted; never converted). A new one can only be browsed until an Admin chooses. The Library page switches between them at the top left.
+- Originals in the backup folder can be downloaded, deleted or put back (Restore original) from a finished conversion's details. Storage is browsed with sizes and totals, and an Admin deletes there after a confirmation.
+- Optional, off by default: delete backed-up originals a set number of days after their backup, and hold the queue while free space is below a limit.
+- Factory reset under Settings > System: clears what the app has recorded and been told, never a media file, a backup or an output.
 - Replace mode is guarded: another file's name is never taken (the job fails and the Issues page lists it), the backup folder is checked before every file and an existing backup is never overwritten, and replacing with no backup folder needs a confirmation. A folder picker sets the output and the backup folder.
 - The Rundown and the History are shown in pages of 10 to 200 entries.
 - Space saved is tracked per file, per library folder and per day.
@@ -30,7 +34,7 @@ before it is kept.
 - Issues page: files whose result points at something the program should handle better, with a count on the tab and an export without file names.
 - Quality levels in half steps where the encoder acts on them, tested on the GPU at start-up and written to the log.
 - Test bench (shown when Development mode is on in Settings > System): scans the chosen folders, builds a test set that covers every combination of source traits, and measures it without changing anything. A pasted [test profile](docs/test-profiles.md) queues a described run: goal, files, settings, several named runs.
-- Settings in a side menu: a short Common page, then Quality details, Files and audio, Hardware, Users and System.
+- Settings in a side menu: a short Common page, then Quality details, Files and audio, Hardware, Storage, Users and System.
 - Live system utilization on the dashboard: CPU temperature, a GPU, encoder and CPU timeline over 2 minutes to 24 hours with job stage markers, VRAM, and memory split into this app, ZFS cache and everything else.
 - Source health: every source is read once before it is converted (Quick check, the default), damaged sources are detected during conversion and left untouched; quick and thorough health checks from the Library; container faults repaired by a verified rebuild without re-encoding.
 - Optional queue order by expected saving.
@@ -61,6 +65,8 @@ before it is kept.
 | Side-by-side player, frame times kept for variable frame rate files (0.10.0) | Frame times confirmed with NVENC on an RTX 3050 (24 files); the player seen working there at 1080p on the GPU. Not confirmed: 2160p files, Safari, Firefox, a reverse proxy |
 | Statistics rings and library scan, 5,000 scored frames for long files, early end of extra samples (0.11.0) | Covered by automated tests and a browser check with a made-up library. The rings and the first scan were seen on a real library of 28,016 files; the 5,000-frame rule and the early end have not yet run on a GPU |
 | Replace-mode guards, folder checks and folder picker, file list behind the rings, pages in the lists, Development mode (0.12.0) | Covered by automated tests and browser checks in headless Chromium with a made-up library. The check for storage mounted into the container is tested with stand-ins only: not yet run in a real container, on real datasets or on a GPU |
+| Storage locations, delete and download in storage, Restore original, backup clean-up, low space protection, factory reset (0.13.0) | Covered by automated tests (also run as an unprivileged user) and browser checks in headless Chromium with made-up files. The list of mounts is read from a stand-in listing in the tests. Not yet run in the real container, on ZFS datasets, or with files of real size |
+| Audio check by sample count (0.13.0) | The cause was confirmed on one real file with three FLAC tracks (all windows read 0 samples off). The new check is covered by automated tests on generated audio. Not yet run as a whole conversion on a GPU |
 | Import list, lowest-scoring moments, progress counted in frames (0.9.0) | Covered by automated tests with CPU encoders and a browser check. Not yet run on a GPU or a real library |
 | Audio check before the encode (0.7.0) | Tested with Opus and FLAC from synthetic audio. Not yet run on real tracks |
 | NVENC preset p5 as default (0.7.0) | Measured on one 1080p file on an RTX 3050 and on samples of 11 files. 2160p speed and AV1 not measured |
@@ -148,14 +154,15 @@ For an Intel or AMD GPU, remove the `deploy:` block from the compose file and un
 |---|---|
 | `/config` | Database and temporary sample files |
 | `/media` | The library. Needs write access for replace mode |
-| `/output` | Destination while output handling is "Write to output folder". A folder below it also serves as the backup folder for originals in replace mode |
+| `/output` | Destination while output handling is "Write to output folder". A folder below it also serves as the backup folder for originals in replace mode. Because it holds one of the two, the app treats this mount as storage: it can be browsed and cleaned up on the Library page |
+| any further path | One more line under `volumes:` adds a location. It appears on the Library page and can only be browsed until an Admin chooses its role (media library or storage) |
 
 ### Environment variables
 
 | Variable | Default | Purpose |
 |---|---|---|
 | `VC_PORT` | `7645` | Web UI and API port |
-| `VC_MEDIA_ROOTS` | `/media` | Colon-separated folders the UI may browse and convert |
+| `VC_MEDIA_ROOTS` | `/media` | Colon-separated folders that are media libraries from the start. Further mounts get their role in the app |
 | `VC_DATA_DIR` | `/config` | Database location |
 | `VC_TEMP_DIR` | `/config/tmp` | Sample and trial encodes |
 | `VC_CONTAINER` | `1` in the image | Says that the app runs in a container, so a backup or output folder on the container's own filesystem is refused. Docker and Podman are also recognized without it |

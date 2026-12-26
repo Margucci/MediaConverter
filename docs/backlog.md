@@ -9,6 +9,16 @@ Nothing is queued. New requests go here with the date; nothing is built until th
 
 ## Next data to collect
 
+From 0.13.0, on the owner's server:
+- That the Library page lists the mounted datasets as locations, with the media folder as library and the
+  output mount as storage, and that a further mount shows the notice to choose its role.
+- One Restore original of a large file between two datasets: that it finishes, how long it takes, and
+  that the details window follows the copy.
+- One conversion with Automatic audio of a file with lossless tracks: the tracks should now pass the
+  audio check, and the log shows each window's reading by sample count and by time label.
+- An encode of a file with a quiet subtitle track: the bar and the time left should move from the start.
+- A download of an original through the owner's reverse proxy, broken off and continued.
+
 From 0.12.0, on the owner's server:
 
 - Replace mode on one MP4 file: the MKV in place, the MP4 in the backup folder under its path below the
@@ -76,7 +86,7 @@ The owner runs the Test bench on their server and exports the results (tests and
   more files before changing the retry.
 - Animation detector: held-frame and grain limits, folder-name allowance.
 - Audio thresholds on real content.
-- Whether learned data may ever adjust quality margins. Not until the owner's data confirms the pattern.
+- Whether the learned quality settings may ever adjust quality margins. Not until the owner's data confirms the pattern.
 
 ## The ffmpeg builds under the checks
 
@@ -114,6 +124,12 @@ The owner runs the Test bench on their server and exports the results (tests and
   for verification. Not chosen; the owner picked the two lines.
 - Keeping finished encodes across a restart. Today a file that waits in a line starts again from analysis.
 - One figure instead of identical encode and measure seconds for the combined sample method.
+- Restore original for Operators. Built for Admins only, like everything that removes a file.
+- A download button for library files. Downloads are offered in storage and for a job's original only.
+- Deleting in a backup folder that lies inside a media folder from the storage browser. Today only the
+  job's own Delete original and the clean-up act there, because the location's role is library.
+- Showing hidden files (names that start with a dot) in the storage browser, so leftovers can be seen.
+- A settings export that carries the roles of locations.
 - A marker file written into the backup folder when it is saved and required before each use. It would
   catch what the folder check cannot see: a dataset that was destroyed or not mounted while an empty
   folder of the same name exists. Not asked for.
