@@ -15,7 +15,7 @@ from pydantic import BaseModel
 
 import threading
 
-from . import __version__, about, audio, audiocheck, auth, catalog, classify, compare, config, folders, hardware, issues, learn, log, scanner, telemetry, testbench, testprofile, tools
+from . import __version__, about, audio, audiocheck, auth, catalog, classify, compare, config, files, folders, hardware, issues, learn, log, scanner, telemetry, testbench, testprofile, tools
 from .db import ACTIVE, FINISHED, Database
 from .probe import probe
 from .worker import Manager
@@ -649,6 +649,71 @@ def statistics(days: int = 30, folder: str = ""):
     """
     folder = folder[:1024]
     return {**learn.statistics(db, max(1, min(days, 3650)), folder, list(config.MEDIA_ROOTS)), "library": catalog.summary(db, folder)}
+
+
+# The file list behind the Statistics rings. A file is named by a key from the list, never by a path: the key is
+# looked up in the same snapshot the rings are counted from (vc/files.py). Reading is open to every role, as the
+# History is; queuing work from a file's panel needs an operator, like every other way of queuing.
+@app.get("/api/library/files")
+def library_files(request: Request, sort: str = "name", down: int = 0, page: int = 1, size: int = files.PAGE):
+    """One page of the library files that fit the filters, with the count and size of all that fit."""
+    want = files.clean(dict(request.query_params))
+    found = files.listing(files.snapshot(db), want, sort, bool(down), page, size)
+    return {**found, "want": want, "scanned_at": db.meta("library_scanned_at", 0.0), "since": db.meta("stats_since", 0.0)}
+
+
+@app.get("/api/library/choices")
+def library_choices():
+    """What the list's filter menus offer."""
+    return {**files.choices(files.snapshot(db)), "folder": catalog.summary(db)["folders"], "status": list(files.STATES)}
+
+
+def _listed(key: str) -> dict:
+    found = files.snapshot(db)["by_key"].get(key) if isinstance(key, str) and len(key) == 24 else None
+    if not found:
+        raise HTTPException(404, "This file is no longer in the library list.")
+    return found
+
+
+@app.get("/api/library/file/{key}")
+def library_file(key: str):
+    """Everything on record about one file of the list."""
+    f = _listed(key)
+    info = files.information(db, f["path"])
+    settings = db.settings()
+    jobs = [{**summary(j), "detail": {**summary(j)["detail"], **{k: j["detail"][k] for k in ("search", "attempts") if k in j["detail"]}}} for j in info["jobs"]]
+    return {"file": {k: v for k, v in f.items() if k != "find"}, "scan": info["catalog"], "record": info["ledger"], "jobs": jobs, "results": info["results"],
+            "issues": [{**i, "label": issues.KINDS.get(i["kind"], i["kind"])} for i in info["issues"]],
+            "present": os.path.isfile(f["path"]),
+            "output": {"mode": settings["output_mode"], "backup": bool(settings["backup_dir"])}}
+
+
+class FileWork(BaseModel):
+    depth: str = "quick"   # for a health check: quick | thorough
+
+
+@app.post("/api/library/file/{key}/convert")
+def library_file_convert(key: str, request: Request):
+    """Queue a conversion of this file, also when it was analyzed before: the owner asked for it by name."""
+    f = _listed(key)
+    result = scanner.enqueue(db, checked(f["path"]), {}, force=True)
+    if not result["added"]:
+        raise HTTPException(409, "This file is already waiting or in work, or it is no longer there.")
+    catalog.forget_cache()
+    log.log.info("Queue request by %s from the file list: 1 file added", request.state.user["username"])
+    return {"added": 1, "mode": db.settings()["output_mode"]}
+
+
+@app.post("/api/library/file/{key}/check")
+def library_file_check(key: str, request: Request, body: FileWork | None = None):
+    """Queue a health check of this file. It reports and changes nothing."""
+    f = _listed(key)
+    depth = "thorough" if body and body.depth == "thorough" else "quick"
+    result = scanner.enqueue(db, checked(f["path"]), {"check_depth": depth, "check_repair": False}, force=True, kind="check")
+    if not result["added"]:
+        raise HTTPException(409, "This file is already waiting or in work, or it is no longer there.")
+    log.log.info("Health check request by %s from the file list: 1 file added", request.state.user["username"])
+    return {"added": 1, "depth": depth}
 
 
 @app.post("/api/statistics/scan")

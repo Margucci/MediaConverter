@@ -147,7 +147,7 @@ function renderHeader() {
   on.textContent = allHeld ? `${held} file${held > 1 ? "s" : ""} paused`
     : active ? `${active} encode${active > 1 ? "s" : ""}${held ? `, ${held} paused` : ""}` : paused ? "Paused" : "Standby";
   document.querySelectorAll(".nav a").forEach((a) => {
-    const current = a.dataset.view === state.view;
+    const current = a.dataset.view === state.view || (state.view === "files" && a.dataset.view === "stats");   // the file list belongs to Statistics
     a.classList.toggle("on", current);
     if (current) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current");
   });
@@ -1461,14 +1461,16 @@ function ring(title, parts, middle, say) {
   const arcs = shown.map((p, i) => {
     const sweep = raw[i] * scale, from = angle + gap / 2, to = angle + sweep - gap / 2;
     angle += sweep;
-    if (shown.length === 1) return svg("circle", { cx: c, cy: c, r, fill: "none", stroke: p.color, "stroke-width": thick }, svg("title", {}, say(p)));
-    return svg("path", { d: `M${at(from)}A${r},${r} 0 ${to - from > Math.PI ? 1 : 0} 1 ${at(to)}`, fill: "none", stroke: p.color, "stroke-width": thick }, svg("title", {}, say(p)));
+    const click = p.open ? { class: "slice", onclick: () => openFiles(p.open) } : {};   // the legend row beside it does the same, also by keyboard
+    if (shown.length === 1) return svg("circle", { cx: c, cy: c, r, fill: "none", stroke: p.color, "stroke-width": thick, ...click }, svg("title", {}, say(p)));
+    return svg("path", { d: `M${at(from)}A${r},${r} 0 ${to - from > Math.PI ? 1 : 0} 1 ${at(to)}`, fill: "none", stroke: p.color, "stroke-width": thick, ...click }, svg("title", {}, say(p)));
   });
   if (!shown.length) arcs.push(svg("circle", { cx: c, cy: c, r, fill: "none", stroke: "var(--line)", "stroke-width": thick }));
   return svg("svg", { viewBox: `0 0 ${size} ${size}`, width: size, height: size, class: "ring", role: "img", "aria-label": `${title}: ${shown.map(say).join("; ") || "nothing yet"}` },
     arcs, svg("text", { x: c, y: c + 4, "text-anchor": "middle", class: "rc" }, middle[0]), svg("text", { x: c, y: c + 20, "text-anchor": "middle", class: "rv" }, middle[1]));
 }
-const share = (value, total) => { const pct = total ? (100 * value) / total : 0; return pct > 0 && pct < 1 ? "<1%" : `${Math.round(pct)}%`; };
+// A part that is not the whole never reads "100%", and a part that is not nothing never reads "0%".
+const share = (value, total) => { const pct = total ? (100 * value) / total : 0; return pct > 0 && pct < 1 ? "<1%" : pct >= 99.5 && value < total ? ">99%" : `${Math.round(pct)}%`; };
 const statsUrl = () => `/statistics?days=${state.statsDays}&folder=${encodeURIComponent(state.statsFolder || "")}`;
 const ago = (ts) => {
   const sec = Math.max(0, Date.now() / 1000 - ts);
@@ -1494,18 +1496,23 @@ function ringCard(title, parts, bySize, extra) {
   return h("section", { class: "panel card" }, h("span", { class: "label" }, title),
     h("div", { class: "cb" },
       ring(title, parts.map((p) => ({ ...p, value: value(p) })), big, say),
-      h("div", { class: "legend" }, parts.filter((p) => p.files > 0 || parts.length <= 5).map((p) => h("div", { title: say(p) },
-        h("i", { style: `background:${p.color}` }), h("span", {}, p.name), h("span", { class: "mono" }, share(value(p), total)))))),
+      h("div", { class: "legend" }, parts.filter((p) => p.files > 0 || parts.length <= 5).map((p) => {
+        const inside = [h("i", { style: `background:${p.color}` }), h("span", {}, p.name), h("span", { class: "mono" }, share(value(p), total))];
+        // The legend row is the real control: a slice under 1% is hard to hit, and a slice cannot be reached by keyboard.
+        return p.open && p.files > 0 ? h("button", { type: "button", class: "lrow", title: `${say(p)}. Show these files.`, onclick: () => openFiles(p.open) }, inside) : h("div", { title: say(p) }, inside);
+      }))),
     extra || null);
 }
-// One card of bars: [{ name, value, text, title, color }].
-function barCard(title, rows, empty) {
+// One card of bars: [{ name, value, text, title, color, open }]. A row with `open` shows its files when clicked. `wide` fills the row of cards.
+function barCard(title, rows, empty, wide) {
   const top = Math.max(...rows.map((r) => r.value), 1);
-  return h("section", { class: "panel card" }, h("span", { class: "label" }, title),
-    rows.length ? h("div", { class: "hb" }, rows.map((r) => h("div", { class: "hbrow", title: r.title || r.name },
-      h("div", { class: "between" }, h("span", { class: "hbname" }, r.name), h("span", { class: "mono" }, r.text)),
-      h("div", { class: "hbar" }, h("i", { style: `width:${Math.max(0, (100 * r.value) / top).toFixed(1)}%${r.color ? `;background:${r.color}` : ""}` })))))
-      : h("div", { class: "empty" }, empty));
+  return h("section", { class: "panel card" + (wide ? " wide" : "") }, h("span", { class: "label" }, title),
+    rows.length ? h("div", { class: "hb" }, rows.map((r) => {
+      const inside = [h("div", { class: "between" }, h("span", { class: "hbname" }, r.name), h("span", { class: "mono" }, r.text)),
+        h("div", { class: "hbar" }, h("i", { style: `width:${Math.max(0, (100 * r.value) / top).toFixed(1)}%${r.color ? `;background:${r.color}` : ""}` }))];
+      return r.open ? h("button", { type: "button", class: "hbrow", title: `${r.title || r.name}. Show these files.`, onclick: () => openFiles(r.open) }, inside)
+        : h("div", { class: "hbrow", title: r.title || r.name }, inside);
+    })) : h("div", { class: "empty" }, empty));
 }
 
 function viewStats() {
@@ -1546,7 +1553,7 @@ function viewStats() {
 
   // The bar: which folder, counted how, and the state of the library scan.
   const scanned = lib.scan.running ? (lib.scan.pool ? `Scanning: ${lib.scan.probed.toLocaleString()} of ${lib.scan.pool.toLocaleString()} new or changed files read.` : "Scanning: listing files.")
-    : lib.scanned_at ? `Last library scan ${ago(lib.scanned_at)}.${lib.left_out ? ` ${lib.left_out} media folder${lib.left_out === 1 ? " was" : "s were"} missing or empty and left out; the files known there stay listed.` : ""}` : lib.files ? "Last library scan: before this update." : "The library has not been scanned yet.";
+    : lib.scanned_at ? `Last library scan ${ago(lib.scanned_at)}${lib.scan_seconds ? `, took ${span(Math.max(1, Math.round(lib.scan_seconds)))}` : ""}.${lib.left_out ? ` ${lib.left_out} media folder${lib.left_out === 1 ? " was" : "s were"} missing or empty and left out; the files known there stay listed.` : ""}` : lib.files ? "Last library scan: before this update." : "The library has not been scanned yet.";
   const bar = h("section", { class: "panel libbar" },
     h("label", { class: "label", for: "stats-folder" }, "Library"),
     h("select", { id: "stats-folder", onchange: guard(async (e) => { state.statsFolder = e.target.value; e.target.blur(); await reload(); }) },
@@ -1556,16 +1563,20 @@ function viewStats() {
     h("div", { class: "sw", role: "group", "aria-label": "Count by" }, [["files", "Files"], ["size", "Size"]].map(([key, name]) =>
       h("button", { class: `quiet small${(state.statsBy || "files") === key ? " on" : ""}`, "aria-pressed": String((state.statsBy || "files") === key), onclick: () => { state.statsBy = key; render(); } }, name))),
     h("span", { class: "msg", style: "flex:1 1 260px" }, `${lib.files.toLocaleString()} video file${lib.files === 1 ? "" : "s"}, ${bytes(lib.bytes)}. ${scanned}`,
-      lib.unread ? ` ${lib.unread.toLocaleString()} could not be read and ${lib.unread === 1 ? "is" : "are"} left out of the rings below the first.` : ""),
+      lib.unread ? [" ", h("button", { type: "button", class: "inlink", title: "Show these files", onclick: () => openFiles({ unread: 1 }) }, `${lib.unread.toLocaleString()} could not be read`),
+        ` and ${lib.unread === 1 ? "is" : "are"} left out of the rings below the first.`] : null),
     scanButton());
 
   const unscanned = !lib.files;
   const libraryRing = (title, key) => (unscanned
     ? h("section", { class: "panel card" }, h("span", { class: "label" }, title), h("div", { class: "empty" }, "Scan the library to fill this."))
-    : ringCard(title, lib.rings[key].map((p) => ({ ...p, color: key === "resolution" && p.slot !== "other" ? `var(--r${p.slot + 1})` : SLOT_COLOR(p.slot) })), bySize));
-  const health = st.health.verdicts.map((v) => ({ name: (HEALTH_LOOK[v.verdict] || [v.verdict])[0], files: v.files, color: (HEALTH_LOOK[v.verdict] || [0, "var(--s-other)"])[1] }));
-  const damaged = st.health.damaged_in_conversion ? h("div", { class: "msg" }, `${st.health.damaged_in_conversion.toLocaleString()} found damaged while converting, original kept.`) : null;
-  const reasons = st.reasons.slice(0, 5).map((r) => ({ name: r.status === "failed" ? `Failed: ${r.category}` : r.category, value: r.files, text: r.files.toLocaleString(), color: r.status === "failed" ? "var(--bad)" : "" }));
+    : ringCard(title, lib.rings[key].map((p) => ({ ...p, open: { [key]: p.name }, color: key === "resolution" && p.slot !== "other" ? `var(--r${p.slot + 1})` : SLOT_COLOR(p.slot) })), bySize));
+  const health = st.health.verdicts.map((v) => ({ name: (HEALTH_LOOK[v.verdict] || [v.verdict])[0], files: v.files, open: { health: v.verdict }, color: (HEALTH_LOOK[v.verdict] || [0, "var(--s-other)"])[1] }));
+  const damaged = [st.health.damaged_in_conversion ? h("div", { class: "msg" }, `${st.health.damaged_in_conversion.toLocaleString()} found damaged while converting, original kept.`) : null,
+    st.health.without_name ? h("div", { class: "msg" }, `${st.health.without_name.toLocaleString()} result${st.health.without_name === 1 ? "" : "s"} from before 0.11.0 ${st.health.without_name === 1 ? "has" : "have"} no file name on record and cannot be listed.`) : null];
+  // A reason opens the files whose latest record says so, decided since the counters were reset. "Other reasons" is not one reason: no click.
+  const reasons = st.reasons.slice(0, 5).map((r) => ({ name: r.status === "failed" ? `Failed: ${r.category}` : r.category, value: r.files, text: r.files.toLocaleString(), color: r.status === "failed" ? "var(--bad)" : "",
+    open: { status: r.status === "failed" ? "failed" : "kept", reason: r.category, since: st.since || "" } }));
   const rest = st.reasons.slice(5).reduce((a, r) => a + r.files, 0);
   if (rest) reasons.push({ name: "Other reasons", value: rest, text: rest.toLocaleString(), color: "var(--s-other)" });
   const folders = st.by_folder.filter((r) => r.converted).slice(0, 6).map((r) => ({ name: r.name === "unknown" ? "(single files)" : short(r.name), title: r.name, value: r.saved_bytes, text: bytes(r.saved_bytes) }));
@@ -1575,7 +1586,8 @@ function viewStats() {
     h("div", { class: "wall" },
       unscanned
         ? h("section", { class: "panel card" }, h("span", { class: "label" }, "Conversions"), h("div", { class: "empty" }, "Scan the library to fill this.", h("div", { style: "margin-top:10px" }, scanButton())))
-        : ringCard("Conversions", lib.status.map((s) => ({ name: LIBRARY_STATE[s.name][0], files: s.files, bytes: s.bytes, color: LIBRARY_STATE[s.name][1] })), bySize),
+        : ringCard("Conversions", lib.status.map((s) => ({ name: LIBRARY_STATE[s.name][0], files: s.files, bytes: s.bytes, open: { status: s.name }, color: LIBRARY_STATE[s.name][1] })), bySize,
+          h("div", { class: "msg" }, "Every library file by what the app's record of analyzed files says about it. Reset counters does not change this ring.")),
       health.length ? ringCard("Health checks", health, false, damaged)
         : h("section", { class: "panel card" }, h("span", { class: "label" }, "Health checks"), h("div", { class: "empty" }, "No health checks have run. Start one from the Library."), damaged),
       h("section", { class: "panel card" },
@@ -1589,7 +1601,7 @@ function viewStats() {
           h("span", { class: "msg" }, `Counted ${since(st.since)}`))),
       libraryRing("Codecs", "codec"), libraryRing("Containers", "container"), libraryRing("Resolutions", "resolution"),
       libraryRing("Dynamic range", "range"), libraryRing("Audio", "audio"),
-      barCard("Space saved by folder", folders, "Nothing converted yet.")),
+      barCard("Space saved by folder", folders, "Nothing converted yet.", true)),
     h("div", { class: "row" },
       h("section", { class: "panel block", style: "flex:2 1 520px;min-width:0" },
         h("div", { class: "between" }, h("span", { class: "label" }, "Space saved per day"),
@@ -2082,8 +2094,287 @@ async function importSettings(e) {
   if (!$("#dialog").open) $("#dialog").showModal();
 }
 
+// ---------- the file list behind the Statistics rings ----------
+// A slice, a legend row, a reason or "could not be read" opens this page with its filter in the address:
+// #files?status=kept&folder=…&codec=…&q=…&sort=size&down=1&page=2&file=<key>. Every filter lives in the address, so
+// Back, reload and a second tab work. The page keeps its elements (as the player does): the 2-second refresh does
+// not redraw it, and only what the address changed is fetched again. A file is named by a key, never by its path.
+const FILE_RINGS = [["codec", "Codec"], ["container", "Container"], ["resolution", "Resolution"], ["range", "Dynamic range"], ["audio", "Audio"]];
+const FILE_SORTS = { name: "file name", directory: "directory", status: "status", codec: "codec", resolution: "resolution", range: "dynamic range", audio: "audio", size: "size" };
+let filesUI = null;
+const filesHash = (params) => {
+  const q = new URLSearchParams();
+  for (const [k, v] of Object.entries(params)) if (v !== "" && v !== null && v !== undefined && v !== false) q.set(k, v);
+  const s = q.toString();
+  return "#files" + (s ? "?" + s : "");
+};
+const openFiles = (params) => { location.hash = filesHash({ folder: state.statsFolder || "", ...params }); };
+const day = (ts) => new Date(ts * 1000).toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
+const healthName = (v) => (HEALTH_LOOK[v] || [v])[0];
+
+function viewFiles() {
+  if (!filesUI) filesUI = buildFiles();
+  filesSync();
+  return [filesUI.root];
+}
+
+function buildFiles() {
+  const u = { els: {}, listKey: null, fileKey: "", list: null, info: null, choices: null, typing: null };
+  const E = u.els;
+  E.crumb = h("div", { class: "fcrumb" });
+  E.filters = h("div", { class: "ffilters" });
+  E.table = h("div", { class: "scroll ftable" });
+  E.foot = h("div", { class: "pager" });
+  E.list = h("section", { class: "panel flist", "aria-label": "Files" }, E.crumb, E.filters, E.table, E.foot);
+  E.panel = h("aside", { class: "panel fpanel", "aria-label": "File information", hidden: true });
+  u.root = h("div", { class: "files" }, E.list, E.panel);
+  u.root.addEventListener("keydown", (e) => { if (e.key === "Escape" && u.fileKey && !["INPUT", "SELECT"].includes(e.target.tagName)) filesSet({ file: "" }, true); });
+  api("/library/choices").then((c) => { if (filesUI === u) { u.choices = c; drawFilesFilters(); } }).catch((e) => toast(e.message));
+  return u;
+}
+
+// Change the address. `keep` leaves the page and the open file as they are (sorting, opening a file); a filter drops both.
+function filesSet(changes, keep, quiet) {
+  const p = new URLSearchParams(state.filesQuery || "");
+  if (!keep) { p.delete("page"); p.delete("file"); }
+  for (const [k, v] of Object.entries(changes)) { if (v === "" || v === null || v === undefined) p.delete(k); else p.set(k, v); }
+  const s = p.toString(), hash = "#files" + (s ? "?" + s : "");
+  if (quiet) { history.replaceState(null, "", hash); state.filesQuery = s; filesSync(); }   // typing: Back does not step through letters
+  else location.hash = hash;
+}
+
+function filesSync() {
+  const u = filesUI, p = new URLSearchParams(state.filesQuery || "");
+  const file = p.get("file") || "";
+  p.delete("file");
+  u.params = p;
+  if (p.get("folder") !== null) state.statsFolder = p.get("folder");   // "Statistics /" leads back with the folder kept
+  const listKey = p.toString();
+  if (listKey !== u.listKey) { u.listKey = listKey; loadFilesList(); }
+  if (file !== u.fileKey) { u.fileKey = file; u.info = null; loadFilesInfo(); }
+  drawFilesFilters(); drawFilesHead(); drawFilesList(); drawFilesPanel();
+}
+
+async function loadFilesList() {
+  const u = filesUI, key = u.listKey;
+  u.loading = true;
+  try {
+    const found = await api("/library/files?" + key);
+    if (filesUI !== u || u.listKey !== key) return;   // overtaken by a newer filter
+    u.list = found;
+  } catch (e) { if (filesUI === u && u.listKey === key) toast(e.message); }
+  if (filesUI !== u || u.listKey !== key) return;
+  u.loading = false;
+  drawFilesHead(); drawFilesList();
+}
+
+async function loadFilesInfo() {
+  const u = filesUI, key = u.fileKey;
+  if (!key) return;
+  try {
+    const found = await api("/library/file/" + encodeURIComponent(key));
+    if (filesUI !== u || u.fileKey !== key) return;
+    u.info = found;
+  } catch (e) {
+    if (filesUI !== u || u.fileKey !== key) return;
+    u.info = { gone: e.message };
+  }
+  drawFilesPanel();
+}
+
+// The filter in words, for the page's title.
+function filesTitle(p) {
+  const said = [];
+  if (p.get("unread")) said.push("Could not be read");
+  if (p.get("status")) said.push((LIBRARY_STATE[p.get("status")] || [p.get("status")])[0] + (p.get("reason") ? `: ${p.get("reason")}` : ""));
+  else if (p.get("reason")) said.push(p.get("reason"));
+  if (p.get("health")) said.push(`Health check: ${healthName(p.get("health"))}`);
+  for (const [ring] of FILE_RINGS) if (p.get(ring)) said.push(p.get(ring) === "Other" ? `Other ${ring === "range" ? "dynamic ranges" : ring === "audio" ? "audio formats" : ring + "s"}` : p.get(ring));
+  if (p.get("q")) said.push(`"${p.get("q")}"`);
+  return said.join(", ") || "All files";
+}
+
+function drawFilesHead() {
+  const u = filesUI, p = u.params, l = u.list;
+  const folder = p.get("folder") || "";
+  u.els.crumb.replaceChildren(
+    h("a", { href: "#stats" }, "Statistics"), h("span", { class: "msg", "aria-hidden": "true" }, " / "),
+    h("h2", {}, filesTitle(p)),
+    h("span", { class: "msg", role: "status" }, l ? `${l.count.toLocaleString()} file${l.count === 1 ? "" : "s"}, ${bytes(l.bytes)}${folder ? ` in ${folder}` : ""}` : "Loading…"),
+    p.get("since") ? h("span", { class: "msg" }, `Decided since the counters were reset (${day(Number(p.get("since")))}). The card on the Statistics page counts results, so a file processed twice counts twice there and once here.`) : null,
+    p.get("health") ? h("span", { class: "msg" }, "Each file is listed with the verdict of its latest check since the counters were reset. A checked file that is not in the library scan is not listed.") : null);
+}
+
+function drawFilesFilters() {
+  const u = filesUI, p = u.params, c = u.choices || {};
+  const box = u.els.filters;
+  if (!u.els.q) {
+    u.els.q = h("input", { id: "ff-q", type: "search", maxlength: 200, placeholder: "For example: season 01", autocomplete: "off",
+      oninput: (e) => { clearTimeout(u.typing); const v = e.target.value; u.typing = setTimeout(() => filesSet({ q: v.trim() }, false, true), 300); } });
+  }
+  if (document.activeElement !== u.els.q) u.els.q.value = p.get("q") || "";
+  const menu = (key, label, options, names) => {
+    const now = p.get(key) || "";
+    const all = now && !options.includes(now) ? [...options, now] : options;   // a value from the address that the library no longer has stays visible
+    return h("div", { class: "field" }, h("label", { for: "ff-" + key, class: "label" }, label),
+      h("select", { id: "ff-" + key, class: now ? "set" : null, onchange: (e) => { e.target.blur(); filesSet(key === "status" ? { status: e.target.value, reason: "", since: "" } : { [key]: e.target.value }); } },
+        h("option", { value: "", selected: !now }, "All"), all.map((v) => h("option", { value: v, selected: v === now }, names ? names(v) : v))));
+  };
+  const short = (path) => path.replace(/\/+$/, "").split("/").pop() || path;
+  const any = [...p.keys()].some((k) => !["sort", "down", "page"].includes(k));
+  const focused = document.activeElement && box.contains(document.activeElement) && document.activeElement.tagName === "SELECT";
+  if (focused) return;   // do not redraw a menu that is open
+  box.replaceChildren(
+    h("div", { class: "field grow" }, h("label", { for: "ff-q", class: "label" }, "Search in name or directory"), u.els.q),
+    menu("folder", "Library folder", c.folder || [], short),
+    menu("status", "Status", c.status || [], (v) => (LIBRARY_STATE[v] || [v])[0]),
+    menu("reason", "Reason", c.reason || []),
+    ...FILE_RINGS.map(([key, label]) => menu(key, label, c[key] || [])),
+    (c.health || []).length || p.get("health") ? menu("health", "Health check", c.health || [], healthName) : null,
+    h("button", { type: "button", class: "quiet small", disabled: !any, onclick: () => { u.els.q.value = ""; location.hash = filesHash({ sort: p.get("sort"), down: p.get("down") }); } }, "Clear filters"));
+}
+
+function drawFilesList() {
+  const u = filesUI, p = u.params, l = u.list, open = !!u.fileKey;
+  u.root.classList.toggle("open", open);
+  const sort = FILE_SORTS[p.get("sort")] ? p.get("sort") : "name", down = p.get("down") === "1";
+  if (!l) { u.els.table.replaceChildren(h("div", { class: "empty" }, "Loading…")); u.els.foot.replaceChildren(); return; }
+  if (!l.library) {
+    u.els.table.replaceChildren(h("div", { class: "empty" }, "The library has not been scanned yet, so there is no list. ",
+      h("div", { style: "margin-top:10px" }, h("button", { need: "operator", class: "quiet", onclick: guard(async () => { await api("/statistics/scan", "POST"); toast("The library scan has started."); location.hash = "#stats"; }) }, "Scan now"))));
+    u.els.foot.replaceChildren(); return;
+  }
+  if (!l.count) {
+    u.els.table.replaceChildren(h("div", { class: "empty" }, "No file fits these filters. ",
+      h("div", { style: "margin-top:10px" }, h("button", { class: "quiet", onclick: () => { u.els.q.value = ""; location.hash = "#files"; } }, "Clear filters"))));
+    u.els.foot.replaceChildren(); return;
+  }
+  const columns = open ? ["name", "directory", "status", "size"] : ["name", "directory", "status", "codec", "resolution", "range", "audio", "size"];
+  const heads = { name: "File name", directory: "Directory", status: "Status", codec: "Codec", resolution: "Resolution", range: "Range", audio: "Audio", size: "Size" };
+  const head = h("tr", {}, columns.map((k) => h("th", { scope: "col", "aria-sort": sort === k ? (down ? "descending" : "ascending") : null },
+    h("button", { type: "button", class: "fsort", title: `Sort by ${FILE_SORTS[k]}`,
+      onclick: () => filesSet({ sort: k === "name" && sort === "name" && down ? "" : k, down: sort === k ? (down ? "" : "1") : k === "size" ? "1" : "", page: "" }, true) },
+      heads[k], sort === k ? h("span", { "aria-hidden": "true" }, down ? " ▼" : " ▲") : null))));
+  const cell = (f, k) => {
+    if (k === "name") return h("td", { class: "name" }, h("button", { type: "button", class: "fname mono", "data-key": f.key, "aria-expanded": String(f.key === u.fileKey),
+      onclick: (e) => { e.stopPropagation(); filesSet({ file: f.key === u.fileKey ? "" : f.key }, true); } }, f.name));
+    if (k === "directory") return h("td", { class: "mono fdir" }, f.directory);
+    if (k === "status") return h("td", {}, h("b", { class: "fstate " + f.status }, LIBRARY_STATE[f.status][0]),
+      f.reason ? h("div", { class: "msg" }, f.reason) : null, !f.read ? h("div", { class: "msg" }, "Header could not be read") : null,
+      f.health ? h("div", { class: "msg" }, `Health check: ${healthName(f.health)}`) : null);
+    if (k === "size") return h("td", { class: "mono", style: "white-space:nowrap" }, bytes(f.size));
+    return h("td", {}, f.read ? f[k] : "–");
+  };
+  const rows = l.files.map((f) => h("tr", { class: f.key === u.fileKey ? "sel" : null, onclick: () => { if (!String(getSelection())) filesSet({ file: f.key }, true); } }, columns.map((k) => cell(f, k))));
+  const at = u.els.table.scrollTop;
+  u.els.table.replaceChildren(h("table", { class: "ftab", style: open ? "min-width:480px" : "min-width:980px" }, h("thead", {}, head), h("tbody", {}, rows)));
+  u.els.table.scrollTop = at;
+  u.els.table.classList.toggle("busy", !!u.loading);
+  const first = (l.page - 1) * l.size + 1, last = Math.min(l.count, l.page * l.size);
+  const step = (label, to, off) => h("button", { type: "button", class: "quiet small", disabled: off, onclick: () => filesSet({ page: to <= 1 ? "" : to }, true) }, label);
+  u.els.foot.replaceChildren(
+    h("span", { class: "msg" }, `Files ${first.toLocaleString()} to ${last.toLocaleString()} of ${l.count.toLocaleString()}, sorted by ${FILE_SORTS[sort]}${down ? ", largest or last first" : ""}`),
+    h("div", { class: "actions" }, step("‹ Previous", l.page - 1, l.page <= 1), h("span", { class: "mono" }, `${l.page.toLocaleString()} of ${l.pages.toLocaleString()}`), step("Next ›", l.page + 1, l.page >= l.pages)));
+}
+
+function drawFilesPanel() {
+  const u = filesUI, panel = u.els.panel, info = u.info;
+  panel.hidden = !u.fileKey;
+  if (!u.fileKey) { panel.replaceChildren(); return; }
+  const close = h("button", { type: "button", class: "quiet small", onclick: () => {
+    const key = u.fileKey; filesSet({ file: "" }, true);
+    setTimeout(() => { const row = u.root.querySelector(`.fname[data-key="${key}"]`); if (row) row.focus(); }, 0);   // back to where the reader was
+  } }, "Close");
+  if (!info) { panel.replaceChildren(h("div", { class: "dhead" }, h("h2", {}, "Loading…"), h("div", { class: "dacts" }, close))); return; }
+  if (info.gone) { panel.replaceChildren(h("div", { class: "dhead" }, h("h2", {}, "File information"), h("div", { class: "dacts" }, close)), h("p", { class: "msg" }, info.gone)); return; }
+  const f = info.file, scan = info.scan, rec = info.record;
+  const reload = async () => { u.listKey = null; u.fileKey = ""; filesSync(); };
+  const inWork = f.status === "waiting" || info.jobs.some((j) => j.status === "queued" || STAGES.includes(j.status));
+  const convert = guard(async () => {
+    const where = info.output.mode === "replace"
+      ? (info.output.backup ? "When every check passes, the new file REPLACES the original. The original is moved to the backup folder." : "When every check passes, the new file REPLACES the original, and the original is DELETED: no backup folder is set.")
+      : "The new file is written to the output folder. The original stays where it is.";
+    if (!confirm(`Convert "${f.name}"?\n\nIt is added to the queue. ${where}`)) return;
+    await api(`/library/file/${f.key}/convert`, "POST");
+    toast("Added to the queue."); await reload();
+  });
+  const check = guard(async () => { await api(`/library/file/${f.key}/check`, "POST", { depth: "quick" }); toast("Health check added to the queue. It reports on the file and changes nothing."); await reload(); });
+  const off = !info.present ? "The file was not found where the scan saw it." : inWork ? "This file is already waiting or in work." : null;
+  const head = h("div", { class: "dhead" },
+    h("h2", { class: "mono", title: f.name }, f.name),
+    h("div", { class: "dacts" },
+      h("button", { need: "operator", type: "button", class: "small", disabled: !!off, title: off || (info.output.mode === "replace" ? "Queue a conversion. The new file will replace the original." : "Queue a conversion into the output folder."), onclick: convert }, info.output.mode === "replace" ? "Convert (replaces original)" : "Convert"),
+      h("button", { need: "operator", type: "button", class: "quiet small", disabled: !!off, title: off || "Queue a quick health check. It reports and changes nothing.", onclick: check }, "Health check"),
+      close),
+    off && can("operator") ? h("div", { class: "msg dnote" }, off) : null);
+  const parts = [head, h("div", { class: "msg mono fpath" }, f.directory)];
+  // 1. Now
+  const look = LIBRARY_STATE[f.status];
+  const live = info.jobs.find((j) => j.kind === "convert" && (j.status === "queued" || STAGES.includes(j.status)));
+  parts.push(h("h3", {}, "Now"), h("div", { class: "fnow" }, h("i", { style: `background:${look[1]}` }), h("b", {}, look[0]),
+    f.status !== "waiting" && rec ? h("span", { class: "msg" }, ` decided ${day(rec.checked)}${rec.version ? ` by version ${rec.version}` : ""}`) : null));
+  if (f.status === "waiting") parts.push(h("p", { class: "msg" }, live ? (live.status === "queued" ? "It stands in the queue." : `In work now: ${live.message || live.status}.`) : "It stands in the queue."));
+  else if (f.status === "new") parts.push(h("p", { class: "msg" }, "The app has not looked at this file yet."));
+  else if (rec && rec.reason) parts.push(h("p", { class: "freason" }, rec.reason));
+  if (!info.present) parts.push(h("p", { class: "msg" }, "The file was not found where the last library scan saw it. It may have been moved, renamed or deleted since."));
+  // 2. From the library scan
+  parts.push(h("h3", {}, "From the library scan"));
+  if (!scan) parts.push(h("p", { class: "msg" }, "Nothing is stored for this file."));
+  else if (!f.read) parts.push(kv([["Size", bytes(scan.size)], ["Last changed", day(scan.mtime)]]), h("p", { class: "msg" }, "The header could not be read, so nothing else is known about this file."));
+  else {
+    const x = scan.facts, t = scan.traits;
+    const range = t.range + (x.hdr === "dv" && x.dv_profile ? ` (profile ${x.dv_profile})` : "");
+    const before = x.converted_by ? `by this app (${x.converted_by})` : t.origin === "transcode" ? `an earlier encode (${x.video_encoder || "encoder not named"})` : "no sign of it";
+    parts.push(kv([["Size", bytes(scan.size)], ["Duration", x.duration ? span(Math.round(x.duration)) : ""], ["Container", t.container], ["Last changed", day(scan.mtime)],
+      ["Video", `${t.codec}, ${x.bit_depth}-bit`], ["Picture", `${x.width}×${x.height}${x.interlaced ? ", interlaced" : ""}`], ["Frame rate", x.fps ? Number(x.fps).toFixed(3).replace(/\.?0+$/, "") : ""], ["Video bitrate", mbps(x.video_bitrate)],
+      ["Dynamic range", range], ["Main audio", t.audio_format === "none" ? "none" : `${t.audio_format}, ${t.channels}`], ["Subtitles", t.subtitles], ["Encoded before", before]]));
+  }
+  // 3. What the app did with it: conversions and health checks, newest first. A result whose job left the History is shown from its figures.
+  const entries = [...info.jobs.map((j) => ({ at: j.finished || j.created, job: j })), ...info.results.map((r) => ({ at: r.finished, result: r }))].sort((a, b) => b.at - a.at);
+  parts.push(h("div", { class: "between", style: "margin-top:18px" }, h("h3", { style: "margin:0" }, "What the app did with it"),
+    entries.length ? h("span", { class: "msg" }, `${entries.length} entr${entries.length === 1 ? "y" : "ies"}, newest first`) : null));
+  if (!entries.length) parts.push(h("p", { class: "msg" }, "Nothing yet: no conversion and no health check of this file is on record."));
+  for (const e of entries) {
+    if (e.job) {
+      const j = e.job, d = j.detail || {};
+      const rows = [];
+      for (const s of d.search || []) {
+        if (s.error) rows.push(["Samples", `${s.config}`, "", "encoder error"]);
+        else for (const t of s.trials || []) rows.push([s.reached_target && t.q === s.q ? "Samples, chosen" : "Samples", `q ${t.q}`, `${t.vmaf} / ${t.p1}`, `${bytes(t.bytes)} of samples`]);
+      }
+      (d.attempts || []).forEach((a, i, all) => rows.push(["Whole file", `q ${a.q}`, a.vmaf ? `${a.vmaf.mean} / ${a.vmaf.p1}` : "", `${bytes(a.size)}${i === all.length - 1 && j.status === "done" ? ", kept" : ", discarded"}`]));
+      parts.push(h("div", { class: "fentry" },
+        h("div", { class: "fwhen" }, h("span", { class: "mono msg" }, day(e.at)), h("b", {}, j.kind === "check" ? "Health check" : "Conversion"), statusCell(j)),
+        j.message ? h("p", { class: "msg" }, j.message) : null,
+        rows.length ? h("div", { class: "scroll" }, h("table", { class: "fsteps" },
+          h("thead", {}, h("tr", {}, ["Step", "Quality", "VMAF / 1% low", "Size"].map((x) => h("th", { scope: "col" }, x)))),
+          h("tbody", {}, rows.slice(-12).map((r) => h("tr", {}, r.map((x, i) => h("td", { class: i ? "mono" : null }, x))))))) : null,
+        h("button", { type: "button", class: "quiet small", onclick: () => showJob(j.id) }, "Full details")));
+    } else {
+      const r = e.result;
+      const what = r.kind === "check" ? `Health check: ${healthName(r.category)}` : r.status === "done" ? "Converted" : r.status === "failed" ? `Failed: ${r.category}` : `Kept as is: ${r.category}`;
+      const figures = r.kind === "convert" && r.status === "done" ? `${bytes(r.source_size)} to ${bytes(r.output_size)}${r.vmaf_mean !== null && r.vmaf_mean !== undefined ? `, VMAF ${r.vmaf_mean} / 1% low ${r.vmaf_p1}` : ""}${r.encoder ? `, ${r.encoder}` : ""}` : "";
+      parts.push(h("div", { class: "fentry" },
+        h("div", { class: "fwhen" }, h("span", { class: "mono msg" }, day(e.at)), h("b", {}, r.kind === "check" ? "Health check" : "Conversion"), h("span", {}, what)),
+        figures ? h("p", { class: "msg" }, figures) : null,
+        h("p", { class: "msg" }, "Its details were removed from History.")));
+    }
+  }
+  // 4. Issues
+  parts.push(h("h3", {}, "Issues"));
+  if (!info.issues.length) parts.push(h("p", { class: "msg" }, "None listed for this file."));
+  else parts.push(h("div", { class: "fissues" }, info.issues.map((i) => h("div", { class: "fentry" },
+    h("div", { class: "fwhen" }, h("span", { class: "mono msg" }, day(i.created)), h("span", { class: "tag" }, i.label),
+      h("span", { class: "msg" }, i.resolved ? "solved by a later run" : i.dismissed ? "dismissed" : "open")),
+    h("p", { class: "msg" }, i.message)))));
+  const at = panel.scrollTop;
+  panel.replaceChildren(...parts.flat().filter(Boolean));
+  panel.scrollTop = at;
+  if (window.matchMedia("(max-width:640px)").matches && !panel.contains(document.activeElement)) close.focus();   // on a phone the panel covers the list
+}
+
 // ---------- routing and refresh ----------
-const VIEWS = { queue: viewQueue, library: viewLibrary, watch: viewWatch, history: viewHistory, stats: viewStats, tests: viewTests, issues: viewIssues, settings: viewSettings, about: viewAbout, compare: viewCompare };
+const VIEWS = { queue: viewQueue, library: viewLibrary, watch: viewWatch, history: viewHistory, stats: viewStats, files: viewFiles, tests: viewTests, issues: viewIssues, settings: viewSettings, about: viewAbout, compare: viewCompare };
 
 function render() {
   renderHeader();
@@ -2095,6 +2386,7 @@ function render() {
   }
   if (state.view === "tests" && state.status && !devMode()) { location.hash = "queue"; return; }   // the Test bench is hidden while Development mode is off
   if (state.view === "compare" && cmp && main.firstChild === cmp.root) return;   // the player keeps its page: a redraw would stop it
+  if (state.view === "files" && filesUI && main.firstChild === filesUI.root) return;   // the file list keeps its page, scroll position and cursor
   const wasGated = "gate" in main.dataset;
   delete main.dataset.gate;
   const active = document.activeElement;
@@ -2122,7 +2414,12 @@ async function refresh() {
 }
 
 function route() {
-  const [view, page] = location.hash.slice(1).split("/");
+  const [address, query = ""] = location.hash.slice(1).split("?");   // "?" first: a folder in the file list's filters holds "/"
+  const [view, page] = address.split("/");
+  if (view === "files") {
+    state.filesQuery = query;
+    if (state.view === "files" && filesUI && main.firstChild === filesUI.root) { filesSync(); renderHeader(); return; }   // only the filters changed
+  } else filesUI = null;
   if (view !== "compare") { closeCompare(); state.compareFrom = location.hash; }   // leaving the player lets go of its stream
   state.view = VIEWS[view] ? view : "queue";
   if (state.view === "compare") state.compareId = Number(page) || 0;

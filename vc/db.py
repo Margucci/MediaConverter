@@ -35,6 +35,7 @@ CREATE TABLE IF NOT EXISTS jobs (
 );
 CREATE INDEX IF NOT EXISTS jobs_status ON jobs(status);
 CREATE INDEX IF NOT EXISTS jobs_path ON jobs(path);
+CREATE INDEX IF NOT EXISTS jobs_output_path ON jobs(output_path);
 CREATE TABLE IF NOT EXISTS ledger (
     path TEXT PRIMARY KEY,
     size INTEGER NOT NULL,
@@ -164,6 +165,8 @@ class Database:
             self._conn.execute("ALTER TABLE outcomes ADD COLUMN predicted_size INTEGER NOT NULL DEFAULT 0")
         if "path" not in outcome_columns:  # 0.11.0: the Statistics page counts by library folder
             self._conn.execute("ALTER TABLE outcomes ADD COLUMN path TEXT NOT NULL DEFAULT ''")
+        # After the column exists (it does not in a database from before 0.11.0 until the line above has run).
+        self._conn.execute("CREATE INDEX IF NOT EXISTS outcomes_path ON outcomes(path)")  # 0.12.0: one file's results, for the file list
         if "estimate" not in columns:  # databases created before 0.4.0
             self._conn.execute("ALTER TABLE jobs ADD COLUMN facts TEXT")
             self._conn.execute("ALTER TABLE jobs ADD COLUMN estimate INTEGER")
@@ -463,6 +466,10 @@ class Database:
                    "ON CONFLICT(path) DO UPDATE SET size=excluded.size, mtime=excluded.mtime, outcome=excluded.outcome, "
                    "reason=excluded.reason, version=excluded.version, checked=excluded.checked",
                    (path, st.st_size, st.st_mtime, outcome, reason, version, time.time()))
+
+    def ledger_rows(self) -> dict[str, dict]:
+        """Every analyzed file's record (outcome, reason, version, when), by path."""
+        return {r["path"]: dict(r) for r in self._exec("SELECT path, outcome, reason, version, checked FROM ledger").fetchall()}
 
     def ledger_outcomes(self) -> dict[str, str]:
         """Every analyzed file's outcome (kept, converted, failed), by path."""

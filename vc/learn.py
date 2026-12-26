@@ -249,14 +249,27 @@ def in_folder(row: dict, folder: str) -> bool:
 
 
 def health_counts(db, since: float, conversions: list[dict], folder: str = "") -> dict:
-    """Health check verdicts since the last reset, and sources a conversion found damaged."""
-    verdicts: dict[str, int] = {}
-    for row in db.outcomes(since, "check"):
+    """Health check verdicts since the last reset, and sources a conversion found damaged.
+
+    A file counts once, with the verdict of its latest check, so the ring agrees with the file
+    list it opens (files.latest_verdicts). Checks from before 0.11.0 name no file: each of those
+    counts as one, and `without_name` says how many there are.
+    """
+    latest: dict[str, str] = {}
+    nameless: list[str] = []
+    for row in db.outcomes(since, "check"):   # oldest first
         if not in_folder(row, folder):
             continue
-        verdicts[row["category"]] = verdicts.get(row["category"], 0) + 1
+        if row["path"]:
+            latest[row["path"]] = row["category"]
+        else:
+            nameless.append(row["category"])
+    verdicts: dict[str, int] = {}
+    for verdict in (*latest.values(), *nameless):
+        verdicts[verdict] = verdicts.get(verdict, 0) + 1
     order = ("healthy", "repaired", "repairable", "damaged", "unreadable")
     return {"checked": sum(verdicts.values()), "verdicts": [{"verdict": v, "files": verdicts[v]} for v in order if v in verdicts],
+            "without_name": len(nameless),
             "damaged_in_conversion": sum(r["category"] == "Damaged source" for r in conversions)}
 
 
