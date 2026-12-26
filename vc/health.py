@@ -160,16 +160,22 @@ def remux_args(info: MediaInfo, out: str) -> list[str]:
 
 
 def packet_counts(path: str) -> dict[str, int]:
-    """Packets per video and audio stream, in stream order within each kind: {"v0": 34560, "a0": 67500, ...}."""
-    out = run([FFPROBE, "-v", "error", "-count_packets", "-show_entries", "stream=codec_type,nb_read_packets",
+    """Packets per video and audio stream, in stream order within each kind: {"v0": 34560, "a0": 67500, ...}.
+
+    A file with programs (a transport stream) has each stream listed twice by some ffprobe builds,
+    once under its program and once on its own: a stream counts once, by its index.
+    """
+    out = run([FFPROBE, "-v", "error", "-count_packets", "-show_entries", "stream=index,codec_type,nb_read_packets",
                "-of", "csv=p=0", path], timeout=6 * 3600, check=False).stdout
     counts: dict[str, int] = {}
     seen = {"video": 0, "audio": 0}
+    listed: set[str] = set()
     for line in out.splitlines():
         parts = [p for p in line.strip().split(",") if p]
-        if len(parts) >= 2 and parts[0] in seen and parts[-1].isdigit():
-            counts[f"{parts[0][0]}{seen[parts[0]]}"] = int(parts[-1])
-            seen[parts[0]] += 1
+        if len(parts) >= 3 and parts[0].isdigit() and parts[1] in seen and parts[-1].isdigit() and parts[0] not in listed:
+            listed.add(parts[0])
+            counts[f"{parts[1][0]}{seen[parts[1]]}"] = int(parts[-1])
+            seen[parts[1]] += 1
     return counts
 
 

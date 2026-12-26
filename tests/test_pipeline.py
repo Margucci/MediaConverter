@@ -25,7 +25,7 @@ def env(tmp_path, monkeypatch):
         FFMPEG, "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=320x180:r=24:d=24",
         "-f", "lavfi", "-i", "sine=f=440:d=24", "-f", "lavfi", "-i", "sine=f=880:d=24", "-i", str(tmp_path / "s.srt"),
         "-map", "0", "-map", "1", "-map", "2", "-map", "3", "-c:v", "libx264", "-preset", "veryfast", "-b:v", "3M",
-        "-c:a:0", "flac", "-c:a:1", "ac3", "-c:s", "srt", "-metadata:s:a:0", "language=eng", "-metadata:s:a:1", "language=jpn",
+        "-c:a:0", "flac", "-compression_level:a:0", "0", "-c:a:1", "ac3", "-c:s", "srt", "-metadata:s:a:0", "language=eng", "-metadata:s:a:1", "language=jpn",
         "-attach", str(tmp_path / "font.ttf"), "-metadata:s:t", "mimetype=application/x-truetype-font", str(src),
     ], check=True)
     return src, out, cfg

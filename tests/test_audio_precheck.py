@@ -22,7 +22,12 @@ SETTINGS = {"search_depth": "fast", "sample_seconds": 3, "hardware": "cpu", "vma
 
 @pytest.fixture()
 def source(tmp_path, monkeypatch):
-    """24 seconds of video with a lossless track (worth converting) and an AC-3 track (left alone)."""
+    """24 seconds of video with a lossless track (worth converting) and an AC-3 track (left alone).
+
+    The lossless tone is written at FLAC compression level 0, about 143 kb/s. At the default level one
+    ffmpeg build writes it at 126 kb/s and another at 99, either side of the 120 kb/s below which a
+    track counts as already small and is left alone.
+    """
     media, cfg = tmp_path / "media" / "Show", tmp_path / "cfg"
     media.mkdir(parents=True)
     monkeypatch.setattr(config, "DATA_DIR", str(cfg))
@@ -33,7 +38,7 @@ def source(tmp_path, monkeypatch):
         FFMPEG, "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=320x180:r=24:d=24",
         "-f", "lavfi", "-i", "sine=f=440:d=24", "-f", "lavfi", "-i", "sine=f=880:d=24",
         "-map", "0", "-map", "1", "-map", "2", "-c:v", "libx264", "-preset", "veryfast", "-b:v", "3M",
-        "-c:a:0", "flac", "-c:a:1", "ac3", str(src),
+        "-c:a:0", "flac", "-compression_level:a:0", "0", "-c:a:1", "ac3", str(src),
     ], check=True)
     return src, tmp_path / "out"
 

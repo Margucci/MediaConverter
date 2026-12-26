@@ -94,12 +94,15 @@ def test_a_real_file_with_these_labels_is_recognised(tmp_path):
     def make(name, *labels):
         path = tmp_path / name
         done = subprocess.run([FFMPEG, "-hide_banner", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=3840x2160:rate=24:duration=0.25",
-                               "-pix_fmt", "yuv420p10le", "-c:v", "libx265", "-preset", "ultrafast", "-x265-params", "log-level=error",
-                               *labels, str(path)], capture_output=True, text=True)
+                               "-pix_fmt", "yuv420p10le", "-c:v", "libx265", "-preset", "ultrafast",
+                               "-x265-params", ":".join(["log-level=error", *labels]), str(path)], capture_output=True, text=True)
         assert done.returncode == 0, done.stderr
         return probe(str(path))
-    wide = make("wide.mkv", "-color_primaries", "bt2020", "-colorspace", "bt2020nc")
+    # The labels go in through the encoder's own options: given as ffmpeg options on a generated picture, which has
+    # no labels of its own, one ffmpeg build writes primaries and transfer and another does not. What is tested is
+    # how ffprobe spells them.
+    wide = make("wide.mkv", "colorprim=bt2020", "colormatrix=bt2020nc")
     assert (wide.bit_depth, wide.hdr, wide.color_primaries, wide.color_transfer in ("", "unknown")) == (10, "sdr", "bt2020", True)
     assert unlabelled_wide_colour(wide)
     assert not unlabelled_wide_colour(make("plain.mkv"))
-    assert not unlabelled_wide_colour(make("sdr.mkv", "-color_primaries", "bt709", "-colorspace", "bt709", "-color_trc", "bt709"))
+    assert not unlabelled_wide_colour(make("sdr.mkv", "colorprim=bt709", "colormatrix=bt709", "transfer=bt709"))

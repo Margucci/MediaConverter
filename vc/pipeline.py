@@ -1444,7 +1444,7 @@ class Pipeline:
             # passthrough hands the encoder every picture with its own time. demux keeps those times in the source's
             # own time base: without it they are rounded to the grid of the labelled frame rate, which moves pictures
             # of a variable frame rate file by up to a frame (measured: 21 ms, and frames sharing one time).
-            cmd += [*va.codec, "-fps_mode", "passthrough", "-enc_time_base", "demux"]
+            cmd += [*va.codec, "-fps_mode", "passthrough", "-enc_time_base:v", "demux"]
             cmd += audio.ffmpeg_args(plan) if plan else []
             cmd += ["-c:s", "copy"]
             for pos, sub in enumerate(info.subtitles):

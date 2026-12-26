@@ -72,6 +72,17 @@ def test_messages_from_the_encoder_are_not_blamed_on_the_source():
     assert health.during_conversion(ErrorLines(), "software") is None
 
 
+def test_a_stream_that_ffprobe_lists_twice_is_counted_once(monkeypatch):
+    """What it tests: for a transport stream, the ffprobe build the image uses prints each stream under its
+    program and again on its own. Counted twice, every repair of such a file failed its "Packets" check."""
+    from types import SimpleNamespace
+    listing = "0,video,576\n1,audio,1035\n2,audio,700\n3,subtitle,12\n\n0,video,576\n1,audio,1035\n2,audio,700\n3,subtitle,12\n"
+    monkeypatch.setattr(health, "run", lambda *a, **k: SimpleNamespace(stdout=listing))
+    assert health.packet_counts("film.ts") == {"v0": 576, "a0": 1035, "a1": 700}
+    monkeypatch.setattr(health, "run", lambda *a, **k: SimpleNamespace(stdout="0,video,576\n1,audio,1035\n"))
+    assert health.packet_counts("film.mkv") == {"v0": 576, "a0": 1035}
+
+
 def _database(files, tmp_path, monkeypatch, **settings):
     from vc.db import Database
     monkeypatch.setattr(config, "DATA_DIR", str(tmp_path / "cfg"))
