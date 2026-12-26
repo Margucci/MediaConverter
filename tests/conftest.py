@@ -48,3 +48,42 @@ def client(fresh):
     done = c.post("/api/auth/password", json={"current": auth.DEFAULT_PASSWORD, "new": ADMIN_PASSWORD, "username": ADMIN_NAME})
     assert done.status_code == 200, done.text
     return c, media
+
+
+def converted(db, media, backup, name="Night Train/Episode 01.mp4", renamed=True, original=b"o" * 5000, new=b"n" * 2000):
+    """What a conversion in replace mode with a backup folder leaves behind, without running one.
+
+    The original lies in the backup folder under its path below the media folder, the converted
+    file in the library (as .mkv when `renamed`), and the records are as the pipeline writes
+    them. Returns (job id, where the original was, the converted file, the backup).
+    """
+    import os
+    import shutil
+    import time
+    src = media / name
+    src.parent.mkdir(parents=True, exist_ok=True)
+    src.write_bytes(original)
+    job_id = db.add_job(str(src), root=str(src.parent))
+    target = backup / name
+    target.parent.mkdir(parents=True, exist_ok=True)
+    shutil.move(str(src), str(target))
+    out = src.with_suffix(".mkv") if renamed else src
+    out.write_bytes(new)
+    os.utime(out, (time.time() - 50, time.time() - 50))
+    db.update_job(job_id, status="done", progress=1, output_path=str(out), output_size=len(new), finished=time.time(),
+                  detail={"original": {"replaced": True, "path": str(target)}, "result": {"saving_pct": 60.0}})
+    db.ledger_put(str(out), "converted", "", "test")
+    db.record_saving(str(out), str(src.parent), len(original), len(new))
+    db.backup_put(str(target), str(src), str(out), job_id)
+    return job_id, src, out, target
+
+
+@pytest.fixture()
+def stored(client, tmp_path):
+    """The signed-in admin with replace mode and a backup folder in storage beside the media folder: (client, media, backup folder)."""
+    c, media = client
+    backup = tmp_path / "store" / "originals"
+    backup.mkdir(parents=True)
+    saved = c.put("/api/settings", json={"output_dir": str(tmp_path / "store"), "backup_dir": str(backup), "output_mode": "replace"})
+    assert saved.status_code == 200, saved.text
+    return c, media, backup

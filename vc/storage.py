@@ -539,6 +539,14 @@ def clean_up(db, settings: dict, places: list[dict], player_files=(), now: float
     return {"files": done, "bytes": size, "kept": plan["kept"]}
 
 
+def _device(path: str) -> int:
+    return os.stat(path).st_dev
+
+
+def _free(path: str) -> int:
+    return shutil.disk_usage(path).free
+
+
 # low space ----------------------------------------------------------------------------------------------
 def low_space(settings: dict) -> dict | None:
     """The first place the app writes to that has less free space than the limit, or None.
@@ -560,7 +568,7 @@ def low_space(settings: dict) -> dict | None:
         if not path or not os.path.isdir(path):
             continue
         try:
-            device, free = os.stat(path).st_dev, shutil.disk_usage(path).free
+            device, free = _device(path), _free(path)
         except OSError:
             continue
         if device in seen:
