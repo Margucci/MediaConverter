@@ -67,11 +67,14 @@ def test_it_ends_when_a_backup_folder_is_set_and_the_warning_stands_again_afterw
     assert ack(c) is None, "and the warning is shown again until it is dismissed again"
 
 
-def test_it_ends_when_replace_mode_is_left(client):
+def test_it_ends_when_replace_mode_is_left(client, tmp_path):
     c, media = client
     deleting(c)
     assert c.post(ACK).status_code == 200
-    assert c.put("/api/settings", json={"output_mode": "directory"}).status_code == 200
+    out = tmp_path / "store"
+    out.mkdir()
+    left = c.put("/api/settings", json={"output_mode": "directory", "output_dir": str(out)})   # the output folder must exist to be chosen
+    assert left.status_code == 200, left.text
     assert api.db.meta("no_backup_ack") is None
     deleting(c)
     assert ack(c) is None
