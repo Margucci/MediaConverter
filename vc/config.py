@@ -29,7 +29,7 @@ DEFAULTS: dict = {
     "output_dir": "/output",
     "backup_dir": "",                # replace mode: move originals here instead of deleting
     "hw_decode": True,               # decode on the NVIDIA GPU for encodes and quality measurement (used only if its self-test passes)
-    "source_check": "off",           # off | quick | thorough: health check before a file is converted
+    "source_check": "quick",         # off | quick | thorough: health check before a file is converted
     "cpu_limit_pct": 0,              # share of the container's CPU threads video work may use, 1 to 100; 0 = no limit (vc/cpu.py)
     "cpu_scoring_reserve": 4,        # CPUs of that share kept free of scoring and sample trials, for the encoder. Not offered in the
                                      # UI. 8 at least while an encode handles its frames on the CPU (vc/cpu.py, docs/tuning.md)

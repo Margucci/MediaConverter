@@ -420,3 +420,4 @@ details.fold[open]{padding-bottom:12px}
   .ftable{max-height:none}
   .fpanel{overflow-x:hidden}
 }
+.warnline{color:var(--bad);font-weight:600;margin:10px 0}

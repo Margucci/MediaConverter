@@ -381,8 +381,9 @@ function sidePanel(st) {
 
 function jobTable(jobs, settings, history) {
   if (!jobs.length) return h("div", { class: "empty" }, history ? "Nothing has finished yet." : "The queue is empty. Add files or folders to begin.");
+  const first = (state.pageAt[history ? "history" : "queue"] || 0) * state.pageSize;   // the number is the place in the whole list, not on the page
   const rows = jobs.map((job, i) => h("tr", { class: "click", onclick: () => showJob(job.id) },
-    h("td", { class: "mono", style: "font-size:13px" }, pad(i + 1)),
+    h("td", { class: "mono", style: "font-size:13px" }, pad(first + i + 1)),
     h("td", { class: "name" }, job.kind === "test" ? h("span", { class: "tag" }, "Test") : job.kind === "check" ? h("span", { class: "tag" }, "Check") : null, base(job.path)),
     h("td", {}, conversion(job, settings)),
     h("td", { class: "mono", style: "font-size:13px" }, qualityText(job)),
@@ -1311,7 +1312,17 @@ function viewSettings() {
   const page = pages.find((p) => p.id === state.settingsPage) || pages[0];
   const changed = (key) => !!defaults && key in defaults && JSON.stringify(s[key]) !== JSON.stringify(defaults[key]);
   const save = guard(async (key, value) => {
-    await api("/settings", "PUT", { [key]: value });
+    const body = { [key]: value };
+    // Replace mode with no backup folder deletes originals: asked once, when either setting leads there.
+    const after = { ...s, ...body };
+    const deleting = (x) => x.output_mode === "replace" && !String(x.backup_dir || "").trim();
+    if (deleting(after) && !deleting(s)) {
+      if (!confirm(`${key === "backup_dir" ? "Clear the backup folder while Replace original is on" : "Replace originals with no backup folder"}?\n\nEvery original is then deleted once its new file has passed all checks. The app cannot bring a deleted original back.\n\nPress Cancel to keep the setting as it is, then set a backup folder to keep the originals.`)) {
+        redrawSettings(); return;
+      }
+      body.confirm_no_backup = true;
+    }
+    try { await api("/settings", "PUT", body); } catch (e) { redrawSettings(); throw e; }   // the field goes back to what is stored
     if (key === "cpu_limit_pct") state.system = await api("/system");   // the thread counts follow the limit
     await refresh(); toast("Saved.");
     if (state.view === "settings") redrawSettings();   // fields that depend on another, the Changed marks and the menu's counts
@@ -2075,6 +2086,7 @@ async function importSettings(e) {
     h("h2", {}, `Import settings from ${file.name}`),
     h("p", { class: "msg" }, `${plan.source_version ? `Exported by version ${plan.source_version}. ` : ""}${plan.unchanged} setting${plan.unchanged === 1 ? "" : "s"} already match.`
       + (todo ? "" : " Nothing would change.")),
+    plan.deletes_originals ? h("p", { class: "warnline", role: "alert" }, "After this import, Replace original is on with no backup folder: every original is deleted once its new file has passed all checks, and the app cannot bring it back.") : null,
     plan.changes.length ? h("h3", {}, `Settings that change · ${plan.changes.length}`) : null,
     plan.changes.length ? h("div", { class: "scroll" }, h("table", {},
       h("thead", {}, h("tr", {}, ["Setting", "Now", "After import"].map((t) => h("th", { scope: "col" }, t)))),

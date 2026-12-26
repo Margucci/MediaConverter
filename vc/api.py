@@ -835,13 +835,29 @@ def _folder_problem(stored: dict, changes: dict) -> str:
     return ""
 
 
+NO_BACKUP = ("Replace original with no backup folder deletes every original once its new file has passed all checks. "
+             "A deleted original cannot be brought back by the app.")
+
+
+def deletes_originals(stored: dict, new: dict) -> bool:
+    """True when `new` would start deleting originals where `stored` did not: replace mode with no backup folder."""
+    def deleting(s):
+        return s.get("output_mode") == "replace" and not str(s.get("backup_dir") or "").strip()
+    return deleting(new) and not deleting(stored)
+
+
 @app.put("/api/settings")
 def put_settings(changes: dict, request: Request):
+    # Not a setting: the page sends it once the person has confirmed that originals will be deleted.
+    confirmed = isinstance(changes, dict) and changes.pop("confirm_no_backup", False) is True
     if not auth.may_change_settings(request.state.user, set(changes)):
         raise HTTPException(403, f"Your role ({request.state.user['role']}) cannot change settings.")
-    problem = _folder_problem(db.settings(), changes)
+    stored = db.settings()
+    problem = _folder_problem(stored, changes)
     if problem:
         raise HTTPException(400, f"{problem} Nothing was saved.")
+    if not confirmed and deletes_originals(stored, {**stored, **changes}):
+        raise HTTPException(409, f"{NO_BACKUP} Nothing was saved: confirm it on the Settings page, or set a backup folder first.")
     try:
         saved = db.update_settings(changes)
     except KeyError as exc:
@@ -884,6 +900,9 @@ def import_settings(body: SettingsImport, request: Request):
         report = about.settings_import_plan(db, body.data)
     except ValueError as exc:
         raise HTTPException(400, str(exc))
+    stored = db.settings()
+    # Shown in the list of changes before anything is applied, so pressing Apply is the confirmation.
+    report["deletes_originals"] = deletes_originals(stored, {**stored, **{c["key"]: c["to"] for c in report["changes"]}})
     if not body.apply:
         return {**report, "applied": False}
     if report["changes"]:
