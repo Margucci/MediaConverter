@@ -15,9 +15,11 @@ from pydantic import BaseModel
 
 import threading
 
-from . import __version__, about, audio, audiocheck, auth, catalog, classify, compare, config, files, folders, hardware, issues, learn, log, scanner, telemetry, testbench, testprofile, tools
+from . import (__version__, about, audio, audiocheck, auth, catalog, classify, compare, config, files, folders, hardware, issues, learn,
+               locations, log, scanner, storage, telemetry, testbench, testprofile, tools)
 from .db import ACTIVE, FINISHED, Database
 from .probe import probe
+from .redact import quote
 from .worker import Manager
 
 WEB_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "web")
@@ -48,7 +50,9 @@ async def lifespan(app: FastAPI):
     # in the log from the start. (CPU encoders are tested when one is first used.)
     threading.Thread(target=lambda: [hardware.half_steps(n) for n, e in hardware.detect().items()
                                      if e["available"] and e["vendor"] != "cpu"], name="vc-half-steps", daemon=True).start()
+    locations.apply(db)   # the media folders an Admin chose join the ones named in VC_MEDIA_ROOTS
     manager = Manager(db)
+    manager.player_files = compare.player.files
     manager.start()
     sampler.start()
     yield
@@ -340,7 +344,7 @@ def status():
     """Everything the dashboard polls, in one call."""
     system = sampler.snapshot()
     return {"stats": db.stats(), "ledger": db.ledger_stats(), "ledger_copies": db.ledger_copies(), "gpus": system["gpus"], "system": system, "settings": db.settings(),
-            "issues": db.issue_count(),
+            "issues": db.issue_count(), "locations": locations.listing(db), "low_space": manager.low_space,
             "active": [db.get_job(i) for i in manager.running_ids()], "paused": manager.paused_ids(), "time": time.time()}
 
 
@@ -376,7 +380,10 @@ def job(job_id: int):
     if not found:
         raise HTTPException(404, "job not found")
     # Whether the original and the optimized file can be played side by side: the details window shows, greys out or leaves out its button.
-    return {**found, "compare": compare.availability(found, db.settings())}
+    settings = db.settings()
+    return {**found, "compare": compare.availability(found, settings),
+            # Where the original is: the details window offers Download, Delete and Restore only for one in the backup folder.
+            "original": {k: v for k, v in storage.original(found, settings, locations.listing(db, settings)).items() if k != "path"}}
 
 
 # The side-by-side player. A job id is all a request names: the two paths come from the job's record and are
@@ -422,27 +429,50 @@ def player_still(job_id: int, session: str = "", side: int = 0, t: float = 0.0, 
     return Response(data, media_type="image/png", headers={"Cache-Control": "no-store"})
 
 
+def _present(paths: list[str]) -> tuple[list[str], list[str]]:
+    """The paths that can be queued, and the ones that are no longer there.
+
+    A file can be renamed, moved or deleted between the moment a list was shown and the click
+    (a converted .mp4 becomes .mkv). Such a path is left out and the rest goes ahead. A path that
+    is not usable at all (outside the media folders) still refuses the whole request, before
+    anything is queued.
+    """
+    usable, missing = [], []
+    for path in paths:
+        try:
+            usable.append(checked(path))
+        except HTTPException as exc:
+            if exc.status_code != 404:
+                raise
+            missing.append(path)
+    return usable, missing
+
+
 @app.post("/api/jobs")
 def add_jobs(body: AddJobs):
     options = job_options(body.options)
+    usable, missing = _present(body.paths)
     totals = {"found": 0, "added": 0}
-    for path in body.paths:
-        result = scanner.enqueue(db, checked(path), options, force=body.force)
+    for path in usable:
+        result = scanner.enqueue(db, path, options, force=body.force)
         totals = {k: totals[k] + result[k] for k in totals}
-    log.log.info("Queue request: %d of %d files added from %d path(s)", totals["added"], totals["found"], len(body.paths))
-    return totals
+    log.log.info("Queue request: %d of %d files added from %d path(s)%s", totals["added"], totals["found"], len(body.paths),
+                 f"; {len(missing)} path(s) left out because they are no longer there" if missing else "")
+    return {**totals, "missing": len(missing)}
 
 
 @app.post("/api/checks")
 def add_checks(body: CheckFiles):
     """Queue health checks. They report on a file and, when asked, repair container faults; they never re-encode."""
     options = {"check_depth": "thorough" if body.depth == "thorough" else "quick", "check_repair": bool(body.repair)}
+    usable, missing = _present(body.paths)
     totals = {"found": 0, "added": 0}
-    for path in body.paths:
-        result = scanner.enqueue(db, checked(path), options, force=True, kind="check")
+    for path in usable:
+        result = scanner.enqueue(db, path, options, force=True, kind="check")
         totals = {k: totals[k] + result[k] for k in totals}
-    log.log.info("Health check request: %d of %d files added from %d path(s)", totals["added"], totals["found"], len(body.paths))
-    return totals
+    log.log.info("Health check request: %d of %d files added from %d path(s)%s", totals["added"], totals["found"], len(body.paths),
+                 f"; {len(missing)} path(s) left out because they are no longer there" if missing else "")
+    return {**totals, "missing": len(missing)}
 
 
 @app.post("/api/jobs/{job_id}/cancel")
@@ -763,13 +793,35 @@ def analyze(body: PathIn):
             "audio_estimate": audio.estimate(info), "audio_plan": plan, "audio_note": note}
 
 
+def located(path: str, places: list[dict]) -> tuple[str, dict]:
+    """A path inside any location, resolved through links, with the location it lies in. A link that leads out is refused."""
+    if not isinstance(path, str) or not path or "\x00" in path or len(path) > 4096:
+        raise HTTPException(400, "not a usable path")
+    real = os.path.realpath(path)
+    place = locations.where(real, places)
+    if place is None:
+        raise HTTPException(400, "path is outside the locations mounted into the container")
+    if not os.path.exists(real):
+        raise HTTPException(404, "path not found")
+    return real, place
+
+
 @app.get("/api/browse")
 def browse(path: str = ""):
+    """One folder of a location. In the library: folders and video files. Elsewhere: every file, folders with their totals.
+
+    The answer carries the location's `role` and `root`; the page offers Convert only in a
+    library and Delete only in storage. With no path: the library's media folders, as before.
+    """
     if not path:
         return {"path": "", "parent": None, "entries": [{"name": r, "path": r, "dir": True, "size": 0} for r in config.MEDIA_ROOTS if os.path.isdir(r)]}
-    real = checked(path)
+    real, place = located(path, locations.listing(db))
     if not os.path.isdir(real):
         raise HTTPException(400, "not a folder")
+    parent = "" if real == place["path"] else os.path.dirname(real)
+    if place["role"] != "library":
+        return {"path": real, "parent": parent, "role": place["role"], "root": place["path"], **storage.listing(real, place)}
+    real = checked(path)
     entries = []
     with os.scandir(real) as it:
         for e in it:
@@ -786,8 +838,119 @@ def browse(path: str = ""):
             except OSError:
                 continue  # a broken link, or a file that vanished while the folder was read
     entries.sort(key=lambda x: (not x["dir"], x["name"].lower()))
-    parent = os.path.dirname(real) if real not in [os.path.realpath(r) for r in config.MEDIA_ROOTS] else ""
-    return {"path": real, "parent": parent, "entries": entries}
+    return {"path": real, "parent": parent, "role": "library", "root": place["path"], "entries": entries}
+
+
+# Storage locations (vc/locations.py) and what may be done in them (vc/storage.py).
+@app.get("/api/locations")
+def location_list():
+    return {"locations": locations.listing(db)}
+
+
+class LocationRole(BaseModel):
+    path: str
+    role: str
+
+
+def _library_in_use(folder: str) -> str:
+    inside = lambda p: p == folder or p.startswith(folder.rstrip("/") + "/")  # noqa: E731
+    if any(inside(os.path.realpath(w["path"])) for w in db.watches()):
+        return f"A watch folder lies in {folder}. Remove it on the Watch folders page first."
+    if any(inside(j["path"]) for j in db.list_jobs(["queued", *ACTIVE], 100000)):
+        return f"Files from {folder} are in the queue or in work. Let them finish or remove them first."
+    return ""
+
+
+@app.put("/api/locations")
+def location_role(body: LocationRole, request: Request):
+    """Give a location its role: "library" or "storage". Admins only. A role that is set by itself cannot be changed."""
+    try:
+        places = locations.choose(db, os.path.realpath(body.path) if body.path else "", body.role, _library_in_use)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    catalog.forget_cache()
+    log.log.info("Location %s: role set to %s by %s", body.path, body.role, request.state.user["username"])
+    return {"locations": places}
+
+
+@app.exception_handler(storage.Refused)
+async def storage_refused(request: Request, exc: storage.Refused):
+    return _refuse(409, str(exc), "refused")
+
+
+class StorageDelete(BaseModel):
+    paths: list[str]
+    confirm: bool = False
+
+
+@app.post("/api/storage/delete")
+def storage_delete(body: StorageDelete, request: Request):
+    """Delete files and folders in a storage location. Without `confirm`: how many files and bytes it would be, nothing removed."""
+    if len(body.paths) > 5000:
+        raise HTTPException(400, "too many paths in one request")
+    settings = db.settings()
+    answer = storage.delete(db, body.paths, settings, locations.listing(db, settings), request.state.user["username"],
+                            running=manager.running_ids(), player_files=compare.player.files(), confirm=body.confirm)
+    if answer["deleted"]:
+        catalog.forget_cache()
+    return answer
+
+
+def _sent(path: str) -> FileResponse:
+    """A whole file as a download. Sent in pieces, and a broken download can go on where it stopped (Range requests)."""
+    return FileResponse(path, media_type="application/octet-stream", filename=os.path.basename(path),
+                        headers={"Cache-Control": "no-store"})
+
+
+@app.get("/api/storage/download")
+def storage_download(path: str, request: Request):
+    """Download one file from a storage location. Operators and admins."""
+    real, place = located(path, locations.listing(db))
+    if place["role"] != "storage" or locations.in_library(real) or not os.path.isfile(real):
+        raise HTTPException(400, "Only a file in a location with the role Storage can be downloaded.")
+    log.log.info("Storage: %s downloads %s", request.state.user["username"], quote(real))
+    return _sent(real)
+
+
+@app.get("/api/storage/cleanup")
+def storage_cleanup_preview(days: float):
+    """What the backup clean-up would delete now if it were set to `days` days. Nothing is removed."""
+    settings = db.settings()
+    plan = storage.cleanup_plan(db, settings, locations.listing(db, settings), days=days)
+    return {"files": plan["files"], "bytes": plan["bytes"], "kept": plan["kept"]}
+
+
+def _converted(job_id: int) -> dict:
+    found = db.get_job(job_id)
+    if not found:
+        raise HTTPException(404, "job not found")
+    return found
+
+
+@app.get("/api/jobs/{job_id}/original")
+def original_download(job_id: int, request: Request):
+    """Download the original of a finished conversion from the backup folder. Operators and admins."""
+    settings = db.settings()
+    path = storage.download_path(_converted(job_id), settings, locations.listing(db, settings))
+    log.log.info("Job %d: %s downloads the original", job_id, request.state.user["username"])
+    return _sent(path)
+
+
+@app.delete("/api/jobs/{job_id}/original")
+def original_delete(job_id: int, request: Request):
+    """Delete the original of a finished conversion from the backup folder for good. Admins only."""
+    settings = db.settings()
+    answer = storage.delete_original(db, _converted(job_id), settings, locations.listing(db, settings),
+                                     request.state.user["username"], player_files=compare.player.files())
+    return {"files": answer["files"], "bytes": answer["bytes"]}
+
+
+@app.post("/api/jobs/{job_id}/restore")
+def original_restore(job_id: int, request: Request):
+    """Put the original back where it was and remove the converted file. Admins only. See storage.restore."""
+    settings = db.settings()
+    return storage.restore(db, _converted(job_id), settings, locations.listing(db, settings), request.state.user["username"],
+                           player_files=compare.player.files(), after=catalog.forget_cache)
 
 
 @app.get("/api/folders")
@@ -846,10 +1009,67 @@ def deletes_originals(stored: dict, new: dict) -> bool:
     return deleting(new) and not deleting(stored)
 
 
+class FactoryReset(BaseModel):
+    confirm: str = ""
+    keep_accounts: bool = True
+    keep_learned: bool = True
+
+
+@app.post("/api/factory-reset")
+def factory_reset(body: FactoryReset, request: Request):
+    """Bring the app back to how it was installed. Admins only; the word RESET must be typed.
+
+    Cleared: settings, watch folders, queue, history, Test bench results, issues, statistics, the
+    files already processed, the library scan and the logs. Never touched: media files, backups
+    and outputs. Kept unless unticked: the user accounts, and the learned quality settings.
+    Refused while a file is in work. Files this app converted are still recognized afterwards
+    by the tag inside them (probe.TAG_MARKER), so none is converted a second time.
+    """
+    if body.confirm != "RESET":
+        raise HTTPException(400, "Type RESET to confirm. Nothing was changed.")
+    if manager.running_ids():
+        raise HTTPException(409, "A file is in work. Let it finish or cancel it first. Nothing was changed.")
+    if testbench.state()["running"]:
+        raise HTTPException(409, "A library scan is running. Try again when it has finished. Nothing was changed.")
+    if storage.restoring():
+        raise HTTPException(409, "An original is being put back. Try again when it has finished. Nothing was changed.")
+    who = request.state.user["username"]
+    compare.player.close()
+    counts = db.factory_reset(body.keep_learned)
+    if not body.keep_accounts:
+        accounts.clear_all()
+    log.purge()
+    locations.apply(db)
+    catalog.forget_cache()
+    storage.forget_sizes()
+    _apply_log_limits()
+    _apply_cpu_limit()
+    log.log.warning("Factory reset by %s: settings, watch folders, queue, history, issues, statistics, the files already processed, the library scan "
+                    "and the logs were cleared (%d jobs, %d processed files, %d watch folders). User accounts %s. Learned quality settings %s. "
+                    "No media file, backup or output was touched.", who, counts["jobs"], counts["ledger"], counts["watch"],
+                    "kept" if body.keep_accounts else "removed: the built-in account is back with its default password",
+                    "kept" if body.keep_learned else "cleared")
+    return {"ok": True, "signed_out": not body.keep_accounts, "cleared": counts}
+
+
+CLEANS_UP = ("The backup clean-up deletes originals from the backup folder for good once they are older than the days set. "
+             "A deleted original cannot be brought back by the app.")
+
+
+def cleans_sooner(stored: dict, changes: dict) -> bool:
+    """True when `changes` would turn the backup clean-up on, or make it delete earlier than it does now."""
+    try:
+        new, old = float(changes.get("backup_days", stored.get("backup_days", 0)) or 0), float(stored.get("backup_days", 0) or 0)
+    except (TypeError, ValueError):
+        return False  # not a number: refused when it is saved
+    return new > 0 and (old <= 0 or new < old)
+
+
 @app.put("/api/settings")
 def put_settings(changes: dict, request: Request):
-    # Not a setting: the page sends it once the person has confirmed that originals will be deleted.
+    # Not settings: the page sends each once the person has confirmed that originals will be deleted.
     confirmed = isinstance(changes, dict) and changes.pop("confirm_no_backup", False) is True
+    confirmed_cleanup = isinstance(changes, dict) and changes.pop("confirm_cleanup", False) is True
     if not auth.may_change_settings(request.state.user, set(changes)):
         raise HTTPException(403, f"Your role ({request.state.user['role']}) cannot change settings.")
     stored = db.settings()
@@ -858,6 +1078,8 @@ def put_settings(changes: dict, request: Request):
         raise HTTPException(400, f"{problem} Nothing was saved.")
     if not confirmed and deletes_originals(stored, {**stored, **changes}):
         raise HTTPException(409, f"{NO_BACKUP} Nothing was saved: confirm it on the Settings page, or set a backup folder first.")
+    if not confirmed_cleanup and cleans_sooner(stored, changes):
+        raise HTTPException(409, f"{CLEANS_UP} Nothing was saved: confirm it on the Settings page.")
     try:
         saved = db.update_settings(changes)
     except KeyError as exc:
@@ -903,6 +1125,7 @@ def import_settings(body: SettingsImport, request: Request):
     stored = db.settings()
     # Shown in the list of changes before anything is applied, so pressing Apply is the confirmation.
     report["deletes_originals"] = deletes_originals(stored, {**stored, **{c["key"]: c["to"] for c in report["changes"]}})
+    report["cleans_backups"] = cleans_sooner(stored, {c["key"]: c["to"] for c in report["changes"]})
     if not body.apply:
         return {**report, "applied": False}
     if report["changes"]:

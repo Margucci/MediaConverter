@@ -112,6 +112,15 @@ CREATE TABLE IF NOT EXISTS issues (      -- files whose result points at somethi
     resolved REAL,                       -- when a later run of the file passed
     UNIQUE(path, kind)
 );
+CREATE TABLE IF NOT EXISTS backups (     -- originals the app itself moved to the backup folder (only these are ever cleaned up by age)
+    path TEXT PRIMARY KEY,               -- where the original lies now
+    source TEXT NOT NULL,                -- where it was in the library
+    output TEXT NOT NULL DEFAULT '',     -- the converted file that took its place
+    size INTEGER NOT NULL,
+    mtime REAL NOT NULL,
+    made REAL NOT NULL,                  -- when it was backed up
+    job INTEGER
+);
 CREATE TABLE IF NOT EXISTS catalog (     -- what a Test bench scan read from each file's header
     path TEXT PRIMARY KEY,
     size INTEGER NOT NULL,
@@ -204,6 +213,30 @@ class Database:
             self._exec("INSERT INTO settings(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
                        (key, json.dumps(value)))
         return self.settings()
+
+    def factory_reset(self, keep_learned: bool) -> dict:
+        """Empty everything the app has recorded or been told, except the accounts (auth.Accounts.clear_all does those).
+
+        Gone: settings, watch folders, queue and history, Test bench results, issues, the files
+        already processed, the library scan, the record of backups, statistics and the roles of
+        storage locations. With `keep_learned` the results that steer the learned quality
+        settings stay, without their file names and counted in no statistic.
+        """
+        keep = ["_outcomes_backfilled", "_reset_admin_applied", "_backups_backfilled"]
+        with self._lock:
+            counts = {t: self._conn.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0]
+                      for t in ("jobs", "ledger", "savings", "issues", "catalog", "watch", "backups", "outcomes")}
+            for table in ("jobs", "ledger", "savings", "issues", "catalog", "watch", "backups"):
+                self._conn.execute(f"DELETE FROM {table}")
+            if keep_learned:
+                keep.append("_learning_since")
+                self._conn.execute("UPDATE outcomes SET path=''")
+            else:
+                self._conn.execute("DELETE FROM outcomes")
+            self._conn.execute(f"DELETE FROM settings WHERE key NOT IN ({','.join('?' * len(keep))})", keep)
+        if keep_learned:
+            self.set_meta("stats_since", time.time())  # the kept results count in no statistic
+        return counts
 
     # internal values that are not user settings (keys start with an underscore) ----
     def meta(self, key: str, default=None):
@@ -466,6 +499,50 @@ class Database:
                    "ON CONFLICT(path) DO UPDATE SET size=excluded.size, mtime=excluded.mtime, outcome=excluded.outcome, "
                    "reason=excluded.reason, version=excluded.version, checked=excluded.checked",
                    (path, st.st_size, st.st_mtime, outcome, reason, version, time.time()))
+
+    def ledger_forget(self, path: str) -> None:
+        self._exec("DELETE FROM ledger WHERE path=?", (path,))
+
+    def saving_forget(self, path: str) -> int:
+        """Take back the newest recorded saving of one output: its original was put back, so nothing is saved."""
+        return self._exec("DELETE FROM savings WHERE id=(SELECT id FROM savings WHERE path=? ORDER BY finished DESC LIMIT 1)", (path,)).rowcount
+
+    # originals the app moved to the backup folder -----------------------------------------------------
+    def backup_put(self, path: str, source: str, output: str, job: int | None, made: float | None = None) -> None:
+        try:
+            st = os.stat(path)
+        except OSError:
+            return
+        self._exec("INSERT INTO backups(path, source, output, size, mtime, made, job) VALUES(?,?,?,?,?,?,?) "
+                   "ON CONFLICT(path) DO UPDATE SET source=excluded.source, output=excluded.output, size=excluded.size, "
+                   "mtime=excluded.mtime, made=excluded.made, job=excluded.job",
+                   (path, source, output, st.st_size, st.st_mtime, time.time() if made is None else made, job))
+
+    def backups(self, before: float | None = None) -> list[dict]:
+        if before is None:
+            return [dict(r) for r in self._exec("SELECT * FROM backups ORDER BY made")]
+        return [dict(r) for r in self._exec("SELECT * FROM backups WHERE made < ? ORDER BY made", (before,))]
+
+    def backups_at(self, path: str) -> list[dict]:
+        """The backups that are `path` or lie below it."""
+        return [dict(r) for r in self._exec("SELECT * FROM backups WHERE path=? OR path LIKE ? ESCAPE '\\'", (path, _like(path.rstrip("/") + "/") + "%"))]
+
+    def backup_forget(self, paths: list[str]) -> None:
+        for path in paths:
+            self._exec("DELETE FROM backups WHERE path=?", (path,))
+
+    def backfill_backups(self) -> int:
+        """Once: note the backups that versions before 0.13.0 made, from the job records that name them."""
+        if self.meta("backups_backfilled"):
+            return 0
+        count = 0
+        for row in self._exec("SELECT id, path, output_path, detail, finished FROM jobs WHERE status='done' AND kind='convert'"):
+            placed = (json.loads(row["detail"] or "{}") or {}).get("original") or {}
+            if placed.get("replaced") and placed.get("path") and os.path.isfile(placed["path"]):
+                self.backup_put(placed["path"], row["path"], row["output_path"] or "", row["id"], made=row["finished"] or time.time())
+                count += 1
+        self.set_meta("backups_backfilled", True)
+        return count
 
     def ledger_rows(self) -> dict[str, dict]:
         """Every analyzed file's record (outcome, reason, version, when), by path."""

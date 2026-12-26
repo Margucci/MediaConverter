@@ -385,6 +385,12 @@ class Accounts:
         self.db._exec("DELETE FROM sessions WHERE user_id=? AND token<>?", (user_id, _token_hash(except_token) if except_token else ""))
 
     # first start and resets
+    def clear_all(self) -> None:
+        """Factory reset: every account and session goes, and the built-in account comes back as on a new installation."""
+        for table in ("sessions", "users", "signin_failures"):
+            self.db._exec(f"DELETE FROM {table}")
+        self.ensure_default()
+
     def ensure_default(self) -> bool:
         """Create the default admin when there is no account at all. True when it was created."""
         if self.db._exec("SELECT COUNT(*) AS n FROM users").fetchone()["n"]:
@@ -423,7 +429,8 @@ OPEN = {("POST", "/api/auth/login"), ("GET", "/api/health")}
 # Routes a signed-in user may always use, also before the default password is changed.
 OWN = {("GET", "/api/auth/me"), ("POST", "/api/auth/logout"), ("POST", "/api/auth/password")}
 ADMIN_PREFIXES = ("/api/users", "/api/settings", "/api/watch", "/api/ledger", "/api/statistics/reset",
-                  "/api/logs", "/api/import", "/api/tests/profile")   # a test profile sets settings for its tests
+                  "/api/logs", "/api/import", "/api/tests/profile",   # a test profile sets settings for its tests
+                  "/api/locations", "/api/storage", "/api/factory-reset")
 # The Issues list is read by every role and dismissed by operators and admins (the default for a change).
 
 
@@ -432,6 +439,13 @@ def required_role(method: str, path: str) -> str:
     operator; settings, watch folders, records, logs and users need admin."""
     if path.startswith("/api/compare/"):
         return "operator"  # the side-by-side player starts video work, also where it only reads (GET)
+    if path.startswith("/api/jobs/") and path.endswith(("/original", "/restore")):
+        # A job's original in the backup folder: downloading it hands out a whole media file, deleting it or putting it back removes a file.
+        return "operator" if method in ("GET", "HEAD") else "admin"
+    if path == "/api/storage/download":
+        return "operator"
+    if path.startswith("/api/storage/"):
+        return "admin"   # deleting in storage, and reading what a clean-up would delete
     if method in ("GET", "HEAD", "OPTIONS"):
         # The log bundle names who signed in from where, and whatever was typed into the user name box.
         return "admin" if path.startswith(("/api/users", "/api/export/logs", "/api/folders")) else "viewer"

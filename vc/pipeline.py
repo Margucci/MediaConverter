@@ -1779,6 +1779,8 @@ class Pipeline:
                     shutil.move(target, src)  # the new file could not take its place: the original goes back
                     raise
                 self.detail["original"] = {"replaced": True, "path": target}
+                # The record of what the app itself backed up: only these are ever cleaned up by age (vc/storage.py).
+                self.db.backup_put(target, src, dest, self.job["id"])
             else:
                 os.replace(self.temp_out, dest)  # atomic when the name is unchanged
                 if os.path.abspath(dest) != os.path.abspath(src):
