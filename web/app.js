@@ -130,6 +130,8 @@ function qualityText(job) {
 const gated = () => !state.me || state.me.must_change || state.me.needs_username;
 
 // ---------- header ----------
+const devMode = () => !!(state.status && state.status.settings.dev_mode);
+
 function renderHeader() {
   const st = state.status;
   // Files being worked on. Files that only stand in line for the encoder or for verification are not counted.
@@ -149,6 +151,8 @@ function renderHeader() {
     a.classList.toggle("on", current);
     if (current) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current");
   });
+  // Development mode (Settings > System) shows the Test bench tab. Off, the tab is hidden; tests and their results are kept.
+  document.querySelector('.nav a[data-view="tests"]').hidden = !devMode();
   const count = st && state.me && !gated() ? st.issues || 0 : 0;
   const badge = $("#issue-count");
   badge.hidden = !count;
@@ -854,10 +858,10 @@ function viewLibrary() {
   return [h("section", { class: "panel block" },
     h("div", { class: "between" }, h("span", { class: "label" }, "Library"),
       h("div", { class: "actions" },
-        h("button", { need: "admin", class: "quiet", onclick: () => profileDialog(true), title: "Paste a list of files to encode into the output folder, to check by hand" }, "Import list"),
+        devMode() ? h("button", { need: "admin", class: "quiet", onclick: () => profileDialog(true), title: "Paste a list of files to encode into the output folder, to check by hand" }, "Import list") : null,
         b.path ? h("button", { need: "admin", class: "quiet", onclick: guard(async () => { await api("/watch", "POST", { path: b.path, interval_minutes: 60 }); toast("Folder is now watched."); }) }, "Watch this folder") : null,
         b.path ? h("button", { need: "operator", class: "quiet", onclick: () => addPaths([b.path]) }, "Add entire folder") : null,
-        h("button", { need: "operator", class: "quiet", onclick: () => { const d = dirs(); if (!d.length) return toast("Tick at least one folder first.");
+        !devMode() ? null : h("button", { need: "operator", class: "quiet", onclick: () => { const d = dirs(); if (!d.length) return toast("Tick at least one folder first.");
           state.tb.paths = [...new Set([...state.tb.paths, ...d])]; state.selected.clear(); location.hash = "tests"; } }, "Test selected folders"),
         h("button", { need: "operator", id: "addsel", onclick: () => addPaths([...state.selected]) }, `Add selected (${state.selected.size})`))),
     h("div", { class: "crumbs" }, crumbs),
@@ -1030,6 +1034,9 @@ const SETTING_FIELDS = [
     ["output_dir", "Output folder", "text", null, "Used when output handling is Write to output folder. Files keep their folders as they lie below the media folder. The folder must exist on mounted storage and must not be a media folder; it may lie inside one, and scans pass over it. New folders take the owner and permissions of the matching media folder."],
     ["backup_dir", "Backup folder for originals", "text", null, "Replace mode only. Leave empty to delete originals after verification. Originals keep their folders as they lie below the media folder, and a backup that is already there is never overwritten: the next one gets a number. The folder must exist on mounted storage; when it is missing, the file fails and its original stays where it is. It may be the same folder as the output folder."],
   ]],
+  ["Development", [
+    ["dev_mode", "Development mode", "checkbox", null, "Shows the Test bench tab and the Import list button on the Library page. Off by default. Turning it off only hides them: tests that are running go on, and tests and their results are kept."],
+  ]],
   ["Quality", [
     ["vmaf_target", "VMAF target (mean)", "number", null, "Average quality the output must reach. 96 is visually transparent for most viewers."],
     ["vmaf_floor", "VMAF floor (worst 1% of frames)", "number", null, "Protects difficult scenes that an average would hide."],
@@ -1107,6 +1114,7 @@ const SHORT = {
   nvenc_preset: ["p5 encodes faster. p7 makes slightly smaller files.", "NVIDIA preset"],
   cpu_fallback: ["Used when the GPU cannot reach the target.", "Fall back to the CPU encoder"],
   hw_decode: ["Frees the CPU. Used only if its self-test passes."],
+  dev_mode: ["Shows the Test bench tab and the Library's Import list button."],
 };
 
 // The pages of the side menu. A setting is on one page only. `when` hides a field that does nothing under the current settings.
@@ -1122,7 +1130,7 @@ const SETTINGS_PAGES = [
     note: ["HDR sources", "HDR files (HDR10, HDR10+, HLG and Dolby Vision) are left untouched, because the quality measure is not proven for HDR. 10-bit 4K video labelled BT.2020 without a transfer label is left untouched as well: it may be HDR that is not labelled. Each such file says so in its result."] },
   { id: "hardware", title: "Hardware", groups: [["Hardware", ["hardware", "nvenc_preset", "cpu_fallback", "hw_decode"]]] },
   { id: "users", title: "Users", rule: true, admin: true },
-  { id: "system", title: "System" },
+  { id: "system", title: "System", groups: [["Development", ["dev_mode"]]] },
 ];
 const SHOWN_WHEN = {
   output_dir: (s) => s.output_mode === "directory", backup_dir: (s) => s.output_mode === "replace",
@@ -1373,7 +1381,8 @@ function viewSettings() {
       state.statsAt = Date.now();
       api(statsUrl()).then((x) => { state.stats = x; if (state.view === "settings" && state.settingsPage === "system") redrawSettings(); }).catch((e) => toast(e.message));
     }
-    body = [systemPanel(st, sys), learnedPanel()];
+    body = [...page.groups.map(([title, keys]) => h("section", { class: "panel block" }, h("h2", { class: "label", style: "margin:0" }, title), h("div", { class: "form" }, keys.map(field)))),
+      systemPanel(st, sys), learnedPanel()];
   }
   else {
     body = page.groups.map(([title, keys]) => h("section", { class: "panel block" }, h("h2", { class: "label", style: "margin:0" }, title), h("div", { class: "form" }, keys.map(field))));
@@ -2084,6 +2093,7 @@ function render() {
     if (main.dataset.gate !== want) { main.dataset.gate = want; main.replaceChildren(...(state.me ? viewFirstPassword() : viewSignIn())); }
     return;
   }
+  if (state.view === "tests" && state.status && !devMode()) { location.hash = "queue"; return; }   // the Test bench is hidden while Development mode is off
   if (state.view === "compare" && cmp && main.firstChild === cmp.root) return;   // the player keeps its page: a redraw would stop it
   const wasGated = "gate" in main.dataset;
   delete main.dataset.gate;

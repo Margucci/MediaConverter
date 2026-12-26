@@ -47,6 +47,7 @@ DEFAULTS: dict = {
     "schedule_end": "23:59",
     "paused": False,
     "theme": "system",               # system | dark | light
+    "dev_mode": False,               # Development mode: shows the Test bench tab and the Library's Import list button
     "log_max_mb": 100,               # total size of the application log on disk; 0 = no size limit
     "log_max_days": 30,              # log files older than this are deleted; 0 = no age limit
 }
