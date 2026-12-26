@@ -30,10 +30,10 @@ STALE_TAGS = ("BPS", "NUMBER_OF_BYTES", "NUMBER_OF_FRAMES", "DURATION", "_STATIS
 
 
 # The whole-file quality check. With verification coverage on "Automatic", a file of ten minutes or
-# more is first scored at the widest spacing (every 12th, 6th or 3rd frame) that still scores 10,000
-# frames (quality.spacing_for). A result at every 6th or 12th frame that is within WIDE_PASS_MARGIN of
+# more is first scored at the widest spacing (every 12th, 6th or 3rd frame) that still scores
+# quality.MIN_SCORED frames (quality.spacing_for). A result at every 6th or 12th frame that is within WIDE_PASS_MARGIN of
 # a limit is followed by every 3rd frame, which scores other frames. A result at every 3rd frame
-# stands when it scored quality.MIN_SCORED frames or more; with fewer, one within FIRST_PASS_MARGIN
+# stands when it scored quality.FINAL_SCORED frames or more; with fewer, one within FIRST_PASS_MARGIN
 # of a limit is settled by every frame. A result that is clear of both limits, or clearly below one,
 # stands. Shorter files keep every frame: it is cheap there, and on a 66-second file every 3rd frame
 # read the 1% low 0.89 and 1.44 lower than every frame.
@@ -515,16 +515,19 @@ class Pipeline:
                 return
             if saving < s["min_savings_pct"] and not self.test:
                 raise Skip(f"Predicted saving {saving:.1f}% is below the {s['min_savings_pct']:g}% threshold; original kept")
-            checked = self._extra_samples(info, best)
+            def saving_when(grown: float) -> tuple[float, float]:
+                """Predicted size and saving when the video comes out `grown` times the first prediction."""
+                total = max(0.0, info.size - src_video_bytes + predicted_video * grown - audio_saved)
+                return total, 100 * (1 - total / info.size)
+
+            checked = self._extra_samples(info, best, saving_when)
             if checked is None:
                 last_reason = (f"{SPECS[encoder].label} did not reach the quality target on {EXTRA_SAMPLES} further samples, "
                                "so the long encode was not started")
                 continue
             if checked.q != best.q:
                 # The setting was lowered: the output grows by what the further samples grew.
-                grown = checked.sample_bytes / max(1, best.sample_bytes)
-                predicted_total = max(0.0, info.size - src_video_bytes + predicted_video * grown - audio_saved)
-                saving = 100 * (1 - predicted_total / info.size)
+                predicted_total, saving = saving_when(checked.sample_bytes / max(1, best.sample_bytes))
                 self.detail["prediction"].update(q=whole(checked.q), predicted_size=int(predicted_total), predicted_saving_pct=round(saving, 1))
                 if saving < s["min_savings_pct"] and not self.test:
                     raise Skip(f"More samples showed that q {fmt_q(best.q)} would miss the quality target. The setting that meets it "
@@ -1146,11 +1149,16 @@ class Pipeline:
             if os.path.exists(fixed):
                 os.remove(fixed)
 
-    def _extra_samples(self, info: MediaInfo, best):
+    def _extra_samples(self, info: MediaInfo, best, saving_when=None):
         """Before a long encode of a file at risk: score more samples at the chosen setting and lower it if they miss.
 
         Returns the result to encode with (the same one when the samples agree, or nothing was
         checked), or None when no setting within reach met the target on the further samples.
+
+        A conversion stops (Skip) when a round misses at a setting whose predicted saving is already
+        below the minimum: every setting that could still pass is larger, so the file would be kept
+        anyway. `saving_when(grown)` gives the predicted size and saving for a video `grown` times the
+        first prediction. Tests go on, because a test encodes whatever the saving.
         """
         s = self.s
         target, floor = float(s["vmaf_target"]), float(s["vmaf_floor"])
@@ -1186,6 +1194,17 @@ class Pipeline:
                             return best
                         # Same samples as the search, scaled by how much the further samples grew.
                         return replace(best, q=q, score=score, sample_bytes=int(best.sample_bytes * size / max(1, first_size)))
+                    if saving_when is not None and not self.test:
+                        _, saving = saving_when(size / max(1, first_size))
+                        minimum = float(s["min_savings_pct"])
+                        if saving < minimum:
+                            record["q"] = None
+                            record["stopped"] = {"q": whole(q), "predicted_saving_pct": round(saving, 1), "minimum_pct": minimum}
+                            log.info("Job %d: no further samples: q %s still misses and would save %.1f%%, below the %g%% threshold",
+                                     self.job["id"], fmt_q(q), saving, minimum)
+                            raise Skip(f"More samples showed that q {fmt_q(best.q)} would miss the quality target. At q {fmt_q(q)}, which still "
+                                       f"misses it, the predicted saving is already {saving:.1f}%, below the {minimum:g}% threshold, and every "
+                                       "setting that could pass is larger; original kept")
                     mean_per_q, p1_per_q, _ = self._file_slopes(cand, q)
                     steps = max(max(0.0, target - score.mean) / mean_per_q, max(0.0, floor - score.p1) / p1_per_q)
                     steps = min(MAX_RETRY_STEPS, max(best.step, math.ceil(steps / best.step - 1e-9) * best.step))
@@ -1310,10 +1329,10 @@ class Pipeline:
             for margin, wide, denser in ((WIDE_PASS_MARGIN, True, FIRST_PASS_SUBSAMPLE), (FIRST_PASS_MARGIN, False, 1)):
                 if sub == 1 or (sub > FIRST_PASS_SUBSAMPLE) != wide:
                     continue
-                if not wide and len(frames) >= quality.MIN_SCORED:
+                if not wide and len(frames) >= quality.FINAL_SCORED:
                     # Every 3rd frame of a long file reads like every frame (see the figures above), so it decides.
                     coverage += (f". That result stands: {spaced(sub)} scored {len(frames):,} frames, and a pass that scores "
-                                 f"{quality.MIN_SCORED:,} or more is not repeated on every frame")
+                                 f"{quality.FINAL_SCORED:,} or more is not repeated on every frame")
                     break
                 if not near(score, margin):
                     coverage += (f". That result stood: mean {score.mean:.2f} and 1% low {score.p1:.2f}, "

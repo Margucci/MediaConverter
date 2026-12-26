@@ -5,6 +5,8 @@ What is tested:
     smallest such setting is encoded and the whole file decides (the 1% floor must still hold);
   * before a long file at risk is encoded (sample 1% low less than 2.0 above the floor), 25 other
     samples are scored at the chosen setting, and the setting is lowered when they miss.
+    A conversion gives the file up as soon as a round misses at a setting that already saves less
+    than the minimum; a test goes on.
 The encoder and the scoring are replaced by fixed numbers, so no ffmpeg is needed.
 """
 from types import SimpleNamespace as NS
@@ -121,6 +123,48 @@ def test_no_long_encode_is_started_when_no_setting_in_reach_passes(long_file):
     p, info, best, asked = long_file({26: (97.0, 90.0, 2500), 23: (97.5, 90.5, 3200), 20: (98.0, 91.0, 4000)})
     assert p._extra_samples(info, best) is None and p.detail["extra_samples"]["q"] is None
     assert len(asked["q"]) == 3
+
+
+def saving(first_pct: float):
+    """A stand-in for the caller's sum: the first prediction saves `first_pct`, and the output grows as the samples grew."""
+    return lambda grown: (0.0, 100 - (100 - first_pct) * grown)
+
+
+def test_a_conversion_stops_when_a_missing_round_already_saves_too_little(long_file):
+    """What it tests: the first prediction saves 30%. The second round, at q 23, still misses and its samples are 28%
+    larger, which leaves 10.4% of saving: above the minimum of 10, so a third round follows, and the file is given up
+    there (it misses at -12%). With a minimum of 15 the file is given up after the second round, and the third
+    (about 5 minutes on a 4K file) is not run."""
+    by_q = {26: (97.0, 90.0, 2500), 23: (97.5, 90.5, 3200), 20: (98.0, 91.0, 4000)}
+    p, info, best, asked = long_file(by_q)
+    p.s["min_savings_pct"] = 10.0
+    with pytest.raises(pipeline.Skip, match=r"At q 20, which still misses it, the predicted saving is already -12\.0%, below the 10% threshold"):
+        p._extra_samples(info, best, saving(30.0))
+    assert asked["q"] == [26, 23, 20]
+
+    p, info, best, asked = long_file(by_q)
+    p.s["min_savings_pct"] = 15.0
+    with pytest.raises(pipeline.Skip, match=r"At q 23, which still misses it, the predicted saving is already 10\.4%, below the 15% threshold"):
+        p._extra_samples(info, best, saving(30.0))
+    assert asked["q"] == [26, 23], "the third round is not run"
+    assert p.detail["extra_samples"]["stopped"] == {"q": 23, "predicted_saving_pct": 10.4, "minimum_pct": 15.0}
+    assert p.detail["extra_samples"]["q"] is None and len(p.detail["extra_samples"]["rounds"]) == 2
+
+
+def test_a_round_that_passes_is_never_stopped_by_this_rule(long_file):
+    """What it tests: a setting that passes on the further samples is returned even when it saves too little;
+    the caller then keeps the original with its own message, as before."""
+    p, info, best, asked = long_file({26: (97.0, 91.5, 2500), 25: (97.3, 92.2, 3400)})
+    p.s["min_savings_pct"] = 15.0
+    checked = p._extra_samples(info, best, saving(30.0))
+    assert checked.q == 25 and "stopped" not in p.detail["extra_samples"]
+
+
+def test_a_test_goes_on_whatever_the_saving(long_file):
+    """What it tests: a test encodes every file on purpose, so its further samples are not cut short."""
+    p, info, best, asked = long_file({26: (97.0, 90.0, 2500), 23: (97.5, 90.5, 3200), 20: (98.0, 91.0, 4000)})
+    p.s["min_savings_pct"], p.test = 15.0, True
+    assert p._extra_samples(info, best, saving(30.0)) is None and asked["q"] == [26, 23, 20]
 
 
 def test_a_short_file_or_a_comfortable_result_is_not_checked(long_file):

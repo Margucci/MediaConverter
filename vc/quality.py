@@ -40,7 +40,13 @@ DRIFT_PERIOD = 97  # prime, so it shares no factor with any encoder frame patter
 # this way took 17.7 s for 40 s of film against 60.6 s for every 3rd frame the old way, and each
 # of the 218 frames scored got the same score as in an every-frame run (docs/tuning.md).
 SPACINGS = (12, 6, 3)
-MIN_SCORED = 10_000
+# 5,000 since 0.11.0 (10,000 before). Held against every frame on an RTX 3050 with 5,100 to 6,500
+# frames scored at every 6th or 12th frame: the 1% low read +0.110, +0.054 and -0.076 (three files).
+# A result within pipeline.WIDE_PASS_MARGIN of a limit is still scored again at every 3rd frame.
+MIN_SCORED = 5_000
+# A result at every 3rd frame is final when it scored this many frames (pipeline._verify). This is
+# its own number: it was confirmed with 13,000 frames and more, and does not follow MIN_SCORED down.
+FINAL_SCORED = 10_000
 # Groups per period at each grouped spacing. A period is groups x spacing + 1 frames = DRIFT_PERIOD,
 # so the scored frames move along by one frame every period and land on every position of an
 # encoder's frame pattern equally often, as the drift drop does for every 3rd frame.
