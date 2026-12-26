@@ -736,7 +736,7 @@ function viewIssues() {
           if (!confirm(`Dismiss all ${list.length} entries? They leave this list; the jobs and the log keep their records.`)) return;
           await api("/issues/dismiss", "POST", {}); await reload();
         }) }, "Dismiss all") : null)),
-    h("div", { class: "msg", style: "padding:0 12px 12px" }, "Files whose result points at something the program should handle better: an encoder that stopped answering to the quality level, a header that disagrees with what the file decodes to, an encoder or tool error, a stalled step, a whole-file quality miss. A damaged file, or a file that simply could not be made smaller, is not listed. An entry leaves the list when it is dismissed or when a later run of the same file finishes. To have these addressed, export the redacted list and take it back to Claude."),
+    h("div", { class: "msg", style: "padding:0 12px 12px" }, "Files whose result points at something the program should handle better: an encoder that stopped answering to the quality level, a header that disagrees with what the file decodes to, an encoder or tool error, a stalled step, a whole-file quality miss. A file whose output name already belongs to another file is listed too: that one is yours to settle by renaming one of the two. A damaged file, or a file that simply could not be made smaller, is not listed. An entry leaves the list when it is dismissed or when a later run of the same file finishes. To have these addressed, export the redacted list and take it back to Claude."),
     list.length ? h("div", { class: "scroll" }, h("table", { style: "min-width:820px" },
       h("thead", {}, h("tr", {}, ["File", "Kind", "What happened", "Found", ""].map((t) => h("th", { scope: "col" }, t)))),
       h("tbody", {}, rows))) : h("div", { class: "empty" }, "Nothing is listed. No file has met a problem that needs a program change."))];
@@ -981,9 +981,9 @@ function usersPanel() {
 const SETTING_FIELDS = [
   ["Output", [
     ["codec", "Codec", "select", [["hevc", "HEVC (H.265)"], ["av1", "AV1"]], "AV1 needs an RTX 40-series, Intel Arc or Radeon RX 7000 or newer; otherwise the CPU encoder is used."],
-    ["output_mode", "Output handling", "select", [["directory", "Write to output folder"], ["replace", "Replace original"]], "Replace swaps the original only after every verification check passes."],
-    ["output_dir", "Output folder", "text", null, "Used when output handling is Write to output folder. Folder structure is mirrored."],
-    ["backup_dir", "Backup folder for originals", "text", null, "Replace mode only. Leave empty to delete originals after verification."],
+    ["output_mode", "Output handling", "select", [["directory", "Write to output folder"], ["replace", "Replace original"]], "Replace swaps the original only after every verification check passes. The new file takes the original's name with .mkv; when another file already has that name the job fails, nothing is overwritten and the file is listed under Issues. After a switch from the output folder to Replace, files that were already converted into the output folder count as done and are skipped: Settings > System has a button that clears those marks."],
+    ["output_dir", "Output folder", "text", null, "Used when output handling is Write to output folder. Files keep their folders as they lie below the media folder. The folder must exist on mounted storage and must not be a media folder; it may lie inside one, and scans pass over it. New folders take the owner and permissions of the matching media folder."],
+    ["backup_dir", "Backup folder for originals", "text", null, "Replace mode only. Leave empty to delete originals after verification. Originals keep their folders as they lie below the media folder, and a backup that is already there is never overwritten: the next one gets a number. The folder must exist on mounted storage; when it is missing, the file fails and its original stays where it is. It may be the same folder as the output folder."],
   ]],
   ["Quality", [
     ["vmaf_target", "VMAF target (mean)", "number", null, "Average quality the output must reach. 96 is visually transparent for most viewers."],
@@ -1037,9 +1037,9 @@ function settingValue(key, v) {
 // One short line of help per setting; the full text above is then behind "More". [short help, shorter label].
 const SHORT = {
   codec: ["AV1 needs an RTX 40-series, Intel Arc, or Radeon RX 7000 or newer."],
-  output_mode: ["Replace swaps the original only after every check passes."],
-  output_dir: ["Folder structure is mirrored."],
-  backup_dir: ["Leave empty to delete originals after verification."],
+  output_mode: ["Replace swaps the original only after every check passes. Another file's name is never taken."],
+  output_dir: ["Folders are kept as below the media folder. Must be on mounted storage."],
+  backup_dir: ["Leave empty to delete originals after verification. Must be on mounted storage."],
   vmaf_target: ["Average quality to reach. 96 looks the same as the source to most viewers."],
   search_depth: ["Deeper takes longer and usually finds a smaller file."],
   verify_subsample: ["How many frames of the finished file are scored."],
@@ -1147,6 +1147,8 @@ function systemPanel(st, sys) {
       h("span", { class: "msg" }, `Analysis record: ${Object.entries(st.ledger || {}).map(([k, v]) => `${v.toLocaleString()} ${k}`).join(", ") || "empty"}. Files in the record are not analyzed again unless they change.`),
       h("div", { class: "actions" },
         h("button", { need: "admin", class: "quiet small", onclick: guard(async () => { const r = await api("/ledger/clear?outcome=failed", "POST"); toast(`${r.deleted} failed records forgotten.`); refresh(); }) }, "Forget failed"),
+        st.ledger_copies ? h("button", { need: "admin", class: "quiet small", title: "Files that were converted into the output folder while their original stayed in place. They count as done and are skipped. Clearing the marks lets them be converted again, for example after a switch to Replace original.",
+          onclick: guard(async () => { if (!confirm(`Clear the "already converted" mark of ${st.ledger_copies.toLocaleString()} file(s) whose output went to the output folder? Their originals are still in place and become eligible for conversion again. Nothing is deleted.`)) return; const r = await api("/ledger/clear?outcome=copies", "POST"); toast(`${r.deleted} marks cleared.`); refresh(); }) }, `Clear ${st.ledger_copies.toLocaleString()} output-folder marks`) : null,
         h("button", { need: "admin", class: "quiet small", onclick: guard(async () => { if (!confirm("Forget every analysis record? All files become eligible for analysis again.")) return; const r = await api("/ledger/clear", "POST"); toast(`${r.deleted} records forgotten.`); refresh(); }) }, "Forget all"))),
     sys && sys.half_steps && Object.keys(sys.half_steps).length ? h("div", { style: "padding:10px 12px" }, h("div", { class: "label" }, "Half steps of the quality level"),
       h("div", { class: "checks one", style: "margin-top:6px" }, Object.entries(sys.half_steps).map(([name, t]) => h("div", { class: t.usable ? "ok" : "no" }, `${name}: ${t.detail}`)))) : null,

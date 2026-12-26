@@ -142,6 +142,11 @@ class _Result:
         return iter(self.fetchall())
 
 
+def _like(text: str) -> str:
+    """`text` as a literal inside a LIKE pattern (with ESCAPE '\\'): % and _ in file names are plain characters."""
+    return text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
 class Database:
     def __init__(self, path: str | None = None):
         self.path = path or os.path.join(config.DATA_DIR, "mediaconverter.db")
@@ -411,6 +416,29 @@ class Database:
         if row and row["size"] == size and abs(row["mtime"] - mtime) < 2:
             return dict(row)
         return None
+
+    def ledger_row(self, path: str) -> dict | None:
+        row = self._exec("SELECT * FROM ledger WHERE path=?", (path,)).fetchone()
+        return dict(row) if row else None
+
+    def ledger_forget_copies(self) -> int:
+        """Forget the sources that were converted into the output folder and are themselves unchanged.
+
+        Output-folder mode records such a source as converted so that it is not analyzed again.
+        After a switch to replacing originals these are the files still to do.
+        """
+        return self._exec("DELETE FROM ledger WHERE outcome='converted' AND reason LIKE 'output at %'").rowcount
+
+    def ledger_copies(self) -> int:
+        return self._exec("SELECT COUNT(*) n FROM ledger WHERE outcome='converted' AND reason LIKE 'output at %'").fetchone()["n"]
+
+    def earlier_twins(self, job_id: int, folder: str, stem: str) -> list[dict]:
+        """Jobs in work now, queued earlier than this one, for another file in the same folder with the same name before its extension."""
+        marks = ",".join("?" * len(ACTIVE))
+        rows = self._exec(f"SELECT * FROM jobs WHERE id < ? AND kind != 'test' AND status IN ({marks}) AND path LIKE ? ESCAPE '\\'",
+                          (job_id, *ACTIVE, _like(folder.rstrip("/") + "/" + stem) + ".%")).fetchall()
+        return [j for j in (self._job(r) for r in rows)
+                if os.path.dirname(j["path"]) == folder.rstrip("/") and os.path.splitext(os.path.basename(j["path"]))[0] == stem]
 
     def ledger_put(self, path: str, outcome: str, reason: str = "", version: str = "") -> None:
         try:

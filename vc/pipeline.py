@@ -10,7 +10,7 @@ import time
 from contextlib import contextmanager
 from dataclasses import replace
 
-from . import __version__, audio, audiocheck, catalog, classify, config, cpu, hardware, health, issues, learn, quality, telemetry, testprofile
+from . import __version__, audio, audiocheck, catalog, classify, config, cpu, folders, hardware, health, issues, learn, quality, telemetry, testprofile
 from .db import ACTIVE
 from .encoders import SPECS, Candidate, candidates, fmt_q, frames_on_gpu, rate_limit, video_args
 from .log import log
@@ -81,9 +81,12 @@ class Failed(Exception):
     for failures that a change to the program could remove.
     """
 
-    def __init__(self, message: str, issue: str = "", data: dict | None = None):
+    def __init__(self, message: str, issue: str = "", data: dict | None = None, remember: bool = True):
         super().__init__(message)
         self.issue, self.data = issue, data or {}
+        # False for a fault of the setup and not of the file (a folder that is missing): the record
+        # of analyzed files is not written, so the file is taken up again once the fault is gone.
+        self.remember = remember
 
 
 # Shares of the "sampling" stage: cutting the samples, then the search.
@@ -159,10 +162,14 @@ def frame_times(output: list[float] | None, source: list[float] | None) -> dict:
     return {"measured": True, "worst_ms": round(worst * 1000, 2), "shared": max(0, shared), "frames": len(a)}
 
 
-def temp_name(dest: str) -> str:
-    """Where an output is written until it has passed verification."""
+def temp_name(dest: str, job_id: int | str = "") -> str:
+    """Where an output is written until it has passed verification.
+
+    The job's number is part of the name, so two files that would get the same output name can
+    never write into one temp file while both are on their way.
+    """
     folder, name = os.path.split(dest)
-    return os.path.join(folder, f".{name}.vcpart")
+    return os.path.join(folder, f".{name}.{job_id}.vcpart" if job_id != "" else f".{name}.vcpart")
 
 
 def purge_leftovers(db) -> int:
@@ -187,7 +194,7 @@ def purge_leftovers(db) -> int:
         if job.get("kind") == "test" and not job["options"].get("test_keep"):
             continue  # test output lives in the work folder, already gone (a kept test writes beside its destination)
         try:
-            temp = temp_name(Pipeline(db, job, settings, None)._destination())
+            temp = temp_name(Pipeline(db, job, settings, None)._destination(), job["id"])
         except Exception:
             continue
         for path in (temp, temp + ".audio"):
@@ -373,7 +380,7 @@ class Pipeline:
                 self.issue("stall", text, {"output": (exc.stderr or "").splitlines()[-5:]})
             elif isinstance(exc, ToolError):
                 self.issue("tool_error", text, {"output": (exc.stderr or "").splitlines()[-15:]})
-            if self.remember:
+            if self.remember and getattr(exc, "remember", True):
                 self.db.ledger_put(self.job["path"], "failed", text, __version__)
             self.db.update_job(job_id, status="failed", message=text, detail=self.detail, finished=time.time())
         finally:
@@ -409,6 +416,7 @@ class Pipeline:
         self.detail["source"] = source_facts(info)
         self._check_supported(info, codec)
         self._check_container(info)
+        self._check_places()
         if self.keep:  # before any work: the folder may have changed since the list was imported
             problem = testprofile.folder_problem(s["output_dir"])
             if problem:
@@ -972,8 +980,8 @@ class Pipeline:
         return replace(result, q=trial.q, score=trial.score, sample_bytes=trial.bytes)
 
     def _temp_path(self, dest: str) -> str:
-        os.makedirs(os.path.dirname(dest), exist_ok=True)
-        return temp_name(dest)
+        folders.make(os.path.dirname(dest), os.path.dirname(self.job["path"]))
+        return temp_name(dest, self.job["id"])
 
     def _destination(self) -> str:
         src = self.job["path"]
@@ -988,9 +996,54 @@ class Pipeline:
             return os.path.join(self.workdir, "output", stem)
         if self.s["output_mode"] == "replace":
             return os.path.join(os.path.dirname(src), stem)
+        # Below the output folder as below the media folder, not as below the folder that was queued:
+        # two seasons queued one by one must not write "Episode 01.mkv" into the same place.
+        return os.path.normpath(os.path.join(self.s["output_dir"], os.path.dirname(self._below(src)), stem))
+
+    def _below(self, src: str) -> str:
+        """The source's path below its media folder; below the queued folder for a file outside every media folder."""
         root = self.job["root"]
-        rel_dir = os.path.relpath(os.path.dirname(src), root) if root and src.startswith(root.rstrip("/") + "/") else ""
-        return os.path.normpath(os.path.join(self.s["output_dir"], rel_dir, stem))
+        return folders.below_media(src) or (os.path.relpath(src, root) if root and src.startswith(root.rstrip("/") + "/")
+                                            else os.path.basename(src))
+
+    def _check_places(self) -> None:
+        """Before any work, and again before the file is moved: the places this job writes to are usable and free.
+
+        The output is always named after the source with ".mkv". A different file of that name is
+        never overwritten: the job fails, the original stays, and the file is listed on the Issues
+        page, because only the owner can say which of the two should keep the name.
+        """
+        if self.test:
+            return
+        s, src, dest = self.s, self.job["path"], self._destination()
+        if s["output_mode"] == "replace":
+            if s["backup_dir"]:
+                problem = folders.problem(s["backup_dir"], "backup folder")
+                if problem:
+                    raise Failed(f"{problem} The original was not replaced, because it could not be backed up first. "
+                                 "Correct the folder in Settings, then queue the file again.", remember=False)
+        else:
+            problem = folders.problem(s["output_dir"], "output folder", create=True)
+            if problem:
+                raise Failed(f"{problem} Nothing was written. Correct the folder in Settings, then queue the file again.", remember=False)
+        taken = ""
+        if os.path.lexists(dest) and not (os.path.exists(src) and os.path.samefile(dest, src)):
+            earlier = self.db.ledger_row(src) if s["output_mode"] != "replace" else None
+            if not (earlier and earlier["reason"] == f"output at {dest}"):  # its own earlier output may be written again
+                taken = "another file with that name is already there"
+        if not taken:
+            folder, stem = os.path.dirname(src), os.path.splitext(os.path.basename(src))[0]
+            for other in self.db.earlier_twins(self.job["id"], folder, stem):  # the earlier job keeps the name
+                if Pipeline(self.db, other, s, None)._destination() == dest:
+                    taken = f"another file in work now gets the same name ({os.path.basename(other['path'])})"
+                    break
+        if taken:
+            name = os.path.basename(dest)
+            text = (f'The output of this file would be named "{name}", and {taken}. Nothing was overwritten and the original is '
+                    "untouched. Rename one of the two files, then queue this one again (tick \"Include files that were already "
+                    "analyzed\" if it kept its name).")
+            self.issue("name_conflict", text, {"output_name": name})
+            raise Failed(text)
 
     def _encode_and_verify(self, info: MediaInfo, best, plan: list[dict]):
         """Full encodes until one verifies. Returns True, or the reason the encoder failed.
@@ -1621,16 +1674,28 @@ class Pipeline:
             os.chown(self.temp_out, st.st_uid, st.st_gid)
         except OSError:
             pass
+        self._check_places()  # again, now: the folder may have gone or the name been taken while this file was in work
         # Where the original is afterwards, for the side-by-side player (compare.pair): "" when it was not kept.
         if self.s["output_mode"] == "replace":
             backup = self.s["backup_dir"]
             if backup:
-                root = self.job["root"]
-                rel = os.path.relpath(src, root) if root and src.startswith(root.rstrip("/") + "/") else os.path.basename(src)
-                target = os.path.join(backup, rel)
-                os.makedirs(os.path.dirname(target), exist_ok=True)
-                shutil.move(src, target)
-                os.replace(self.temp_out, dest)
+                # Below the backup folder as below the media folder, and never over a backup that is already there.
+                target = folders.free_name(os.path.join(backup, self._below(src)))
+                folders.make(os.path.dirname(target), os.path.dirname(src))
+                try:
+                    shutil.move(src, target)
+                except OSError as exc:
+                    if os.path.exists(src) and os.path.lexists(target):  # a copy to other storage that broke off
+                        try:
+                            os.remove(target)
+                        except OSError:
+                            pass
+                    raise Failed(f"The original could not be moved to the backup folder ({exc.strerror or exc}). It was not replaced.", remember=False)
+                try:
+                    os.replace(self.temp_out, dest)
+                except OSError:
+                    shutil.move(target, src)  # the new file could not take its place: the original goes back
+                    raise
                 self.detail["original"] = {"replaced": True, "path": target}
             else:
                 os.replace(self.temp_out, dest)  # atomic when the name is unchanged
@@ -1667,6 +1732,7 @@ class HealthCheck(Pipeline):
         dest, size = "", 0
         if report["verdict"] == "repairable" and options.get("check_repair"):
             dest = self._destination()
+            self._check_places()
             self.temp_out = self._temp_path(dest)
             self.report("finalizing", 0, "Rewriting the file without re-encoding")
             rows = health.repair(info, self.temp_out, depth, self.cancel, self._stage_progress)

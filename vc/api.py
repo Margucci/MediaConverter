@@ -15,7 +15,7 @@ from pydantic import BaseModel
 
 import threading
 
-from . import __version__, about, audio, audiocheck, auth, catalog, classify, compare, config, hardware, issues, learn, log, scanner, telemetry, testbench, testprofile, tools
+from . import __version__, about, audio, audiocheck, auth, catalog, classify, compare, config, folders, hardware, issues, learn, log, scanner, telemetry, testbench, testprofile, tools
 from .db import ACTIVE, FINISHED, Database
 from .probe import probe
 from .worker import Manager
@@ -339,7 +339,7 @@ def system(refresh: bool = False):
 def status():
     """Everything the dashboard polls, in one call."""
     system = sampler.snapshot()
-    return {"stats": db.stats(), "ledger": db.ledger_stats(), "gpus": system["gpus"], "system": system, "settings": db.settings(),
+    return {"stats": db.stats(), "ledger": db.ledger_stats(), "ledger_copies": db.ledger_copies(), "gpus": system["gpus"], "system": system, "settings": db.settings(),
             "issues": db.issue_count(),
             "active": [db.get_job(i) for i in manager.running_ids()], "paused": manager.paused_ids(), "time": time.time()}
 
@@ -661,10 +661,16 @@ def statistics_reset(what: str = "counters"):
 
 @app.post("/api/ledger/clear")
 def clear_ledger(outcome: str = ""):
-    """Forget analysis records so files are checked again. outcome: kept, failed, converted, or empty for all."""
-    if outcome not in ("", "kept", "failed", "converted"):
+    """Forget analysis records so files are checked again. outcome: kept, failed, converted, or empty for all.
+
+    "copies" forgets only the sources that were converted into the output folder and are themselves
+    unchanged: the files still to do after a switch from the output folder to replacing originals.
+    """
+    if outcome not in ("", "kept", "failed", "converted", "copies"):
         raise HTTPException(400, "unknown outcome")
-    return {"deleted": db.ledger_clear(outcome or None)}
+    deleted = db.ledger_forget_copies() if outcome == "copies" else db.ledger_clear(outcome or None)
+    catalog.forget_cache()  # the Conversions ring reads this record
+    return {"deleted": deleted}
 
 
 @app.post("/api/analyze")
@@ -710,10 +716,32 @@ def get_settings():
     return db.settings()
 
 
+def _folder_problem(stored: dict, changes: dict) -> str:
+    """Why the output or backup folder in `changes` cannot be saved; "" when nothing stands in the way.
+
+    A folder is checked when it is set or changed, and when the output handling is switched to the
+    mode that uses it. The same check runs again before every file (pipeline._check_places), since
+    a folder that was fine when saved can be gone later.
+    """
+    new = {**stored, **changes}
+    switched = "output_mode" in changes and changes["output_mode"] != stored.get("output_mode")
+    backup, output = str(new.get("backup_dir") or "").strip(), str(new.get("output_dir") or "").strip()
+    if backup and (backup != stored.get("backup_dir") or (switched and new.get("output_mode") == "replace")):
+        problem = folders.problem(backup, "backup folder")
+        if problem:
+            return problem
+    if output != stored.get("output_dir") or (switched and new.get("output_mode") == "directory"):
+        return folders.problem(output, "output folder", create=True)
+    return ""
+
+
 @app.put("/api/settings")
 def put_settings(changes: dict, request: Request):
     if not auth.may_change_settings(request.state.user, set(changes)):
         raise HTTPException(403, f"Your role ({request.state.user['role']}) cannot change settings.")
+    problem = _folder_problem(db.settings(), changes)
+    if problem:
+        raise HTTPException(400, f"{problem} Nothing was saved.")
     try:
         saved = db.update_settings(changes)
     except KeyError as exc:

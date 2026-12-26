@@ -8,6 +8,7 @@ check that a conversion records where the original went. No ffmpeg is needed.
 What each test checks is stated in its first line.
 """
 import os
+from types import SimpleNamespace
 
 import pytest
 
@@ -157,9 +158,10 @@ def test_a_conversion_records_where_the_original_went(place, mode, backup_set, r
     dest = str(out / "Night Train" / "e01.mkv") if mode == "directory" else str(media / "Night Train" / "e01.mkv")
     p = Pipeline.__new__(Pipeline)
     st = os.stat(src)
-    p.job = {"id": 1, "root": str(media), "source_size": st.st_size, "source_mtime": st.st_mtime}
-    p.s = {"output_mode": mode, "backup_dir": str(backup) if backup_set else ""}
-    p.temp_out, p.detail = temp, {}
+    p.job = {"id": 1, "path": src, "root": str(media), "source_size": st.st_size, "source_mtime": st.st_mtime, "options": {}}
+    p.s = {"output_mode": mode, "output_dir": str(out), "backup_dir": str(backup) if backup_set else ""}
+    p.temp_out, p.detail, p.test, p.keep = temp, {}, False, False
+    p.db = SimpleNamespace(ledger_row=lambda path: None, earlier_twins=lambda job_id, folder, stem: [])  # the places are checked again before the move
     p._place(src, dest)
     kept = str(backup / "Night Train" / "e01.avi")
     assert p.detail["original"] == {"replaced": replaced, "path": src if not replaced else kept if backup_set else ""}

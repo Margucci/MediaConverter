@@ -28,6 +28,7 @@ KINDS: dict[str, str] = {
     "full_file_miss": "Whole-file quality miss",
     "track_converted": "Track converted to fit Matroska",
     "track_dropped": "Track left out",
+    "name_conflict": "Output name taken",
 }
 # Warnings the app deals with itself. They stay on the job (queue row and Details). They are put
 # on the Issues list only when that job does not finish, so the count means "the program has to change".

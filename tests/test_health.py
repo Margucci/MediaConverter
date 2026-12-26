@@ -90,6 +90,8 @@ def _database(files, tmp_path, monkeypatch, **settings):
     monkeypatch.setattr(config, "MEDIA_ROOTS", [str(files.parent)])
     db = Database()
     db.update_settings({"search_depth": "fast", "sample_seconds": 3, "hardware": "cpu", "output_dir": str(tmp_path / "out"), **settings})
+    if db.settings()["backup_dir"]:
+        os.makedirs(db.settings()["backup_dir"], exist_ok=True)  # the app moves originals only into a backup folder that exists (0.12.0)
     return db
 
 
@@ -103,7 +105,8 @@ def test_a_timestamp_fault_is_found_and_a_repair_that_does_not_cure_it_is_thrown
     job = db.get_job(job_id)
     report = job["detail"]["health"]
     assert job["status"] == "done" and report["verdict"] == "repairable" and not report["damage"], job["message"]
-    assert "non monotonically increasing dts" in report["timestamps"][0]["message"]
+    # Findings are listed by where in the file they were met; two met at the same place come in the order ffmpeg wrote them.
+    assert any("non monotonically increasing dts" in found["message"] for found in report["timestamps"]), report["timestamps"]
     # Rewriting this file does not put its audio timestamps in order, the second check says so, and nothing is kept.
     failed = [c["name"] for c in job["detail"]["checks"] if not c["ok"]]
     assert failed == ["Second check"] and "did not pass its checks (Second check); original kept" in job["message"]

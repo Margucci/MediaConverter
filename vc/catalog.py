@@ -112,7 +112,7 @@ def forget_cache() -> None:
 def _folders(db) -> tuple[list[str], list[str]]:
     usable, left_out = [], []
     for root in config.MEDIA_ROOTS:
-        if os.path.isdir(root) and next(iter(scanner.video_files(root)), None) is not None:
+        if os.path.isdir(root) and next(iter(scanner.video_files(root, leave_out=scanner.kept_out(db))), None) is not None:
             usable.append(root)
         elif db.catalog([root]):
             left_out.append(root)

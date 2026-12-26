@@ -94,12 +94,17 @@ def test_a_folder_that_cannot_take_the_outputs_stops_the_import(library, tmp_pat
     """What it tests: a missing output folder, or one that is the library or above it, is named in the preview and nothing is queued."""
     c, media, paths, out = library
     text = listed(paths.values(), keep=True)
+    from vc import api
     for folder, words in ((str(tmp_path / "gone"), "does not exist"), (str(media), "media folder"), (str(tmp_path), "media folder")):
-        assert c.put("/api/settings", json={"output_dir": folder}).status_code == 200
+        saved = c.put("/api/settings", json={"output_dir": folder})
+        if words == "media folder":  # since 0.12.0 Settings does not save a media folder as the output folder
+            assert saved.status_code == 400 and words in saved.json()["detail"]
+            api.db.update_settings({"output_dir": folder})  # as it could arrive from an imported settings file
+        else:
+            assert saved.status_code == 200
         assert words in preview(c, text)["keep"]["problem"], folder
         res = c.post("/api/tests/profile/queue", json={"text": text})
         assert res.status_code == 400 and words in res.json()["detail"]
-    from vc import api
     assert api.db.list_jobs(kind="test") == []
     assert c.put("/api/settings", json={"output_dir": str(out)}).status_code == 200
     assert testprofile.folder_problem(str(media / "Films" / "converted")) != "", "a folder that does not exist yet"
