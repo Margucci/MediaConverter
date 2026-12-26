@@ -120,6 +120,8 @@ The version number lives in the `VERSION` file and is shown in the web UI under 
   `test_units.py`; the stand-in job in `test_player_files.py`; `test_import_list.py` (a media folder as
   output folder is refused on save); the backup folder is created first in `test_health.py`; the old
   database in `test_statistics_by_folder.py` drops the new index with its column.
+- `test_health.py`: the damaged-source test now runs twice, with the Quick check (the damage is found
+  before the search) and with the check off (the decoder finds it during the conversion, as before).
 - `test_health.py`: two findings at the same position can come in either order (it failed about one run
   in four); the check now looks for the finding instead of taking the first.
 
