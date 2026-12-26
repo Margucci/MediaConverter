@@ -314,7 +314,7 @@ def summary(job: dict) -> dict:
     """
     d = job["detail"]
     slim = {k: d[k] for k in ("source", "content", "prediction", "result", "live", "audio_offer", "timing", "test", "health",
-                              "warnings", "needs_program_change", "waiting", "waiting_attempt") if k in d}
+                              "warnings", "needs_program_change", "waiting", "waiting_attempt", "restored") if k in d}
     return {**{k: v for k, v in job.items() if k != "detail"}, "detail": slim}
 
 

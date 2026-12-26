@@ -508,14 +508,15 @@ class Database:
         return self._exec("DELETE FROM savings WHERE id=(SELECT id FROM savings WHERE path=? ORDER BY finished DESC LIMIT 1)", (path,)).rowcount
 
     # originals the app moved to the backup folder -----------------------------------------------------
-    def backup_put(self, path: str, source: str, output: str, job: int | None, made: float | None = None) -> None:
+    def backup_put(self, path: str, source: str, output: str, job: int | None, made: float | None = None, known_stays: bool = False) -> None:
+        """Note a backup the app made. With `known_stays` a path that is already noted keeps its entry."""
         try:
             st = os.stat(path)
         except OSError:
             return
-        self._exec("INSERT INTO backups(path, source, output, size, mtime, made, job) VALUES(?,?,?,?,?,?,?) "
-                   "ON CONFLICT(path) DO UPDATE SET source=excluded.source, output=excluded.output, size=excluded.size, "
-                   "mtime=excluded.mtime, made=excluded.made, job=excluded.job",
+        then = "NOTHING" if known_stays else ("UPDATE SET source=excluded.source, output=excluded.output, size=excluded.size, "
+                                              "mtime=excluded.mtime, made=excluded.made, job=excluded.job")
+        self._exec(f"INSERT INTO backups(path, source, output, size, mtime, made, job) VALUES(?,?,?,?,?,?,?) ON CONFLICT(path) DO {then}",
                    (path, source, output, st.st_size, st.st_mtime, time.time() if made is None else made, job))
 
     def backups(self, before: float | None = None) -> list[dict]:
@@ -539,7 +540,7 @@ class Database:
         for row in self._exec("SELECT id, path, output_path, detail, finished FROM jobs WHERE status='done' AND kind='convert'"):
             placed = (json.loads(row["detail"] or "{}") or {}).get("original") or {}
             if placed.get("replaced") and placed.get("path") and os.path.isfile(placed["path"]):
-                self.backup_put(placed["path"], row["path"], row["output_path"] or "", row["id"], made=row["finished"] or time.time())
+                self.backup_put(placed["path"], row["path"], row["output_path"] or "", row["id"], made=row["finished"] or time.time(), known_stays=True)
                 count += 1
         self.set_meta("backups_backfilled", True)
         return count

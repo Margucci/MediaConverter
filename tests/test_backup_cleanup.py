@@ -115,3 +115,28 @@ def test_backups_made_by_an_earlier_version_are_noted_once_from_the_job_records(
     assert api.db.backfill_backups() == 1 and api.db.backfill_backups() == 0
     row = api.db.backups()[0]
     assert (row["path"], row["source"], row["output"], row["size"], row["job"]) == (str(kept), str(src), str(out), 5000, job)
+    # A backup that is already noted keeps its own date: the catch-up never makes one look newer or older.
+    aged(kept, 40)
+    api.db._exec("DELETE FROM settings WHERE key='_backups_backfilled'")
+    api.db.backfill_backups()
+    assert time.time() - api.db.backups()[0]["made"] > 39 * DAY
+
+
+def test_a_conversion_notes_the_backup_it_makes(stored):
+    """The pipeline's own step (Pipeline._place): the original it moves to the backup folder is noted with its converted file and job."""
+    import threading
+    from vc.pipeline import Pipeline
+    c, media, backup = stored
+    src = media / "Night Train" / "Episode 01.mp4"
+    src.write_bytes(b"the original")
+    job_id = api.db.add_job(str(src), root=str(media), force=True)
+    p = Pipeline(api.db, api.db.get_job(job_id), api.db.settings(), threading.Event())
+    p.temp_out = p._temp_path(p._destination())
+    with open(p.temp_out, "wb") as f:
+        f.write(b"the finished encode")
+    before = time.time()
+    p._place(str(src), p._destination())
+    rows = api.db.backups()
+    kept, out = backup / "Night Train" / "Episode 01.mp4", media / "Night Train" / "Episode 01.mkv"
+    assert [(r["path"], r["source"], r["output"], r["size"], r["job"]) for r in rows] == [(str(kept), str(src), str(out), 12, job_id)]
+    assert before - 1 <= rows[0]["made"] <= time.time() and abs(rows[0]["mtime"] - os.stat(kept).st_mtime) < 0.01

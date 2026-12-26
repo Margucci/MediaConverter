@@ -98,6 +98,7 @@ function statusCell(job) {
     const look = { healthy: ["ok", "✓ Healthy"], repaired: ["ok", "✓ Repaired"], repairable: ["skip", "■ Repairable"], damaged: ["bad", "✗ Damaged"], unreadable: ["bad", "✗ Unreadable"] }[verdict] || ["wait", "Checked"];
     return h("span", { class: "st " + look[0] }, look[1]);
   }
+  if (s === "done" && job.detail.restored) return h("span", { class: "st wait" }, "↩ Original restored");
   if (s === "done") return h("span", { class: "st ok" }, `✓ Verified −${Math.round(100 * (1 - job.output_size / job.source_size))}%`);
   if (s === "skipped") return h("span", { class: "st skip" }, "■ Kept original");
   if (s === "cancelled") return h("span", { class: "st wait" }, "■ Cancelled");
@@ -410,6 +411,13 @@ function queueNotices(st) {
       "Output handling is \"Replace original\" and no backup folder is set, so each original is deleted once its new file has passed all checks. ",
       h("a", { href: "#settings/files" }, "Set a backup folder in Settings"), " to keep them."));
   }
+  if (st.low_space) {
+    out.push(h("div", { class: "st bad notice", role: "alert" },
+      h("b", {}, "The queue is on hold: low space. "),
+      `${st.low_space.path} has ${bytes(st.low_space.free)} free, below your limit of ${bytes(st.low_space.limit)}. Files in work go on; no new file starts. The queue goes on by itself when there is room again. `,
+      h("a", { href: "#settings/storage" }, "Change the limit in Settings"), "."));
+  }
+  out.push(...locationNotices());
   return out;
 }
 
@@ -472,26 +480,9 @@ function pager(view) {
 }
 
 // ---------- history ----------
-function savingsPanel() {
-  const sv = state.savings;
-  if (!sv) return h("section", { class: "panel block" }, h("div", { class: "empty" }, "Loading…"));
-  const pct = (src, out) => (src ? `${(100 * (1 - out / src)).toFixed(1)}%` : "n/a");
-  const table = (first, rows, key) => h("div", { class: "scroll", style: "flex:1 1 420px" }, h("table", { style: "min-width:420px" },
-    h("thead", {}, h("tr", {}, [first, "Files", "Before", "After", "Saved"].map((t) => h("th", { scope: "col" }, t)))),
-    h("tbody", {}, rows.map((r) => h("tr", {}, h("td", { class: "name" }, r[key] || "(single files)"), h("td", { class: "mono" }, r.files.toLocaleString()),
-      h("td", { class: "mono" }, bytes(r.source_bytes)), h("td", { class: "mono" }, bytes(r.output_bytes)),
-      h("td", { class: "mono" }, `${bytes(r.source_bytes - r.output_bytes)} (${pct(r.source_bytes, r.output_bytes)})`))))));
-  return h("section", { class: "panel block" },
-    h("div", { class: "between" }, h("span", { class: "label" }, "Space saved"),
-      h("span", { class: "mono", style: "color:var(--ok);font-weight:700;font-size:18px" }, `${bytes(sv.saved_bytes)} across ${sv.converted.toLocaleString()} files (${pct(sv.converted_source_bytes, sv.converted_output_bytes)})`)),
-    sv.converted ? h("div", { class: "row", style: "padding:0 4px" }, table("Library folder", sv.by_root, "root"), table("Day (last 30)", sv.by_day, "day"))
-      : h("div", { class: "empty" }, "No conversions have completed yet."),
-    h("div", { class: "msg", style: "padding:10px 12px" }, "Clearing the history below does not change these totals. They count from the last counter reset on the Statistics page."));
-}
-
 function viewHistory() {
   const st = state.status;
-  return [savingsPanel(), h("section", { class: "panel block" },
+  return [h("section", { class: "panel block" },
     h("div", { class: "between" }, h("span", { class: "label" }, `History · ${state.jobsTotal.toLocaleString()} entr${state.jobsTotal === 1 ? "y" : "ies"}`),
       h("button", { need: "operator", class: "quiet", onclick: guard(() => api("/jobs/clear?which=history", "POST").then(refresh)) }, "Clear history")),
     jobTable(state.jobs, st ? st.settings : null, true), pager("history"))];
@@ -670,6 +661,7 @@ function openDialog(...children) {
       head.note ? h("div", { class: "msg dnote" }, head.note) : null),
     ...rest);
   else body.replaceChildren(...rest, h("div", { class: "actions", style: "margin-top:18px;justify-content:flex-end" }, close));
+  delete body.dataset.job;
   if (!$("#dialog").open) {
     $("#dialog").showModal();
     $("#dialog").scrollTop = 0;   // opening puts the focus on the first control, which can be the Close button at the very end
@@ -685,7 +677,31 @@ const showJob = guard(async (id) => {
   const pairing = job.compare || { state: "none" };
   const sideBySide = pairing.state === "none" ? null :
     h("button", { need: "operator", class: "small", disabled: pairing.state !== "ready", onclick: () => { $("#dialog").close(); location.hash = `#compare/${job.id}`; } }, "View side by side");
-  const head = { title: base(job.path), mono: true, actions: [sideBySide], note: pairing.state === "unavailable" && can("operator") ? pairing.reason : null };
+  // Beside it: the original in the backup folder can be downloaded, put back or deleted. Offered only while it is there.
+  const orig = job.original || { state: "none" };
+  const again = () => showJob(job.id);
+  const deleteOriginal = guard(async () => {
+    if (!confirm(`Delete the original (${bytes(orig.size)}) from the backup folder for good?\n\nThe converted file stays where it is. After this the original cannot be restored, downloaded or played side by side, and the app cannot bring it back.`)) return;
+    await api(`/jobs/${job.id}/original`, "DELETE");
+    toast("Original deleted."); again();
+  });
+  const restoreOriginal = guard(async () => {
+    if (!confirm(`Put the original back?\n\nThe original (${bytes(orig.size)}) is copied from the backup folder to where it was. Then the converted file${job.output_size ? ` (${bytes(job.output_size)})` : ""} is removed, and last the copy in the backup folder. The space this conversion saved is given up.\n\nThe file is not converted again by a watch folder or a plain add; only when you add it with "Include files that were already processed".`)) return;
+    const r = await api(`/jobs/${job.id}/restore`, "POST");
+    toast(r.state === "restored" ? "The original is back in the library." : "The original is being copied back. This window follows it.");
+    again();
+  });
+  const origActions = orig.state !== "backup" ? [] : [
+    h("a", { need: "operator", class: "btn small quiet", href: `/api/jobs/${job.id}/original`, download: base(job.path) }, "Download original"),
+    h("button", { need: "admin", class: "small quiet", onclick: restoreOriginal }, "Restore original"),
+    h("button", { need: "admin", class: "small quiet danger", onclick: deleteOriginal }, "Delete original")];
+  const origNote = orig.restore_error ? orig.restore_error
+    : orig.state === "restoring" ? `The original is being copied back: ${bytes(orig.done)} of ${bytes(orig.size)}. The backup and the converted file stay until the copy is complete.`
+    : orig.state === "deleted" ? `The original was deleted from the backup folder on ${day(orig.when)}. Side by side is off.`
+    : orig.state === "restored" ? `The original was put back in the library on ${day(orig.when)} and the converted file removed.` : null;
+  if (orig.state === "restoring") setTimeout(() => { if ($("#dialog").open && $("#dialog-body").dataset.job === String(job.id)) again(); }, 2000);
+  const pairNote = pairing.state === "unavailable" && can("operator") && !["deleted", "restored"].includes(orig.state) ? pairing.reason : null;
+  const head = { title: base(job.path), mono: true, actions: [sideBySide, ...origActions], note: [pairNote, origNote].filter(Boolean).join(" ") || null };
   const parts = [head, h("div", { class: "msg" }, job.path), h("div", { style: "margin-top:8px" }, statusCell(job), " ", h("span", { class: "msg" }, job.message)), warningBox(d)].filter(Boolean);
   if (d.source) {
     parts.push(h("h3", {}, "Source"), kv([["Video", `${codecName(src.codec)} ${src.width}×${src.height} ${src.bit_depth}-bit`], ["Frame rate", src.fps], ["Video bitrate", (src.video_bitrate_stated ? `${mbps(src.video_bitrate)}, worked out from the file size (the file states ${mbps(src.video_bitrate_stated)}, more than it can hold)` : mbps(src.video_bitrate))
@@ -769,6 +785,7 @@ const showJob = guard(async (id) => {
     `${a.config}, q ${a.q}: ${bytes(a.size)}${a.vmaf ? `, VMAF ${a.vmaf.mean} / 1% low ${a.vmaf.p1}` : ""}${a.encode_seconds ? `, encode ${secs2(a.encode_seconds)}, verification ${secs2(a.verify_seconds)}` : ""}${a.then ? `. ${a.then}` : ""}`))));
   if (d.error_output) parts.push(h("h3", {}, "Encoder output"), h("pre", {}, d.error_output));
   openDialog(...parts);
+  $("#dialog-body").dataset.job = String(job.id);   // which job the window shows, for the follow-up while an original is copied back
 });
 
 // ---------- issues ----------
@@ -806,28 +823,6 @@ function viewIssues() {
 }
 
 // ---------- library ----------
-async function loadBrowse(path) {
-  state.browsePath = path;
-  state.filter = "";
-  state.selected.clear();
-  state.browse = await api("/browse?path=" + encodeURIComponent(path));
-  render();
-}
-const addPaths = guard(async (paths) => {
-  if (!paths.length) return toast("Select at least one file or folder.");
-  const force = $("#force") ? $("#force").checked : false;
-  const r = await api("/jobs", "POST", { paths, force });
-  toast(`${r.added} of ${r.found} video files added. ${r.found - r.added} already queued or analyzed before.`);
-  state.selected.clear();
-  render();
-});
-const checkPaths = guard(async (paths) => {
-  if (!paths.length) return toast("Select at least one file or folder.");
-  const r = await api("/checks", "POST", { paths, depth: $("#checkDepth").value, repair: $("#checkRepair").checked });
-  toast(`${r.added} of ${r.found} files queued for a health check. Results appear under History.`);
-  state.selected.clear();
-  render();
-});
 const analyze = guard(async (path) => {
   const r = await api("/analyze", "POST", { path });
   const i = r.info;
@@ -842,54 +837,205 @@ const analyze = guard(async (path) => {
     h("h3", {}, "Other"), kv([["Subtitles", i.subtitles.length], ["Attachments", i.attachments], ["Chapters", i.chapters], ["Already converted", i.converted_by || "no"]]));
 });
 
-function viewLibrary() {
-  const b = state.browse;
-  if (!b) { loadBrowse("").catch((e) => toast(e.message)); return [h("div", { class: "panel empty" }, "Loading…")]; }
-  const crumbs = [h("button", { onclick: guard(() => loadBrowse("")) }, "Media")];
-  if (b.path) {
-    let acc = "";
-    for (const part of b.path.split("/").filter(Boolean)) {
-      acc += "/" + part;
-      const target = acc;
-      crumbs.push("/", h("button", { onclick: guard(() => loadBrowse(target)) }, part));
-    }
+// The Library page shows one storage location at a time (GET /api/locations, in every status answer). What a
+// location is for decides what the page offers: converting in a media library, deleting and downloading in storage,
+// and only browsing where no role has been chosen yet.
+const ROLE_LABEL = { library: "Media library", storage: "Storage", "": "No role chosen yet" };
+const places = () => (state.status && state.status.locations) || [];
+const leftOut = (r) => (r.missing ? ` ${r.missing} left out: no longer there (renamed, moved or deleted since the list was shown).` : "");
+const browseUrl = (path) => "/browse?path=" + encodeURIComponent(path);
+
+async function loadBrowse(path) {
+  state.browsePath = path;
+  state.filter = "";
+  state.selected.clear();
+  state.browse = await api(browseUrl(path));   // read from the storage every time a folder is opened, never from a kept copy
+  state.browseAt = Date.now();
+  render();
+}
+// The open folder is read again every few seconds while the Library page is on screen, so a file that was converted,
+// renamed or deleted elsewhere shows as it is. Ticks, the name filter and the scroll position stay; a ticked file that is gone is unticked.
+const BROWSE_EVERY = 5000;
+async function refreshBrowse() {
+  const path = state.browsePath, was = state.browse;
+  state.browseAt = Date.now();
+  let fresh;
+  try { fresh = await api(browseUrl(path)); }
+  catch (e) {
+    if (state.view === "library" && state.browsePath === path && was && was.root && path !== was.root) { toast("This folder is no longer there."); await loadBrowse(was.root); }
+    return;
   }
-  const hit = (name) => !state.filter || name.toLowerCase().includes(state.filter.toLowerCase());
-  const shown = () => { const n = b.entries.filter((e) => hit(e.name)).length; return state.filter ? `${n} of ${b.entries.length} shown` : `${b.entries.length} items`; };
+  if (state.view !== "library" || state.browsePath !== path || state.browse !== was) return;   // another folder was opened meanwhile
+  if (JSON.stringify(fresh) === JSON.stringify(was)) return;
+  state.browse = fresh;
+  const there = new Set(fresh.entries.map((e) => e.path));
+  for (const p of [...state.selected]) if (!there.has(p)) state.selected.delete(p);
+  const body = $("#libRows");
+  if (!body || !fresh.entries.length || !was.entries.length) {   // the list appears or goes: draw the page again and keep the cursor
+    const id = document.activeElement && document.activeElement.id;
+    main.replaceChildren(...viewLibrary().filter(Boolean));
+    const again = id && document.getElementById(id);
+    if (again) again.focus();
+    return;
+  }
+  body.replaceChildren(...libRows(fresh));
+  libSync();
+}
+
+const addPaths = guard(async (paths) => {
+  if (!paths.length) return toast("Select at least one file or folder.");
+  const force = $("#force") ? $("#force").checked : false;
+  const r = await api("/jobs", "POST", { paths, force });
+  toast(`${r.added} of ${r.found} video files added. ${r.found - r.added} already queued or processed before.${leftOut(r)}`);
+  state.selected.clear();
+  await refreshBrowse();
+  render();
+});
+const checkPaths = guard(async (paths) => {
+  if (!paths.length) return toast("Select at least one file or folder.");
+  const r = await api("/checks", "POST", { paths, depth: $("#checkDepth").value, repair: $("#checkRepair").checked });
+  toast(`${r.added} of ${r.found} files queued for a health check. Results appear under History.${leftOut(r)}`);
+  state.selected.clear();
+  await refreshBrowse();
+  render();
+});
+// Deleting in storage: the server first says how much it would be and what it refuses; nothing goes before the second button.
+const deletePaths = guard(async (paths) => {
+  if (!paths.length) return toast("Tick at least one file or folder.");
+  const plan = await api("/storage/delete", "POST", { paths });
+  const refused = (list) => (list.length ? h("div", { class: "checks one", style: "margin-top:10px" }, list.slice(0, 20).map((r) => h("div", { class: "no" }, `${base(r.path)}: ${r.reason}`)),
+    list.length > 20 ? h("div", {}, `and ${list.length - 20} more`) : null) : null);
+  if (!plan.files) return openDialog({ title: "Nothing can be deleted" }, h("p", { class: "msg" }, "None of the ticked items can be deleted:"), refused(plan.refused));
+  const go = guard(async () => {
+    $("#dialog").close();
+    const done = await api("/storage/delete", "POST", { paths, confirm: true });
+    toast(`${done.files.toLocaleString()} file${done.files === 1 ? "" : "s"} deleted (${bytes(done.bytes)}).${done.refused.length ? ` ${done.refused.length} left: see the log.` : ""}`);
+    state.selected.clear();
+    await loadBrowse(state.browsePath).catch(() => loadBrowse(state.browse.root));
+  });
+  openDialog({ title: `Delete ${plan.files.toLocaleString()} file${plan.files === 1 ? "" : "s"} (${bytes(plan.bytes)}) for good?`,
+    actions: [h("button", { type: "button", class: "solid small danger", id: "del-go", onclick: go }, "Delete for good")] },
+    h("p", { class: "msg" }, "The files are removed from your storage, not moved anywhere. The app cannot bring them back. Folders left empty are removed too."),
+    h("p", { class: "msg" }, "An original deleted here can no longer be restored, downloaded or played side by side."),
+    plan.refused.length ? h("p", { class: "msg", style: "margin-bottom:0" }, `${plan.refused.length} ticked item${plan.refused.length === 1 ? "" : "s"} will be left as ${plan.refused.length === 1 ? "it is" : "they are"}:`) : null,
+    refused(plan.refused));
+});
+const chooseRole = guard(async (path, role) => {
+  const what = role === "library"
+    ? `Use ${path} as a media library?\n\nIts video files can then be converted, watched, health checked and counted in Statistics. Nothing in it can be deleted from the app.`
+    : `Use ${path} as storage?\n\nIts files can then be browsed, downloaded and deleted by an Admin. Nothing in it is scanned or converted.`;
+  if (!confirm(what)) return;
+  await api("/locations", "PUT", { path, role });
+  await refresh();
+  toast(`${path} is now ${role === "library" ? "a media library" : "storage"}.`);
+  if (state.view === "library") await loadBrowse(state.browsePath || path);
+  else render();
+});
+// Shown to Admins on the Queue and Library pages until each new location has a role. The app does not guess one.
+function locationNotices() {
+  return places().filter((p) => !p.role).map((p) => h("div", { need: "admin", class: "st skip notice", role: "status" },
+    h("b", {}, `New location found: ${p.path}. `), "Choose what it is for. Until then it can only be browsed. ",
+    h("span", { class: "actions", style: "display:inline-flex;margin-left:8px" },
+      h("button", { class: "small", onclick: () => chooseRole(p.path, "library") }, "Media library"),
+      h("button", { class: "small", onclick: () => chooseRole(p.path, "storage") }, "Storage"))));
+}
+
+const libHit = (name) => !state.filter || name.toLowerCase().includes(state.filter.toLowerCase());
+const libShown = (b) => { const n = b.entries.filter((e) => libHit(e.name)).length; return state.filter ? `${n} of ${b.entries.length} shown` : `${b.entries.length} items`; };
+// After a tick changed: the counts on the buttons and the box in the header that stands for every row shown.
+function libSync() {
+  const b = state.browse;
+  if (!b) return;
+  for (const [id, word] of [["addsel", "Add"], ["checksel", "Check"], ["delsel", "Delete"]]) { const el = document.getElementById(id); if (el) el.textContent = `${word} selected (${state.selected.size})`; }
+  const all = $("#libAll"), shown = b.entries.filter((e) => libHit(e.name)), ticked = shown.filter((e) => state.selected.has(e.path)).length;
+  if (all) { all.checked = shown.length > 0 && ticked === shown.length; all.indeterminate = ticked > 0 && ticked < shown.length; }
+  const count = $("#libCount");
+  if (count) count.textContent = libShown(b);
+  const total = $("#libTotal");
+  if (total && b.total) total.textContent = `In this folder: ${b.total.files.toLocaleString()} file${b.total.files === 1 ? "" : "s"}, ${bytes(b.total.bytes)}${b.total.complete ? "" : " and more (some folders are still being added up)"}`;
+}
+function libRows(b) {
+  const library = b.role === "library";
+  return b.entries.map((e) => h("tr", { "data-name": e.name, hidden: libHit(e.name) ? null : "" },
+    h("td", { style: "width:44px" }, h("input", { type: "checkbox", "aria-label": `Select ${e.name}`, checked: state.selected.has(e.path),
+      onchange: (ev) => { if (ev.target.checked) state.selected.add(e.path); else state.selected.delete(e.path); libSync(); } })),
+    h("td", { class: "name" }, e.dir ? h("button", { class: "small quiet", style: "text-transform:none;letter-spacing:0;font:13px 'IBM Plex Mono',monospace;border:0;padding:0;color:var(--accent)", onclick: guard(() => loadBrowse(e.path)) }, e.name + "/") : e.name),
+    h("td", { class: "mono", style: "font-size:13px;white-space:nowrap" }, library ? (e.dir ? "folder" : bytes(e.size))
+      : e.size === null ? "folder" : e.dir ? `${bytes(e.size)} · ${e.files.toLocaleString()} file${e.files === 1 ? "" : "s"}` : bytes(e.size)),
+    h("td", {}, e.dir ? null : library ? h("button", { need: "operator", class: "quiet small", onclick: () => analyze(e.path) }, "Analyze")
+      : b.role === "storage" ? h("a", { need: "operator", class: "btn quiet small", href: "/api/storage/download?path=" + encodeURIComponent(e.path), download: e.name }, "Download") : null)));
+}
+
+function viewLibrary() {
+  if (!state.status) return [h("div", { class: "panel empty" }, "Loading…")];
+  const all = places();
+  if (!all.length) return [h("div", { class: "panel empty" }, "No media folders are mounted. Mount your library under /media in the container.")];
+  const b = state.browse;
+  if (!b || !b.root) {   // first visit: the first media library, or the first location of any kind
+    loadBrowse((all.find((p) => p.role === "library") || all[0]).path).catch((e) => toast(e.message));
+    return [h("div", { class: "panel empty" }, "Loading…")];
+  }
+  const place = all.find((p) => p.path === b.root) || { path: b.root, role: b.role, fixed: true, why: "" };
+  const library = b.role === "library", storage = b.role === "storage";
+  const crumbs = [h("button", { onclick: guard(() => loadBrowse(b.root)) }, b.root)];
+  let acc = b.root.replace(/\/$/, "");
+  for (const part of b.path.slice(b.root.length).split("/").filter(Boolean)) {
+    acc += "/" + part;
+    const target = acc;
+    crumbs.push("/", h("button", { onclick: guard(() => loadBrowse(target)) }, part));
+  }
   // The list is filtered in place: a redraw is skipped while an input has focus, so typing must not depend on one.
   const applyFilter = (ev) => {
     state.filter = ev.target.value;
-    document.querySelectorAll("#libRows tr").forEach((tr) => { tr.hidden = !hit(tr.dataset.name); });
-    $("#libCount").textContent = shown();
+    document.querySelectorAll("#libRows tr").forEach((tr) => { tr.hidden = !libHit(tr.dataset.name); });
+    libSync();
+  };
+  const tickAll = (ev) => {   // every row shown: with a name filter on, only the rows that match it
+    for (const e of b.entries) if (libHit(e.name)) { if (ev.target.checked) state.selected.add(e.path); else state.selected.delete(e.path); }
+    document.querySelectorAll("#libRows tr").forEach((tr) => { if (!tr.hidden) tr.querySelector("input").checked = ev.target.checked; });
+    libSync();
   };
   const dirs = () => [...state.selected].filter((p) => b.entries.some((e) => e.dir && e.path === p));
-  const rows = b.entries.map((e) => h("tr", { "data-name": e.name, hidden: hit(e.name) ? null : "" },
-    h("td", { style: "width:44px" }, h("input", { type: "checkbox", "aria-label": `Select ${e.name}`, checked: state.selected.has(e.path),
-      onchange: (ev) => { if (ev.target.checked) state.selected.add(e.path); else state.selected.delete(e.path); for (const [id, word] of [["addsel", "Add"], ["checksel", "Check"]]) { const b = document.getElementById(id); if (b) b.textContent = `${word} selected (${state.selected.size})`; } } })),
-    h("td", { class: "name" }, e.dir ? h("button", { class: "small quiet", style: "text-transform:none;letter-spacing:0;font:13px 'IBM Plex Mono',monospace;border:0;padding:0;color:var(--accent)", onclick: guard(() => loadBrowse(e.path)) }, e.name + "/") : e.name),
-    h("td", { class: "mono", style: "font-size:13px;white-space:nowrap" }, e.dir ? "folder" : bytes(e.size)),
-    h("td", {}, e.dir ? null : h("button", { need: "operator", class: "quiet small", onclick: () => analyze(e.path) }, "Analyze"))));
-  return [h("section", { class: "panel block" },
-    h("div", { class: "between" }, h("span", { class: "label" }, "Library"),
+  const deep = b.path !== b.root;
+  const picker = h("div", { class: "locbar" },
+    h("label", { for: "libLocation", class: "label" }, "Location"),
+    h("select", { id: "libLocation", onchange: guard((ev) => loadBrowse(ev.target.value)) },
+      all.map((p) => h("option", { value: p.path, selected: p.path === b.root }, `${p.path} · ${ROLE_LABEL[p.role]}`))),
+    h("span", { class: "msg" }, [ROLE_LABEL[place.role], place.free !== null && place.free !== undefined ? `${bytes(place.free)} free of ${bytes(place.total)}` : null].filter(Boolean).join(" · ")));
+  const table = b.entries.length ? h("div", { class: "scroll" }, h("table", {},
+    h("thead", {}, h("tr", {},
+      h("th", { scope: "col", style: "width:44px" }, h("input", { id: "libAll", type: "checkbox", "aria-label": "Select everything shown", title: "Select everything shown", onchange: tickAll })),
+      ["Name", "Size", ""].map((t) => h("th", { scope: "col" }, t)))),
+    h("tbody", { id: "libRows" }, libRows(b))))
+    : h("div", { class: "empty" }, library ? "No folders or video files here." : "Nothing here.");
+  const out = [...locationNotices(), h("section", { class: "panel block" },
+    h("div", { class: "between" }, picker,
       h("div", { class: "actions" },
-        devMode() ? h("button", { need: "admin", class: "quiet", onclick: () => profileDialog(true), title: "Paste a list of files to encode into the output folder, to check by hand" }, "Import list") : null,
-        b.path ? h("button", { need: "admin", class: "quiet", onclick: guard(async () => { await api("/watch", "POST", { path: b.path, interval_minutes: 60 }); toast("Folder is now watched."); }) }, "Watch this folder") : null,
-        b.path ? h("button", { need: "operator", class: "quiet", onclick: () => addPaths([b.path]) }, "Add entire folder") : null,
-        !devMode() ? null : h("button", { need: "operator", class: "quiet", onclick: () => { const d = dirs(); if (!d.length) return toast("Tick at least one folder first.");
+        library && devMode() ? h("button", { need: "admin", class: "quiet", onclick: () => profileDialog(true), title: "Paste a list of files to encode into the output folder, to check by hand" }, "Import list") : null,
+        library ? h("button", { need: "admin", class: "quiet", onclick: guard(async () => { await api("/watch", "POST", { path: b.path, interval_minutes: 60 }); toast("Folder is now watched."); }) }, "Watch this folder") : null,
+        library ? h("button", { need: "operator", class: "quiet", onclick: () => addPaths([b.path]) }, "Add entire folder") : null,
+        !library || !devMode() ? null : h("button", { need: "operator", class: "quiet", onclick: () => { const d = dirs(); if (!d.length) return toast("Tick at least one folder first.");
           state.tb.paths = [...new Set([...state.tb.paths, ...d])]; state.selected.clear(); location.hash = "tests"; } }, "Test selected folders"),
-        h("button", { need: "operator", id: "addsel", onclick: () => addPaths([...state.selected]) }, `Add selected (${state.selected.size})`))),
+        library ? h("button", { need: "operator", id: "addsel", onclick: () => addPaths([...state.selected]) }, `Add selected (${state.selected.size})`) : null,
+        storage ? h("button", { need: "admin", id: "delsel", class: "danger", onclick: () => deletePaths([...state.selected]) }, `Delete selected (${state.selected.size})`) : null)),
     h("div", { class: "crumbs" }, crumbs),
+    !place.role ? h("div", { class: "msg", style: "padding:0 12px 10px" }, "No role has been chosen for this location yet, so it can only be browsed: nothing here is converted, scanned or deleted.",
+      can("admin") ? " Choose its role in the notice above, or under Settings > Storage." : " An Admin chooses its role.") : null,
+    storage ? h("div", { class: "msg", style: "padding:0 12px 10px" }, "Storage: files here are never scanned or converted. ", can("admin") ? "Deleting is for good." : "Only an Admin can delete here.",
+      deep || b.entries.length ? "" : " It is empty.") : null,
     b.entries.length ? h("div", { class: "filterbar" }, h("input", { id: "libFilter", type: "text", placeholder: "Filter this folder by name", "aria-label": "Filter this folder by name", value: state.filter, oninput: applyFilter }),
-      h("span", { id: "libCount", class: "msg" }, shown())) : null,
-    h("div", { class: "field check", style: "padding:0 12px 10px" }, h("input", { id: "force", type: "checkbox" }),
-      h("label", { for: "force" }, "Include files that were already analyzed (by default each file is checked once, then remembered)")),
-    h("div", { class: "healthbar" }, h("span", { class: "label" }, "Health check"),
+      h("span", { id: "libCount", class: "msg" }, libShown(b)), b.total ? h("span", { id: "libTotal", class: "msg" }) : null) : null,
+    library ? h("div", { class: "field check", style: "padding:0 12px 10px" }, h("input", { id: "force", type: "checkbox" }),
+      h("label", { for: "force" }, "Include files that were already processed (by default each file is looked at once, then remembered)")) : null,
+    library ? h("div", { class: "healthbar" }, h("span", { class: "label" }, "Health check"),
       h("select", { id: "checkDepth", "aria-label": "Health check depth" }, h("option", { value: "quick" }, "Quick: read every packet"), h("option", { value: "thorough" }, "Thorough: decode everything")),
       h("span", { class: "field check" }, h("input", { id: "checkRepair", type: "checkbox" }), h("label", { for: "checkRepair" }, "Repair timestamp faults by rewriting the file (no re-encode)")),
       h("button", { need: "operator", id: "checksel", class: "quiet small", onclick: () => checkPaths([...state.selected]) }, `Check selected (${state.selected.size})`),
-      b.path ? h("button", { need: "operator", class: "quiet small", onclick: () => checkPaths([b.path]) }, "Check entire folder") : null),
-    b.entries.length ? h("div", { class: "scroll" }, h("table", {}, h("thead", {}, h("tr", {}, ["", "Name", "Size", ""].map((t) => h("th", { scope: "col" }, t)))), h("tbody", { id: "libRows" }, rows)))
-      : h("div", { class: "empty" }, b.path ? "No folders or video files here." : "No media folders are mounted. Mount your library under /media in the container."))];
+      h("button", { need: "operator", class: "quiet small", onclick: () => checkPaths([b.path]) }, "Check entire folder")) : null,
+    table)];
+  // The header box and the totals are set from the rows once they are on the page.
+  setTimeout(libSync, 0);
+  return out;
 }
 
 // ---------- watch folders ----------
@@ -1048,6 +1194,10 @@ const SETTING_FIELDS = [
     ["output_dir", "Output folder", "text", null, "Used when output handling is Write to output folder. Files keep their folders as they lie below the media folder. The folder must exist on mounted storage and must not be a media folder; it may lie inside one, and scans pass over it. New folders take the owner and permissions of the matching media folder."],
     ["backup_dir", "Backup folder for originals", "text", null, "Replace mode only. Leave empty to delete originals after verification. Originals keep their folders as they lie below the media folder, and a backup that is already there is never overwritten: the next one gets a number. The folder must exist on mounted storage; when it is missing, the file fails and its original stays where it is. It may be the same folder as the output folder."],
   ]],
+  ["Storage", [
+    ["backup_days", "Delete backed-up originals after (days)", "number", null, "0 = never, which is the default. With a number of days, an original is deleted from the backup folder that many days after the app moved it there. Only originals this app backed up itself are deleted, only while the converted file is still in its place, and never a file that was changed or put there by something else. Each deletion is written to the log. The clean-up runs once an hour. A deleted original cannot be restored, downloaded or played side by side."],
+    ["min_free_gb", "Hold the queue below this much free space (GB)", "number", null, "0 = no limit. With a limit, no new file starts while a place the app writes to has less free space than this: the work folder, and in Replace original mode the media folders and the backup folder, otherwise the output folder. Files already in work go on. The Queue page shows a warning, and the queue goes on by itself when there is room again."],
+  ]],
   ["Development", [
     ["dev_mode", "Development mode", "checkbox", null, "Shows the Test bench tab and the Import list button on the Library page. Off by default. Turning it off only hides them: tests that are running go on, and tests and their results are kept."],
   ]],
@@ -1104,6 +1254,8 @@ function settingValue(key, v) {
 const SHORT = {
   codec: ["AV1 needs an RTX 40-series, Intel Arc, or Radeon RX 7000 or newer."],
   output_mode: ["Replace swaps the original only after every check passes. Another file's name is never taken."],
+  backup_days: ["0 = never. Only originals this app backed up; each deletion is logged.", "Delete backed-up originals after (days)"],
+  min_free_gb: ["0 = no limit. No new file starts below it; the queue goes on by itself.", "Hold the queue below free space (GB)"],
   output_dir: ["Folders are kept as below the media folder. Must be on mounted storage."],
   backup_dir: ["Leave empty to delete originals after verification. Must be on mounted storage."],
   vmaf_target: ["Average quality to reach. 96 looks the same as the source to most viewers."],
@@ -1143,6 +1295,7 @@ const SETTINGS_PAGES = [
   { id: "files", title: "Files and audio", groups: [["Files and audio", ["source_check", "damaged_sources", "unsupported_tracks", "skip_transcoded", "skip_same_codec", "same_codec_min_bpp", "audio_offer_pct"]]],
     note: ["HDR sources", "HDR files (HDR10, HDR10+, HLG and Dolby Vision) are left untouched, because the quality measure is not proven for HDR. 10-bit 4K video labelled BT.2020 without a transfer label is left untouched as well: it may be HDR that is not labelled. Each such file says so in its result."] },
   { id: "hardware", title: "Hardware", groups: [["Hardware", ["hardware", "nvenc_preset", "cpu_fallback", "hw_decode"]]] },
+  { id: "storage", title: "Storage", groups: [["Storage", ["backup_days", "min_free_gb"]]] },
   { id: "users", title: "Users", rule: true, admin: true },
   { id: "system", title: "System", groups: [["Development", ["dev_mode"]]] },
 ];
@@ -1211,12 +1364,12 @@ function systemPanel(st, sys) {
       h("tbody", {}, Object.entries(sys.encoders).map(([name, e]) => h("tr", {}, h("td", { class: "name" }, name), h("td", {}, e.label),
         h("td", {}, e.available ? h("span", { class: "st ok" }, "✓ Available") : h("span", { class: "msg" }, "Not available"))))))) : h("div", { class: "empty" }, "Testing encoders…"),
     h("div", { class: "between", style: "padding:14px 12px 10px" },
-      h("span", { class: "msg" }, `Analysis record: ${Object.entries(st.ledger || {}).map(([k, v]) => `${v.toLocaleString()} ${k}`).join(", ") || "empty"}. Files in the record are not analyzed again unless they change.`),
+      h("span", { class: "msg" }, `Files already processed: ${Object.entries(st.ledger || {}).map(([k, v]) => `${v.toLocaleString()} ${k}`).join(", ") || "none"}. The app remembers every file it has looked at, so none is looked at twice unless the file changes.`),
       h("div", { class: "actions" },
-        h("button", { need: "admin", class: "quiet small", onclick: guard(async () => { const r = await api("/ledger/clear?outcome=failed", "POST"); toast(`${r.deleted} failed records forgotten.`); refresh(); }) }, "Forget failed"),
+        h("button", { need: "admin", class: "quiet small", onclick: guard(async () => { const r = await api("/ledger/clear?outcome=failed", "POST"); toast(`${r.deleted} failed files forgotten.`); refresh(); }) }, "Forget failed"),
         st.ledger_copies ? h("button", { need: "admin", class: "quiet small", title: "Files that were converted into the output folder while their original stayed in place. They count as done and are skipped. Clearing the marks lets them be converted again, for example after a switch to Replace original.",
           onclick: guard(async () => { if (!confirm(`Clear the "already converted" mark of ${st.ledger_copies.toLocaleString()} file(s) whose output went to the output folder? Their originals are still in place and become eligible for conversion again. Nothing is deleted.`)) return; const r = await api("/ledger/clear?outcome=copies", "POST"); toast(`${r.deleted} marks cleared.`); refresh(); }) }, `Clear ${st.ledger_copies.toLocaleString()} output-folder marks`) : null,
-        h("button", { need: "admin", class: "quiet small", onclick: guard(async () => { if (!confirm("Forget every analysis record? All files become eligible for analysis again.")) return; const r = await api("/ledger/clear", "POST"); toast(`${r.deleted} records forgotten.`); refresh(); }) }, "Forget all"))),
+        h("button", { need: "admin", class: "quiet small", onclick: guard(async () => { if (!confirm("Forget every file already processed? The app then looks at all files again when they are added or watched. Converted files are still recognized by their tag and are not converted twice.")) return; const r = await api("/ledger/clear", "POST"); toast(`${r.deleted} processed files forgotten.`); refresh(); }) }, "Forget all"))),
     sys && sys.half_steps && Object.keys(sys.half_steps).length ? h("div", { style: "padding:10px 12px" }, h("div", { class: "label" }, "Half steps of the quality level"),
       h("div", { class: "checks one", style: "margin-top:6px" }, Object.entries(sys.half_steps).map(([name, t]) => h("div", { class: t.usable ? "ok" : "no" }, `${name}: ${t.detail}`)))) : null,
     sys && sys.gpu_decode && sys.gpu_decode.applicable ? h("div", { style: "padding:10px 12px" }, h("div", { class: "label" }, "GPU decoding self-test"),
@@ -1253,19 +1406,19 @@ function learnedPanel() {
   const L = st.learned;
   const files = `${L.files.toLocaleString()} file${L.files === 1 ? "" : "s"}`;
   const reset = () => askTwice(
-    { title: "Reset learned data?", button: "Continue",
+    { title: "Reset learned quality settings?", button: "Continue",
       text: [`The app has learned from ${files} in ${L.groups.length} group${L.groups.length === 1 ? "" : "s"}. A reset forgets all of it.`,
-        "Quality searches then start from the fixed default again, so they take more trials until new files build the history back up. The results of searches do not change, and counters, the analysis record and converted files are not touched."] },
-    { title: "Are you sure?", button: "Reset learned data",
+        "Quality searches then start from the fixed default again, so they take more trials until new files build the history back up. The results of searches do not change, and counters, the files already processed and converted files are not touched."] },
+    { title: "Are you sure?", button: "Reset learned quality settings",
       text: [`Learning starts from scratch: nothing learned from the ${files} so far is used again.`, "This cannot be undone from the app."] },
     guard(async () => {
       await api("/statistics/reset?what=learning", "POST");
       state.stats = await api(statsUrl());
-      redrawSettings(); toast("Learned data reset.");
+      redrawSettings(); toast("Learned quality settings reset.");
     }));
   return h("section", { class: "panel block" },
     h("details", { class: "fold learned", id: "learned", open: !!state.learnedOpen, ontoggle: (e) => { state.learnedOpen = e.target.open; } },
-      h("summary", {}, `Learned from earlier files · ${files}`),
+      h("summary", {}, `Learned quality settings · ${files}`),
       h("div", { class: "msg", style: "padding:0 0 12px" },
         `A new file's quality search starts at the level that similar earlier files needed. The search still measures the file and settles on the smallest setting that passes, so this changes how many trials it takes, not the result. ${files} in the history${L.from_tests ? `, ${L.from_tests.toLocaleString()} from the Test bench` : ""}, counted ${L.since ? `since ${new Date(L.since * 1000).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })}` : "since the first job"}. A group is used once it has ${L.min_files} files.`,
         L.trials_fixed_start !== null || L.trials_learned_start !== null ? ` Trials per file: ${L.trials_fixed_start !== null ? `${L.trials_fixed_start} from the fixed start (${L.trials_fixed_files} files)` : ""}${L.trials_fixed_start !== null && L.trials_learned_start !== null ? ", " : ""}${L.trials_learned_start !== null ? `${L.trials_learned_start} from a learned start (${L.trials_learned_files} files)` : ""}.` : ""),
@@ -1276,7 +1429,56 @@ function learnedPanel() {
           h("td", { class: "mono" }, g.p1_gap !== null ? `${g.p1_gap > 0 ? "+" : ""}${g.p1_gap} (${g.p1_gap_files} files)` : ""),
           h("td", {}, g.usable ? h("span", { class: "st ok" }, "✓ Yes") : h("span", { class: "msg" }, "Not yet"))))))) : h("div", { class: "empty" }, "No history yet. It builds up as files are converted or tested."),
       h("div", { class: "actions", style: "margin-top:12px;justify-content:flex-end" },
-        h("button", { need: "admin", class: "quiet", onclick: reset }, "Reset learned data"))));
+        h("button", { need: "admin", class: "quiet", onclick: reset }, "Reset learned quality settings"))));
+}
+
+// Settings > Storage: every location mounted into the container and what it is for. An Admin chooses the role of a
+// location that has none, and can change a chosen one; the two roles that are set by themselves are only shown.
+function locationsPanel() {
+  const rows = places().map((p) => h("tr", {},
+    h("td", { class: "name" }, p.path),
+    h("td", {}, p.fixed || !can("admin") ? ROLE_LABEL[p.role]
+      : h("select", { "aria-label": `Role of ${p.path}`, onchange: (e) => { const v = e.target.value; e.target.value = p.role; if (v) chooseRole(p.path, v).then(() => state.view === "settings" && redrawSettings()); } },
+        p.role ? null : h("option", { value: "", selected: true }, "Choose a role…"),
+        h("option", { value: "library", selected: p.role === "library" }, "Media library"), h("option", { value: "storage", selected: p.role === "storage" }, "Storage"))),
+    h("td", { class: "mono", style: "white-space:nowrap" }, p.free !== null && p.free !== undefined ? `${bytes(p.free)} free of ${bytes(p.total)}` : ""),
+    h("td", { class: "msg" }, p.why || (p.role === "library" ? "Chosen here. Converted, watched, health checked and counted in Statistics; nothing is deleted on request." : "Chosen here. Browsed, downloaded and deleted by an Admin; never scanned or converted."))));
+  return h("section", { class: "panel block" },
+    h("h2", { class: "label", style: "margin:0" }, "Locations"),
+    h("div", { class: "msg", style: "padding:8px 0 10px" }, "Every folder mounted into the container, except the app's own data folder. A media library is converted and never deleted from; storage can be browsed, downloaded and deleted, and is never scanned or converted. The app does not guess the role of a new location: until one is chosen it can only be browsed. To add a location, add one more line under \"volumes:\" in the container's configuration and redeploy; it then appears here."),
+    rows.length ? h("div", { class: "scroll" }, h("table", { style: "min-width:640px" },
+      h("thead", {}, h("tr", {}, ["Location", "Role", "Space", ""].map((t) => h("th", { scope: "col" }, t)))), h("tbody", {}, rows)))
+      : h("div", { class: "empty" }, "No storage is mounted into the container."));
+}
+
+// Settings > System, last of all: the factory reset. The word has to be typed, and the server refuses it while a file is in work.
+function resetPanel() {
+  if (!can("admin")) return null;
+  const open = () => {
+    const word = h("input", { id: "fr-word", type: "text", autocomplete: "off", "aria-label": "Type RESET to confirm", placeholder: "RESET" });
+    const accounts = h("input", { id: "fr-accounts", type: "checkbox", checked: true }), learned = h("input", { id: "fr-learned", type: "checkbox", checked: true });
+    const go = h("button", { type: "button", class: "solid small danger", id: "fr-go", disabled: true, onclick: guard(async () => {
+      const r = await api("/factory-reset", "POST", { confirm: word.value.trim(), keep_accounts: accounts.checked, keep_learned: learned.checked });
+      $("#dialog").close();
+      if (r.signed_out) { state.me = null; state.status = null; state.users = null; toast("Factory reset done. Sign in with the built-in account."); render(); return; }
+      state.browse = null; state.stats = null; state.system = null; state.users = null;
+      await refresh(); toast("Factory reset done."); location.hash = "queue";
+    }) }, "Reset to factory settings");
+    word.addEventListener("input", () => { go.disabled = word.value.trim() !== "RESET"; });
+    openDialog({ title: "Reset to factory settings?", actions: [go] },
+      h("p", { class: "msg" }, h("b", {}, "Cleared: "), "all settings, watch folders, the queue, the history, Test bench results, issues, statistics, the files already processed, the library scan, the roles of storage locations and the logs."),
+      h("p", { class: "msg" }, h("b", {}, "Never touched: "), "your media files, the originals in the backup folder and every output. Files this app converted are still recognized by the tag inside them, so none is converted a second time. Files that were looked at and kept will be looked at again."),
+      h("p", { class: "msg" }, "Afterwards output handling is \"Write to output folder\" again and no backup folder is set: set both up before you convert. The library scan reads every file again."),
+      h("div", { class: "field check" }, accounts, h("label", { for: "fr-accounts" }, "Keep user accounts (unticked: every account is removed, everyone is signed out and the built-in account comes back with its default password)")),
+      h("div", { class: "field check" }, learned, h("label", { for: "fr-learned" }, "Keep learned quality settings (where the quality search starts for similar files; unticked: learning starts from scratch)")),
+      h("p", { class: "msg" }, h("a", { href: "/api/export/settings", download: "" }, "Download a settings export first"), " if you may want the present settings and watch folders back: it can be imported on the About page."),
+      h("div", { class: "field" }, h("label", { for: "fr-word", class: "label" }, "Type RESET to confirm"), word));
+  };
+  return h("section", { class: "panel block" },
+    h("div", { class: "between" },
+      h("div", {}, h("h2", { class: "label", style: "margin:0" }, "Factory reset"),
+        h("div", { class: "msg", style: "margin-top:6px" }, "Brings the app back to how it was installed. Media files, backups and outputs are never touched. Refused while a file is in work.")),
+      h("button", { class: "quiet danger", id: "fr-open", onclick: open }, "Factory reset…")));
 }
 
 // The folder picker beside the two settings that take a folder. It lists folder names on the storage mounted into
@@ -1334,6 +1536,13 @@ function viewSettings() {
         redrawSettings(); return;
       }
       body.confirm_no_backup = true;
+    }
+    // The backup clean-up deletes originals for good: asked when it is turned on or made to delete earlier, with what would go now.
+    if (key === "backup_days" && value > 0 && (!(s.backup_days > 0) || value < s.backup_days)) {
+      let now = "";
+      try { const plan = await api(`/storage/cleanup?days=${encodeURIComponent(value)}`); now = plan.files ? `\n\n${plan.files.toLocaleString()} original${plan.files === 1 ? " is" : "s are"} older than that now (${bytes(plan.bytes)}) and will be deleted at the next clean-up, within the hour.` : "\n\nNo original is older than that now."; } catch (e) { /* the question is still asked */ }
+      if (!confirm(`Delete backed-up originals ${value} day${value === 1 ? "" : "s"} after their backup?${now}\n\nOnly originals this app backed up itself are deleted, and only while the converted file is still in its place. A deleted original cannot be brought back by the app.`)) { redrawSettings(); return; }
+      body.confirm_cleanup = true;
     }
     try { await api("/settings", "PUT", body); } catch (e) { redrawSettings(); throw e; }   // the field goes back to what is stored
     if (key === "cpu_limit_pct") state.system = await api("/system");   // the thread counts follow the limit
@@ -1406,8 +1615,10 @@ function viewSettings() {
       api(statsUrl()).then((x) => { state.stats = x; if (state.view === "settings" && state.settingsPage === "system") redrawSettings(); }).catch((e) => toast(e.message));
     }
     body = [...page.groups.map(([title, keys]) => h("section", { class: "panel block" }, h("h2", { class: "label", style: "margin:0" }, title), h("div", { class: "form" }, keys.map(field)))),
-      systemPanel(st, sys), learnedPanel()];
+      systemPanel(st, sys), learnedPanel(), resetPanel()];
   }
+  else if (page.id === "storage") body = [locationsPanel(),
+    ...page.groups.map(([title, keys]) => h("section", { class: "panel block" }, h("h2", { class: "label", style: "margin:0" }, "Backups and free space"), h("div", { class: "form" }, keys.map(field))))];
   else {
     body = page.groups.map(([title, keys]) => h("section", { class: "panel block" }, h("h2", { class: "label", style: "margin:0" }, title), h("div", { class: "form" }, keys.map(field))));
     if (page.note) body.push(h("section", { class: "panel block" }, h("h2", { class: "label", style: "margin:0" }, page.note[0]), h("div", { class: "msg" }, page.note[1])));
@@ -1521,7 +1732,7 @@ function ringCard(title, parts, bySize, extra) {
     h("div", { class: "cb" },
       ring(title, parts.map((p) => ({ ...p, value: value(p) })), big, say),
       h("div", { class: "legend" }, parts.filter((p) => p.files > 0 || parts.length <= 5).map((p) => {
-        const inside = [h("i", { style: `background:${p.color}` }), h("span", {}, p.name), h("span", { class: "mono" }, share(value(p), total))];
+        const inside = [h("i", { style: `background:${p.color}` }), h("span", {}, p.name), h("span", { class: "mono" }, `${share(value(p), total)} (${p.files.toLocaleString()})`)];
         // The legend row is the real control: a slice under 1% is hard to hit, and a slice cannot be reached by keyboard.
         return p.open && p.files > 0 ? h("button", { type: "button", class: "lrow", title: `${say(p)}. Show these files.`, onclick: () => openFiles(p.open) }, inside) : h("div", { title: say(p) }, inside);
       }))),
@@ -1611,12 +1822,12 @@ function viewStats() {
       unscanned
         ? h("section", { class: "panel card" }, h("span", { class: "label" }, "Conversions"), h("div", { class: "empty" }, "Scan the library to fill this.", h("div", { style: "margin-top:10px" }, scanButton())))
         : ringCard("Conversions", lib.status.map((s) => ({ name: LIBRARY_STATE[s.name][0], files: s.files, bytes: s.bytes, open: { status: s.name }, color: LIBRARY_STATE[s.name][1] })), bySize,
-          h("div", { class: "msg" }, "Every library file by what the app's record of analyzed files says about it. Reset counters does not change this ring.")),
+          h("div", { class: "msg" }, "Every library file by what the list of files already processed says about it. Reset counters does not change this ring.")),
       health.length ? ringCard("Health checks", health, false, damaged)
         : h("section", { class: "panel card" }, h("span", { class: "label" }, "Health checks"), h("div", { class: "empty" }, "No health checks have run. Start one from the Library."), damaged),
       h("section", { class: "panel card" },
         h("div", { class: "between" }, h("span", { class: "label" }, "Space saved"),
-          h("button", { need: "admin", class: "quiet small", onclick: reset("counters", "Reset the statistics counters? Totals, breakdowns and the space-saved figure start again from zero. The analysis record and the learned data are kept, so no file is analyzed again.", "Statistics counters reset.") }, "Reset counters")),
+          h("button", { need: "admin", class: "quiet small", onclick: reset("counters", "Reset the statistics counters? Totals, breakdowns and the space-saved figure start again from zero. The files already processed and the learned quality settings are kept, so no file is looked at again.", "Statistics counters reset.") }, "Reset counters")),
         h("div", { class: "saved" }, h("b", {}, bytes(t.saved_bytes)),
           h("span", {}, t.converted ? `${t.saved_pct}% of ${bytes(t.source_bytes)} converted` : "Nothing converted yet"),
           h("span", {}, `${t.processed.toLocaleString()} processed: ${t.converted.toLocaleString()} converted${t.retried ? ` (${t.retried} needed a second encode)` : ""}, ${t.kept.toLocaleString()} kept, ${t.failed.toLocaleString()} failed`),
@@ -2100,6 +2311,7 @@ async function importSettings(e) {
     h("p", { class: "msg" }, `${plan.source_version ? `Exported by version ${plan.source_version}. ` : ""}${plan.unchanged} setting${plan.unchanged === 1 ? "" : "s"} already match.`
       + (todo ? "" : " Nothing would change.")),
     plan.deletes_originals ? h("p", { class: "warnline", role: "alert" }, "After this import, Replace original is on with no backup folder: every original is deleted once its new file has passed all checks, and the app cannot bring it back.") : null,
+    plan.cleans_backups ? h("p", { class: "warnline", role: "alert" }, "After this import, the backup clean-up is on or deletes earlier than now: originals in the backup folder are deleted for good once they are older than the days set.") : null,
     plan.changes.length ? h("h3", {}, `Settings that change · ${plan.changes.length}`) : null,
     plan.changes.length ? h("div", { class: "scroll" }, h("table", {},
       h("thead", {}, h("tr", {}, ["Setting", "Now", "After import"].map((t) => h("th", { scope: "col" }, t)))),
@@ -2429,8 +2641,8 @@ async function refresh() {
     state.status = await api("/status");
     if (state.view === "queue" || state.view === "history") await loadJobs(state.view);
     if (state.view === "queue" && state.sysRange !== "2m") state.sysHistory = await api("/system/history?range=" + state.sysRange);
-    if (state.view === "history") state.savings = await api("/savings");
     if (state.view === "tests") state.tests = await api("/tests");
+    if (state.view === "library" && state.browse && state.browse.root && Date.now() - (state.browseAt || 0) >= BROWSE_EVERY) await refreshBrowse();
     if (state.view === "issues" && state.issues && state.issues.issues.length !== state.status.issues) { state.issues = await api("/issues"); render(); }
     if (state.view === "stats" && Date.now() - state.statsAt > 15000) {  // slow-moving figures: every 15 seconds is enough
       const fresh = await api(statsUrl()), changed = JSON.stringify(fresh) !== JSON.stringify(state.stats);
