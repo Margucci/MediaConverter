@@ -558,6 +558,11 @@ class Database:
         marks = ",".join("?" * (len(ACTIVE) + 1))
         return {r["path"] for r in self._exec(f"SELECT path FROM jobs WHERE kind='convert' AND status IN ({marks})", ("queued", *ACTIVE)).fetchall()}
 
+    def busy_paths(self) -> set[str]:
+        """The files of every job that is queued or running, whatever its kind."""
+        marks = ",".join("?" * (len(ACTIVE) + 1))
+        return {r["path"] for r in self._exec(f"SELECT path FROM jobs WHERE status IN ({marks})", ("queued", *ACTIVE)).fetchall()}
+
     def ledger_stats(self) -> dict:
         return {r["outcome"]: r["n"] for r in self._exec("SELECT outcome, COUNT(*) n FROM ledger GROUP BY outcome")}
 

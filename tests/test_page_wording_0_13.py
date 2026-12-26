@@ -32,7 +32,9 @@ def test_ring_legends_show_the_file_count_after_the_share():
 
 
 def test_history_has_no_space_saved_panel():
-    assert "savingsPanel" not in PAGE and 'api("/savings")' not in PAGE and 'h("span", { class: "label" }, "Space saved")' not in PAGE
+    assert "savingsPanel" not in PAGE and 'api("/savings")' not in PAGE
+    history = PAGE[PAGE.index("function viewHistory() {"):PAGE.index("// ---------- test bench ----------")]
+    assert "Space saved" not in history and "state.savings" not in PAGE, "the Statistics page keeps its own figure; History has none"
 
 
 def test_the_library_page_has_the_selector_the_select_all_box_and_the_refresh():

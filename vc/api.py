@@ -856,7 +856,7 @@ def _library_in_use(folder: str) -> str:
     inside = lambda p: p == folder or p.startswith(folder.rstrip("/") + "/")  # noqa: E731
     if any(inside(os.path.realpath(w["path"])) for w in db.watches()):
         return f"A watch folder lies in {folder}. Remove it on the Watch folders page first."
-    if any(inside(j["path"]) for j in db.list_jobs(["queued", *ACTIVE], 100000)):
+    if any(inside(p) for p in db.busy_paths()):
         return f"Files from {folder} are in the queue or in work. Let them finish or remove them first."
     return ""
 

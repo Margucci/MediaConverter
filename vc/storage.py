@@ -337,7 +337,7 @@ def _restore_plan(db, job: dict, settings: dict, places: list[dict], player_file
             raise Refused("The converted file has changed since this conversion, so it is not removed. Nothing was changed.")
     if not same and os.path.lexists(source):
         raise Refused("Another file now has the original's name in the library. Nothing was changed.")
-    waiting = {j["path"] for j in db.list_jobs(["queued", "analyzing", "sampling", "encoding", "verifying", "finalizing"], 100000)}
+    waiting = db.busy_paths()
     if source in waiting or (output and output in waiting):
         raise Refused("The file is in the queue or in work. Remove it from the queue first.")
     busy = _busy_files(player_files)
