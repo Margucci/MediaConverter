@@ -128,7 +128,21 @@ input[type=checkbox]{width:18px;height:18px;accent-color:var(--accent)}
 .checktext{display:flex;flex-direction:column;gap:6px;min-width:0}
 .crumbs{display:flex;flex-wrap:wrap;gap:4px;align-items:center;padding:0 12px 10px;font:13px "IBM Plex Mono",monospace}
 .crumbs button{min-height:32px;padding:0 8px;border:0;text-transform:none;letter-spacing:0;font:13px "IBM Plex Mono",monospace}
-dialog{background:var(--panel);color:var(--text);border:1px solid var(--border);border-radius:3px;padding:20px;width:min(860px,94vw);max-height:88vh}
+dialog{background:var(--panel);color:var(--text);border:1px solid var(--border);border-radius:3px;padding:0;width:min(860px,94vw);max-height:88vh}
+#dialog-body{padding:20px}
+/* A window's header: stays in place while the rest scrolls. Title, its buttons and Close; the title gives way, the buttons never. */
+.dhead{position:sticky;top:0;z-index:3;display:flex;flex-wrap:wrap;align-items:flex-start;gap:8px 14px;margin:-20px -20px 14px;padding:14px 20px 12px;background:var(--panel);border-bottom:1px solid var(--border)}
+.dhead h2{flex:1 1 220px;min-width:0;margin:0;align-self:center;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;line-clamp:2;overflow:hidden}
+.dhead .dacts{display:flex;flex:none;gap:8px;align-items:center;margin-left:auto}
+.dhead .dnote{flex:1 1 100%;margin:0;font-size:12px;text-align:right}
+.withbrowse{display:flex;gap:8px;align-items:stretch}.withbrowse input{flex:1 1 auto;min-width:0}.withbrowse button{flex:none}
+.pickpath{padding:8px 10px;border:1px solid var(--border);border-radius:3px;overflow-wrap:anywhere;font-size:13px}
+.picklist{list-style:none;margin:10px 0 0;padding:0;max-height:46vh;overflow:auto;border:1px solid var(--border);border-radius:3px}
+.picklist:empty{display:none}
+.pickrow{display:block;width:100%;text-align:left;border:0;border-bottom:1px solid var(--border);border-radius:0;background:none;color:var(--text);padding:9px 12px;font:inherit;text-transform:none;letter-spacing:0;overflow-wrap:anywhere;cursor:pointer}
+.picklist li:last-child .pickrow{border-bottom:0}
+.pickrow:hover,.pickrow:focus-visible{background:var(--hover,rgba(127,127,127,.14))}
+.pickrow.up{color:var(--muted)}
 dialog::backdrop{background:rgba(0,0,0,.6)}
 dialog h2{margin:0 0 4px;font-size:16px;color:var(--strong);overflow-wrap:anywhere}
 dialog h3{margin:18px 0 6px;font-size:12px;letter-spacing:.8px;text-transform:uppercase;color:var(--muted)}

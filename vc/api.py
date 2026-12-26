@@ -711,6 +711,27 @@ def browse(path: str = ""):
     return {"path": real, "parent": parent, "entries": entries}
 
 
+@app.get("/api/folders")
+def pick_folder(path: str = "", use: str = "output"):
+    """The folder picker beside the Output folder and Backup folder settings. Admins only (see auth.required_role).
+
+    Lists folder names on the storage mounted into the container, so that a folder can be chosen
+    by clicking. `use` is "output" or "backup": the answer says why the folder shown cannot be
+    used for that, with the same check that runs when the setting is saved.
+    """
+    if use not in ("output", "backup") or not isinstance(path, str) or "\x00" in path or len(path) > 4096:
+        raise HTTPException(400, "not a usable request")
+    settings = db.settings()
+    roots = folders.storage_roots([settings.get("output_dir", ""), settings.get("backup_dir", "")])
+    if not path:
+        return {"path": "", "parent": None, "entries": [{"name": r, "path": r} for r in roots], "problem": "Open a folder to choose it."}
+    found = folders.listing(path, roots)
+    if found is None:
+        raise HTTPException(400, "That folder is not on the storage mounted into the container.")
+    what = "backup folder" if use == "backup" else "output folder"
+    return {**found, "problem": folders.problem(found["path"], what)}
+
+
 @app.get("/api/settings")
 def get_settings():
     return db.settings()

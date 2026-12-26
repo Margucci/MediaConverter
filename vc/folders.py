@@ -109,3 +109,62 @@ def make(path: str, like: str = "") -> None:
             os.chown(folder, st.st_uid, st.st_gid)
         except OSError:
             pass
+
+
+# the folder picker in Settings ------------------------------------------------------------------------
+# Filesystems that are not storage, and places in a container that are never a folder for media.
+_NOT_STORAGE = {"proc", "sysfs", "tmpfs", "devtmpfs", "devpts", "mqueue", "overlay", "shm", "cgroup", "cgroup2", "nsfs", "tracefs",
+                "debugfs", "securityfs", "pstore", "bpf", "configfs", "fusectl", "hugetlbfs", "autofs", "binfmt_misc", "ramfs", "squashfs"}
+_NOT_OFFERED = ("/proc", "/sys", "/dev", "/run", "/etc", "/tmp", "/usr", "/var", "/boot")
+
+
+def storage_roots(extra=()) -> list[str]:
+    """Where the folder picker starts: the storage mounted into the container.
+
+    In a container these are the mount points that hold real storage (the app's own data folder
+    is left out). Outside one, where every folder is on real storage, the media folders and the
+    folders already in use (`extra`) stand in. Nested mounts are listed under their parent.
+    """
+    found = set()
+    if in_container():
+        try:
+            with open("/proc/self/mountinfo") as fh:
+                for line in fh:
+                    before, _, after = line.partition(" - ")
+                    point = before.split()[4].replace("\\040", " ")
+                    if after.split()[0] in _NOT_STORAGE or point == "/" or point.startswith(_NOT_OFFERED):
+                        continue
+                    found.add(point)
+        except (OSError, IndexError):
+            pass
+    else:
+        found.update(os.path.realpath(p) for p in extra if p)
+    found.update(os.path.realpath(r) for r in config.MEDIA_ROOTS if r)
+    data = os.path.realpath(config.DATA_DIR)
+    usable = sorted(p for p in found if os.path.isdir(p) and not (p == data or p.startswith(data.rstrip("/") + "/")))
+    return [p for p in usable if not any(p != q and p.startswith(q.rstrip("/") + "/") for q in usable)]
+
+
+def listing(path: str, roots: list[str]) -> dict | None:
+    """The folders inside `path`, by name. None when `path` is not a folder inside one of the roots.
+
+    Only folder names are given: no files, no sizes, nothing hidden, and no link that leads out of the roots.
+    """
+    real = os.path.realpath(path)
+    inside = lambda p: any(p == r or p.startswith(r.rstrip("/") + "/") for r in roots)  # noqa: E731
+    if not inside(real) or not os.path.isdir(real):
+        return None
+    entries = []
+    try:
+        with os.scandir(real) as it:
+            for e in it:
+                try:
+                    if e.name.startswith(".") or not e.is_dir() or (e.is_symlink() and not inside(os.path.realpath(e.path))):
+                        continue
+                except OSError:
+                    continue
+                entries.append({"name": e.name, "path": os.path.join(real, e.name)})
+    except OSError:
+        return None
+    entries.sort(key=lambda x: x["name"].lower())
+    return {"path": real, "parent": "" if real in roots else os.path.dirname(real), "entries": entries}

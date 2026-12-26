@@ -603,10 +603,21 @@ function profileDialog(keep) {
 }
 
 // ---------- job detail dialog ----------
+// A first argument of the form { title, mono, actions, note } gives the window a header that stays in place while
+// the rest scrolls: the title, the given buttons and Close. Without it, Close is at the end as before.
 function openDialog(...children) {
   const body = $("#dialog-body");
-  body.replaceChildren(...children, h("div", { class: "actions", style: "margin-top:18px;justify-content:flex-end" },
-    h("button", { class: "quiet", onclick: () => $("#dialog").close() }, "Close")));
+  const first = children[0];
+  const head = first && !first.nodeType && typeof first === "object" && !Array.isArray(first) && "title" in first ? children.shift() : null;
+  const close = h("button", { type: "button", class: "quiet", onclick: () => $("#dialog").close() }, "Close");
+  const rest = children.flat().filter((c) => c !== null && c !== undefined && c !== false);
+  if (head) body.replaceChildren(
+    h("div", { class: "dhead" },
+      h("h2", { class: head.mono ? "mono" : null, title: head.title }, head.title),
+      h("div", { class: "dacts" }, head.actions || [], close),
+      head.note ? h("div", { class: "msg dnote" }, head.note) : null),
+    ...rest);
+  else body.replaceChildren(...rest, h("div", { class: "actions", style: "margin-top:18px;justify-content:flex-end" }, close));
   if (!$("#dialog").open) {
     $("#dialog").showModal();
     $("#dialog").scrollTop = 0;   // opening puts the focus on the first control, which can be the Close button at the very end
@@ -620,10 +631,10 @@ const showJob = guard(async (id) => {
   const src = d.source || {};
   // Top right: the side-by-side player. Greyed out with the reason where the two files cannot both be played; left out where nothing was converted.
   const pairing = job.compare || { state: "none" };
-  const sideBySide = pairing.state === "none" ? null : h("div", { need: "operator", class: "cmpopen" },
-    h("button", { class: "small", disabled: pairing.state !== "ready", onclick: () => { $("#dialog").close(); location.hash = `#compare/${job.id}`; } }, "View side by side"),
-    pairing.state !== "ready" ? h("div", { class: "msg" }, pairing.reason) : null);
-  const parts = [h("div", { class: "between top" }, h("h2", { class: "mono" }, base(job.path)), sideBySide), h("div", { class: "msg" }, job.path), h("div", { style: "margin-top:8px" }, statusCell(job), " ", h("span", { class: "msg" }, job.message)), warningBox(d)].filter(Boolean);
+  const sideBySide = pairing.state === "none" ? null :
+    h("button", { need: "operator", class: "small", disabled: pairing.state !== "ready", onclick: () => { $("#dialog").close(); location.hash = `#compare/${job.id}`; } }, "View side by side");
+  const head = { title: base(job.path), mono: true, actions: [sideBySide], note: pairing.state === "unavailable" && can("operator") ? pairing.reason : null };
+  const parts = [head, h("div", { class: "msg" }, job.path), h("div", { style: "margin-top:8px" }, statusCell(job), " ", h("span", { class: "msg" }, job.message)), warningBox(d)].filter(Boolean);
   if (d.source) {
     parts.push(h("h3", {}, "Source"), kv([["Video", `${codecName(src.codec)} ${src.width}×${src.height} ${src.bit_depth}-bit`], ["Frame rate", src.fps], ["Video bitrate", (src.video_bitrate_stated ? `${mbps(src.video_bitrate)}, worked out from the file size (the file states ${mbps(src.video_bitrate_stated)}, more than it can hold)` : mbps(src.video_bitrate))
         + (src.video_bitrate_measured ? `; measured while the whole file was read: ${mbps(src.video_bitrate_measured)}` : "")],
@@ -768,7 +779,7 @@ const checkPaths = guard(async (paths) => {
 const analyze = guard(async (path) => {
   const r = await api("/analyze", "POST", { path });
   const i = r.info;
-  openDialog(h("h2", { class: "mono" }, base(path)),
+  openDialog({ title: base(path), mono: true },
     h("h3", {}, "Video"), kv([["Codec", `${codecName(i.codec)} ${i.profile}`], ["Resolution", `${i.width}×${i.height}`], ["Bit depth", i.bit_depth], ["Frame rate", i.fps.toFixed(3)], ["Bitrate", mbps(i.video_bitrate)], ["Dynamic range", i.hdr.toUpperCase()], ["Duration", clock(i.duration)], ["Size", bytes(i.size)],
       ["Content", `${r.classification.content.replace("_", " ")} (flat ratio ${r.classification.flat_ratio}, held frames ${r.classification.held_ratio}: ${r.classification.rule})`]]),
     h("h3", {}, "Audio"), h("div", { class: "scroll" }, h("table", { style: "min-width:520px" },
@@ -1212,6 +1223,37 @@ function learnedPanel() {
         h("button", { need: "admin", class: "quiet", onclick: reset }, "Reset learned data"))));
 }
 
+// The folder picker beside the two settings that take a folder. It lists folder names on the storage mounted into
+// the container (GET /api/folders, Admins only), and "Use this folder" is offered only for a folder the save would accept.
+const FOLDER_SETTINGS = { output_dir: ["output", "output folder"], backup_dir: ["backup", "backup folder"] };
+async function pickFolder(key, current, choose) {
+  const [use, what] = FOLDER_SETTINGS[key];
+  const show = async (path) => {
+    let found;
+    try { found = await api(`/folders?use=${use}&path=${encodeURIComponent(path)}`); }
+    catch (e) {
+      if (!path) { toast(e.message); return; }
+      return show("");   // the stored folder is not on mounted storage (or is gone): start from the top
+    }
+    const row = (label, to, cls) => h("li", {}, h("button", { type: "button", class: "pickrow " + (cls || ""), onclick: () => show(to) }, label));
+    const rows = [
+      found.parent !== null ? row(found.parent ? "↑ Up one folder" : "↑ All storage", found.parent, "up") : null,
+      ...found.entries.map((e) => row(found.path ? e.name : e.path, e.path)),
+    ];
+    const usable = found.path && !found.problem;
+    openDialog({ title: `Choose the ${what}`, actions: [
+      h("button", { type: "button", class: "solid small", disabled: !usable, onclick: () => { $("#dialog").close(); choose(found.path); } }, "Use this folder")] },
+      h("div", { class: "mono pickpath", "aria-live": "polite" }, found.path || "Storage mounted into the container"),
+      found.path && found.problem ? h("p", { class: "msg", role: "status", style: "margin:8px 0 0" }, found.problem) : null,
+      h("ul", { class: "picklist" }, rows),
+      found.entries.length ? null : h("p", { class: "msg", style: "margin:10px 0 0" }, found.path ? "No folders inside this one." : "No storage is mounted into the container."),
+      h("p", { class: "msg", style: "margin:12px 0 0" }, use === "backup"
+        ? "The backup folder has to exist already. Create it on your storage first if it is not listed."
+        : "A folder that does not exist yet can be typed into the field instead; it is created with the first output."));
+  };
+  await show(current || "");
+}
+
 function viewSettings() {
   const st = state.status;
   if (!st) return [h("div", { class: "panel empty" }, "Connecting…")];
@@ -1277,6 +1319,8 @@ function viewSettings() {
         opts.map(([v, t]) => h("option", { value: v, selected: String(s[key]) === String(v) }, t)));
     }
     else input = h("input", { id, type, value: s[key], disabled: locked, step: type === "number" ? "any" : null, onchange: (e) => save(key, type === "number" ? Number(e.target.value) : e.target.value) });
+    if (FOLDER_SETTINGS[key] && !locked) input = h("div", { class: "withbrowse" }, input,
+      h("button", { type: "button", class: "quiet", "aria-label": `Browse for the ${FOLDER_SETTINGS[key][1]}`, onclick: () => pickFolder(key, s[key], (path) => save(key, path)) }, "Browse…"));
     return h("div", { class: "field" }, h("div", { class: "lab" }, h("label", { for: id, class: "label" }, label), mark), input, helpFor(key, full));
   };
   const menu = h("nav", { class: "panel setmenu", "aria-label": "Settings sections" }, pages.flatMap((p) => {
