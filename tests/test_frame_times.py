@@ -104,7 +104,7 @@ def without_the_option(monkeypatch):
     run = pipeline.run_ffmpeg
 
     def old(args, **kw):
-        return run([a for i, a in enumerate(args) if a != "-enc_time_base" and not (i and args[i - 1] == "-enc_time_base")], **kw)
+        return run([a for i, a in enumerate(args) if a != "-enc_time_base:v" and not (i and args[i - 1] == "-enc_time_base:v")], **kw)
     monkeypatch.setattr(pipeline, "run_ffmpeg", old)
 
 

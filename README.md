@@ -21,7 +21,7 @@ before it is kept.
 - HDR sources (HDR10, HLG, Dolby Vision, HDR10+) are skipped and left untouched: the quality measure is not proven for HDR. 10-bit 4K video labelled BT.2020 without a transfer label is skipped too, as probable HDR with a label missing.
 - Max CPU usage: a limit in Settings for all video work, as a percentage with the thread count beside it. Work is pinned to whole cores and scoring leaves threads free for the encoder.
 - Pause and Resume on every running file, besides pausing the queue.
-- Verification scales with the file's length: every frame under ten minutes, then every 3rd, 6th or 12th frame while at least 10,000 frames are scored, with a second pass at every 3rd frame on a close result. "Every frame" for every file is a setting. Each verified file lists its three lowest-scoring moments with their times.
+- Verification scales with the file's length: every frame under ten minutes, then every 3rd, 6th or 12th frame while at least 5,000 frames are scored, with a second pass at every 3rd frame on a close result. "Every frame" for every file is a setting. Each verified file lists its three lowest-scoring moments with their times.
 - Side-by-side player: the original against the optimized file with a divider between them, one seeker, the exact frame of both at full resolution when paused, and buttons to the three lowest-scoring moments. Opened from a finished job's details.
 - Import list on the Library page: a pasted list of files is encoded and verified, and the verified outputs are kept in the output folder under the list's name for checking by hand. Originals are not touched.
 - Sign-in with three roles (Admin, Operator, Viewer), your own user name and password chosen at first sign-in, and slowed retries after failed attempts.
@@ -35,7 +35,7 @@ before it is kept.
 - A track a Matroska file cannot hold is named; a setting chooses between skipping the file (default), converting an audio track to FLAC, or leaving the track out.
 - NVIDIA encoder preset p5 by default, with p6 and p7 as a choice.
 - GPU decoding on NVIDIA, used only after a self-test shows it matches the CPU decoder bit for bit. Frames for verification are picked on the GPU, and encode frames stay on the GPU, where further self-tests pass.
-- Statistics: totals, space saved per day and breakdowns by codec, resolution, dynamic range, content and folder, with a reset.
+- Statistics: the whole library as rings (converted, kept, failed or not looked at yet; health checks; codecs, containers, resolutions, dynamic range and audio), for all folders or one, counted by files or by size, with the space saved in total, by folder and per day. The library is scanned once a day and on request. The tables by codec, resolution, dynamic range, content and folder are folded away below, with a reset of the counters.
 - Learns from finished files: the quality search for a new file starts where similar earlier files ended, which saves trial encodes. The result is still measured per file.
 - About page with version, license and changelog; settings export and import; log export, optionally with file and folder names redacted.
 - Log size and age limits, with the current size shown and a purge, on the About page.
@@ -56,7 +56,8 @@ before it is kept.
 | Max CPU usage and pinning (0.8.0), scoring reserve 4 (0.9.0) | Run on a two-socket server at 39% (28 of 72 threads) with no container limit: 1080p encodes at 254 to 256 frames per second and 2160p at 71 to 81 beside scoring. Reserve 4 measured there with frames kept on the GPU; the 8 beside an encode that uses the CPU for frames is not measured |
 | Pause of one file (0.8.0) | Tried by hand on an RTX 3050 during an encode and during a verification: both continued and finished correctly, and the paused time was recorded |
 | Test profiles (0.8.0) | Two profiles run on a real library (9 files). |
-| Side-by-side player, frame times kept for variable frame rate files (0.10.0) | Covered by automated tests with CPU encoders and synthetic files, and a browser check in Chromium. Not yet run on a GPU, on real 4K files, in Safari or Firefox, or through a reverse proxy |
+| Side-by-side player, frame times kept for variable frame rate files (0.10.0) | Frame times confirmed with NVENC on an RTX 3050 (24 files); the player seen working there at 1080p on the GPU. Not confirmed: 2160p files, Safari, Firefox, a reverse proxy |
+| Statistics rings and library scan, 5,000 scored frames for long files, early end of extra samples (0.11.0) | Covered by automated tests and a browser check with a made-up library. Not yet run on a real library or a GPU |
 | Import list, lowest-scoring moments, progress counted in frames (0.9.0) | Covered by automated tests with CPU encoders and a browser check. Not yet run on a GPU or a real library |
 | Audio check before the encode (0.7.0) | Tested with Opus and FLAC from synthetic audio. Not yet run on real tracks |
 | NVENC preset p5 as default (0.7.0) | Measured on one 1080p file on an RTX 3050 and on samples of 11 files. 2160p speed and AV1 not measured |
@@ -68,7 +69,7 @@ before it is kept.
 | Queue order by expected saving | Implemented, covered by automated tests. Not yet run on a real library |
 | GPU decoding (NVIDIA) | On by default. Guarded by a self-test at run time. Not yet tested on real hardware |
 | Quality measurement (VMAF) | Runs on the CPU. The bundled ffmpeg builds do not include the CUDA version of VMAF |
-| Statistics and learned search start | Implemented, covered by automated tests. The learned start has not yet run on a real library |
+| Statistics and learned search start | Implemented, covered by automated tests. The rings and the library scan (0.11.0) and the learned start have not yet run on a real library |
 | Audio re-encoding and verification | Implemented and tested on synthetic audio. Thresholds are not yet calibrated on real content |
 | System utilization | CPU, RAM and NVIDIA readings tested. The CPU temperature is tested on stand-in sensor files only. The ZFS cache figure and AMD readings are not yet tested on real hardware. Intel GPU load is not reported |
 | Sign-in, roles and password reset | Implemented, covered by automated tests and a security review on a local copy. Not hardened for the open internet |
@@ -90,7 +91,7 @@ before it is kept.
 4. **Verify.** Structure (duration, resolution, frame rate, frame count, every track, attachments, chapters,
    HDR signalling) and whole-file VMAF are checked. Frame count and rate are held against what the source
    decoded to, not against its header. A file under ten minutes is scored on every frame; a longer
-   one at the widest of every 12th, 6th or 3rd frame that still scores 10,000 frames, again at every 3rd
+   one at the widest of every 12th, 6th or 3rd frame that still scores 5,000 frames, again at every 3rd
    when the result is within 0.2 of a limit. A result at every 3rd frame is final once it scored 10,000 frames;
    a shorter file within 0.2 of a limit is scored on every frame. The three lowest-scoring moments are recorded. A quality miss triggers a retry sized to
    the miss. One file is verified at a time while the next one encodes.

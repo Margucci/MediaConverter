@@ -3,6 +3,112 @@
 All notable changes are recorded here. Versions follow [Semantic Versioning](https://semver.org/).
 The version number lives in the `VERSION` file and is shown in the web UI under About and Settings.
 
+## [0.11.0] - 2026-12-25
+
+### Highlights
+- **Statistics page with rings.** The page opens on a wall of rings for the whole library: what has been
+  converted, kept, failed or not looked at yet, health checks, codecs, containers, resolutions, dynamic
+  range and audio, beside the space saved in total and by folder. Pick one library folder, and count by
+  files or by size. The earlier tables are still there, folded away below.
+- **Verification of episodes scores fewer frames.** A long file is scored at the widest spacing that
+  still scores 5,000 frames (10,000 before), so a file of 21 to 42 minutes at 24 frames per second moves
+  from every 3rd frame to every 6th, and one of 42 to 84 minutes from every 6th to every 12th. A close
+  result is still scored again at every 3rd frame.
+- **A file that cannot save enough stops sooner.** When extra samples show that a setting misses the
+  quality target, and the saving predicted at that setting is already below the minimum, the original is
+  kept there instead of sampling further settings that are all larger.
+- The side-by-side player's **seeker works while the file plays**, and a file standing in line says
+  **Waiting** in every list instead of showing the step it finished last.
+- The automated checks now run on **the same ffmpeg build the image encodes with**. That showed two
+  faults that only exist with that build, both fixed: a re-encoded audio track was measured twice, and
+  the repair of a transport stream file (.ts, .m2ts) always failed its packet check.
+
+### Added
+- **Statistics: the library as rings.** (`vc/catalog.py`, `GET /api/statistics?folder=`)
+  - A bar at the top: the library folder (all folders, or one folder directly below a media folder),
+    counting by files or by size, the number and size of video files, when the library was last
+    scanned, and **Scan now** (operators and admins).
+  - A wall of equal cards: Conversions (not looked at yet, kept as is, converted, waiting, failed),
+    Health checks, Space saved (with the counters' reset), Codecs, Containers, Resolutions, Dynamic
+    range, Audio, and Space saved by folder. A ring names its four largest parts and sums the rest as
+    "Other"; a part keeps its colour whichever folder or count is chosen. A share under 1% reads "<1%".
+    Hovering a part gives its files, size and share.
+  - Below: space saved per day beside the reasons files were kept or failed, then two folds with the
+    tables of earlier versions ("Tables behind the rings") and the encoders used.
+  - The rings read the catalog of file headers that the Test bench scan already kept. No video file is
+    opened to draw the page.
+- **Library scan.** The catalog is filled by a scan of every media folder: once a day, starting five
+  minutes after the app has started, and on **Scan now**. It reads the header of new and changed files
+  only. A media folder that is missing, or lists no video file while files of it are known (a dataset
+  that is not mounted), is left out of that scan so its files are not forgotten; the page and the log
+  say so. A converted file's entry is read again when its conversion finishes.
+- Finished conversions and health checks are stored with their file's path (`outcomes.path`), so the
+  figures can be narrowed to a folder. Results from earlier versions have no path and count under the
+  folder they were queued from. An existing database is upgraded when it is opened.
+- A job that waits for the encoder again after a quality miss says so: "Waiting to encode again (attempt
+  2, after a quality miss)", in the Queue, History and Test bench lists and in the details.
+- Arrow keys on the player's seeker move 5 seconds.
+
+### Changed
+- **Frames scored on a long file** (`quality.MIN_SCORED` 10,000 to 5,000). Measured on the owner's
+  RTX 3050 against every frame, with 5,100 to 6,500 frames scored at every 6th or 12th frame: the 1%
+  low read +0.110, +0.054 and -0.076 (three files), inside the 0.2 within which a result is scored
+  again at every 3rd frame. In the owner's sample of 24 files on 0.10.0, verification took 272 of 314
+  minutes; the calculated effect of this change on that run is 272 to about 164 minutes (an estimate,
+  not a measurement). The rule that a result at every 3rd frame is final keeps its own 10,000 frames
+  (`quality.FINAL_SCORED`): it was confirmed with 13,000 frames and more.
+- **Extra samples end early for a conversion** (`pipeline._extra_samples`). After a round that misses,
+  the saving is predicted at the setting that just missed. Every setting that could still pass is
+  larger, so when that prediction is already below the minimum saving the file is kept with the reason
+  and both figures in its details. A test from the Test bench or an import list goes on as before,
+  because it is run to see the result.
+- The Statistics page fetches its figures with the chosen folder; `by_folder` in the answer always
+  covers every folder.
+
+### Fixed
+- **Player: dragging the seeker while playing** jumped back to where it was. The playing picture wrote
+  its position into the seeker during the drag. A held seeker now decides the position until it is let
+  go, and one stream is started per drag. Seeking while paused already worked.
+- **Lists showed a waiting file as "Verify 100%" or "Sample 20%".** The short record used by the Queue,
+  History and Test bench lists left out that the file was standing in line (display only; the "In line"
+  panel was right). Present since the lines came in 0.7.0.
+- **Re-encoded audio was measured twice** (since 0.10.0, only with the ffmpeg build in the image). The
+  option that keeps picture times, `-enc_time_base demux`, also reached the audio encoder there. Audio
+  packet times were rounded to the millisecond, so the track no longer matched the one measured before
+  the encode and was measured again on the output. The result was still checked and still right; the
+  time saved by measuring first was lost. The option now names the video stream (`-enc_time_base:v`).
+  Audio that is copied, the default, was never affected.
+- **Repairing a transport stream file always failed its "Packets" check** (only with the ffmpeg build in
+  the image). That ffprobe lists each stream of a file with programs twice, and the count took them for
+  four streams against two in the repaired file. The original was kept each time, so no file was
+  harmed. A stream is now counted once.
+
+### Checks
+- The checks run with the two ffmpeg builds of the image: the Jellyfin build 8.1.3-2 for encoding and
+  probing, and a static build for scoring and the audio check. Both are fetched by a fixed address with
+  a checksum. The static build is the last build of November 2026, which its publisher keeps (daily
+  builds are deleted after about two weeks; 0.9.0 and 0.10.0 were pinned to one that expires in early
+  January 2027).
+- Three test files were adjusted to hold under both builds, none was weakened: the lossless test tone
+  is written at FLAC compression level 0 (the two builds wrote it either side of the 120 kb/s below
+  which a track is left alone), and the colour labels of a generated file go in through the encoder's
+  own options (given as ffmpeg options on a generated picture, which carries no labels of its own, the
+  Jellyfin build does not write primaries and transfer; a conversion of a labelled source keeps its
+  labels with both builds, checked by hand).
+- New: `tests/test_library_rings.py`, `tests/test_library_scan.py`, `tests/test_statistics_by_folder.py`,
+  `tests/test_waiting_status.py`; more cases in `tests/test_margin_and_extra_samples.py`,
+  `tests/test_verification_passes.py` and `tests/test_health.py`.
+
+### Known limits
+- Not run on the owner's server: the library scan on a real library (how long the first scan takes,
+  and the daily scan beside an encode), the new spacing rule on real files, and the early end of extra
+  samples on a real file.
+- The Statistics page and the seeker were checked in Chromium only, the seeker not on a touch screen.
+- Until the first scan has finished, the rings say "Scan the library to fill this". A catalog kept by
+  the Test bench from an earlier version shows at once, with "Last library scan: before this update".
+- "Not looked at yet" counts files with no entry in the record of analyzed files; a file whose entry
+  was cleared counts there again.
+
 ## [0.10.0] - 2026-12-25
 
 ### Highlights

@@ -5,7 +5,7 @@
 const $ = (sel) => document.querySelector(sel);
 const main = $("#main");
 const state = { me: null, view: "queue", status: null, jobs: [], browsePath: "", selected: new Set(), timer: null,
-  filter: "", sysRange: localStorage.getItem("vc-range") || "2m", sysHistory: null, sysHover: null, chartW: 0, stats: null, statsDays: 30, statsAt: 0, tb: { paths: [], count: 50, share: 0, codec: "hevc", plan: null, planFor: "", seed: null } };
+  filter: "", sysRange: localStorage.getItem("vc-range") || "2m", sysHistory: null, sysHover: null, chartW: 0, stats: null, statsDays: 30, statsAt: 0, statsFolder: "", statsBy: "files", statsOpen: {}, tb: { paths: [], count: 50, share: 0, codec: "hevc", plan: null, planFor: "", seed: null } };
 
 // ---------- helpers ----------
 const RANK = { viewer: 0, operator: 1, admin: 2 };
@@ -87,7 +87,7 @@ const codecName = (c) => CODEC[c] || (c || "").toUpperCase();
 
 function statusCell(job) {
   const s = job.status;
-  if (STAGES.includes(s) && job.detail.waiting) return h("span", { class: "st wait" }, job.detail.waiting === "verify" ? "◌ Waiting to be verified" : "◌ Waiting to encode");
+  if (STAGES.includes(s) && job.detail.waiting) return h("span", { class: "st wait" }, job.detail.waiting === "verify" ? "◌ Waiting to be verified" : job.detail.waiting_attempt > 1 ? "◌ Waiting to encode again" : "◌ Waiting to encode");
   if (STAGES.includes(s)) return h("span", { class: "st run" }, `● ${STAGE_LABEL[STAGES.indexOf(s)]} ${Math.round(job.progress * 100)}%`);
   if (s === "queued") return h("span", { class: "st wait" }, "○ Standby");
   if (s === "done" && job.kind === "test") return h("span", { class: "st ok" }, "✓ Test complete");
@@ -1191,7 +1191,7 @@ function learnedPanel() {
       text: [`Learning starts from scratch: nothing learned from the ${files} so far is used again.`, "This cannot be undone from the app."] },
     guard(async () => {
       await api("/statistics/reset?what=learning", "POST");
-      state.stats = await api("/statistics?days=" + state.statsDays);
+      state.stats = await api(statsUrl());
       redrawSettings(); toast("Learned data reset.");
     }));
   return h("section", { class: "panel block" },
@@ -1291,7 +1291,7 @@ function viewSettings() {
     // The figures move slowly: fetched when the page is opened and again after 15 seconds away from it.
     if (!state.stats || Date.now() - state.statsAt > 15000) {
       state.statsAt = Date.now();
-      api("/statistics?days=" + state.statsDays).then((x) => { state.stats = x; if (state.view === "settings" && state.settingsPage === "system") redrawSettings(); }).catch((e) => toast(e.message));
+      api(statsUrl()).then((x) => { state.stats = x; if (state.view === "settings" && state.settingsPage === "system") redrawSettings(); }).catch((e) => toast(e.message));
     }
     body = [systemPanel(st, sys), learnedPanel()];
   }
@@ -1359,20 +1359,82 @@ function dayChart(days) {
   return h("div", { class: "chartbox" }, chart, tip);
 }
 
+/* A ring: parts of a whole. parts: [{ name, value, color }], middle: [big text, small text],
+   say: (part) => the hover and screen-reader text. Parts at zero draw nothing. A very small part is
+   drawn a little wider than its share so it can be seen; the legend beside the ring has the exact shares. */
+function ring(title, parts, middle, say) {
+  const size = 124, r = 50, thick = 11, gap = 2.4 / r, least = gap + 0.035;
+  const shown = parts.filter((p) => p.value > 0), total = shown.reduce((a, p) => a + p.value, 0), c = size / 2;
+  const raw = shown.map((p) => Math.max((p.value / total) * 2 * Math.PI, least));
+  const scale = (2 * Math.PI) / (raw.reduce((a, b) => a + b, 0) || 1);
+  const at = (angle) => `${(c + r * Math.cos(angle)).toFixed(2)},${(c + r * Math.sin(angle)).toFixed(2)}`;
+  let angle = -Math.PI / 2;
+  const arcs = shown.map((p, i) => {
+    const sweep = raw[i] * scale, from = angle + gap / 2, to = angle + sweep - gap / 2;
+    angle += sweep;
+    if (shown.length === 1) return svg("circle", { cx: c, cy: c, r, fill: "none", stroke: p.color, "stroke-width": thick }, svg("title", {}, say(p)));
+    return svg("path", { d: `M${at(from)}A${r},${r} 0 ${to - from > Math.PI ? 1 : 0} 1 ${at(to)}`, fill: "none", stroke: p.color, "stroke-width": thick }, svg("title", {}, say(p)));
+  });
+  if (!shown.length) arcs.push(svg("circle", { cx: c, cy: c, r, fill: "none", stroke: "var(--line)", "stroke-width": thick }));
+  return svg("svg", { viewBox: `0 0 ${size} ${size}`, width: size, height: size, class: "ring", role: "img", "aria-label": `${title}: ${shown.map(say).join("; ") || "nothing yet"}` },
+    arcs, svg("text", { x: c, y: c + 4, "text-anchor": "middle", class: "rc" }, middle[0]), svg("text", { x: c, y: c + 20, "text-anchor": "middle", class: "rv" }, middle[1]));
+}
+const share = (value, total) => { const pct = total ? (100 * value) / total : 0; return pct > 0 && pct < 1 ? "<1%" : `${Math.round(pct)}%`; };
+const statsUrl = () => `/statistics?days=${state.statsDays}&folder=${encodeURIComponent(state.statsFolder || "")}`;
+const ago = (ts) => {
+  const sec = Math.max(0, Date.now() / 1000 - ts);
+  if (sec < 90) return "a minute ago";
+  if (sec < 3600) return `${Math.round(sec / 60)} minutes ago`;
+  if (sec < 36 * 3600) return `${Math.round(sec / 3600)} hour${Math.round(sec / 3600) === 1 ? "" : "s"} ago`;
+  return `${Math.round(sec / 86400)} days ago`;
+};
+const SLOT_COLOR = (slot) => (slot === "other" ? "var(--s-other)" : `var(--s${slot + 1})`);
+const LIBRARY_STATE = { new: ["Not looked at yet", "var(--border)"], kept: ["Kept as is", "var(--accent)"], converted: ["Converted", "var(--ok)"],
+  waiting: ["Waiting", "var(--s-other)"], failed: ["Failed", "var(--bad)"] };
+const HEALTH_LOOK = { healthy: ["Healthy", "var(--ok)"], repaired: ["Repaired", "var(--accent)"], repairable: ["Repairable", "var(--warn)"],
+  damaged: ["Damaged", "var(--bad)"], unreadable: ["Unreadable", "var(--bad)"] };
+
+// One card of the wall: a ring on the left and its legend on the right. parts: [{ name, files, bytes, color }];
+// parts without bytes (health checks) are always counted in files.
+function ringCard(title, parts, bySize, extra) {
+  const sized = bySize && parts.every((p) => p.bytes !== undefined);
+  const value = (p) => (sized ? p.bytes : p.files);
+  const total = parts.reduce((a, p) => a + value(p), 0), files = parts.reduce((a, p) => a + p.files, 0);
+  const say = (p) => `${p.name}: ${p.files.toLocaleString()} file${p.files === 1 ? "" : "s"}${p.bytes !== undefined ? `, ${bytes(p.bytes)}` : ""}, ${share(value(p), total)}`;
+  const big = sized ? bytes(total).split(" ") : [files.toLocaleString(), files === 1 ? "file" : "files"];
+  return h("section", { class: "panel card" }, h("span", { class: "label" }, title),
+    h("div", { class: "cb" },
+      ring(title, parts.map((p) => ({ ...p, value: value(p) })), big, say),
+      h("div", { class: "legend" }, parts.filter((p) => p.files > 0 || parts.length <= 5).map((p) => h("div", { title: say(p) },
+        h("i", { style: `background:${p.color}` }), h("span", {}, p.name), h("span", { class: "mono" }, share(value(p), total)))))),
+    extra || null);
+}
+// One card of bars: [{ name, value, text, title, color }].
+function barCard(title, rows, empty) {
+  const top = Math.max(...rows.map((r) => r.value), 1);
+  return h("section", { class: "panel card" }, h("span", { class: "label" }, title),
+    rows.length ? h("div", { class: "hb" }, rows.map((r) => h("div", { class: "hbrow", title: r.title || r.name },
+      h("div", { class: "between" }, h("span", { class: "hbname" }, r.name), h("span", { class: "mono" }, r.text)),
+      h("div", { class: "hbar" }, h("i", { style: `width:${Math.max(0, (100 * r.value) / top).toFixed(1)}%${r.color ? `;background:${r.color}` : ""}` })))))
+      : h("div", { class: "empty" }, empty));
+}
+
 function viewStats() {
   const st = state.stats;
-  if (!st) return [h("div", { class: "panel empty" }, "Loading…")];
-  const t = st.totals;
+  if (!st || !st.library) return [h("div", { class: "panel empty" }, "Loading…")];
+  const t = st.totals, lib = st.library, bySize = state.statsBy === "size";
   const since = (ts) => (ts ? `since ${new Date(ts * 1000).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })}` : "since the first job");
+  const reload = async () => { state.stats = await api(statsUrl()); state.statsAt = Date.now(); render(); };
   const reset = (what, question, done) => guard(async () => {
     if (!confirm(question)) return;
     await api(`/statistics/reset?what=${what}`, "POST");
-    state.stats = await api("/statistics?days=" + state.statsDays);
-    render(); toast(done);
+    await reload(); toast(done);
   });
+  const scan = guard(async () => { await api("/statistics/scan", "POST"); await reload(); toast("The library scan has started."); setTimeout(guard(reload), 3000); });
+  const scanButton = () => h("button", { need: "operator", class: "quiet", disabled: lib.scan.running, onclick: scan }, lib.scan.running ? "Scanning…" : "Scan now");
   const top = (rows) => Math.max(...rows.map((r) => r.saved_bytes), 1);
-  const breakdown = (title, first, rows, name) => h("section", { class: "panel block" },
-    h("div", { class: "between" }, h("span", { class: "label" }, title)),
+  const breakdown = (title, first, rows, name) => h("div", { class: "behind" },
+    h("div", { class: "label" }, title),
     rows.length ? h("div", { class: "scroll" }, h("table", { style: "min-width:640px" },
       h("thead", {}, h("tr", {}, [first, "Files", "Converted", "Kept", "Failed", "Space saved"].map((x) => h("th", { scope: "col" }, x)))),
       h("tbody", {}, rows.map((r) => h("tr", {}, h("td", { class: "name" }, name(r.name)), h("td", { class: "mono" }, r.files.toLocaleString()),
@@ -1389,49 +1451,88 @@ function viewStats() {
       days.push(known[key] || { day: key, converted: 0, kept: 0, failed: 0, saved_bytes: 0 });
     }
   }
+  const fold = (key, title, ...inside) => h("details", { class: "fold", open: !!(state.statsOpen || {})[key], ontoggle: (e) => { state.statsOpen = { ...(state.statsOpen || {}), [key]: e.target.open }; } },
+    h("summary", {}, title), inside);
+  const short = (path) => path.replace(/\/+$/, "").split("/").pop() || path;
+
+  // The bar: which folder, counted how, and the state of the library scan.
+  const scanned = lib.scan.running ? (lib.scan.pool ? `Scanning: ${lib.scan.probed.toLocaleString()} of ${lib.scan.pool.toLocaleString()} new or changed files read.` : "Scanning: listing files.")
+    : lib.scanned_at ? `Last library scan ${ago(lib.scanned_at)}.${lib.left_out ? ` ${lib.left_out} media folder${lib.left_out === 1 ? " was" : "s were"} missing or empty and left out; the files known there stay listed.` : ""}` : lib.files ? "Last library scan: before this update." : "The library has not been scanned yet.";
+  const bar = h("section", { class: "panel libbar" },
+    h("label", { class: "label", for: "stats-folder" }, "Library"),
+    h("select", { id: "stats-folder", onchange: guard(async (e) => { state.statsFolder = e.target.value; e.target.blur(); await reload(); }) },
+      h("option", { value: "", selected: !state.statsFolder }, "All folders"),
+      lib.folders.map((f) => h("option", { value: f, selected: state.statsFolder === f, title: f }, short(f)))),
+    h("span", { class: "label" }, "Count by"),
+    h("div", { class: "sw", role: "group", "aria-label": "Count by" }, [["files", "Files"], ["size", "Size"]].map(([key, name]) =>
+      h("button", { class: `quiet small${(state.statsBy || "files") === key ? " on" : ""}`, "aria-pressed": String((state.statsBy || "files") === key), onclick: () => { state.statsBy = key; render(); } }, name))),
+    h("span", { class: "msg", style: "flex:1 1 260px" }, `${lib.files.toLocaleString()} video file${lib.files === 1 ? "" : "s"}, ${bytes(lib.bytes)}. ${scanned}`,
+      lib.unread ? ` ${lib.unread.toLocaleString()} could not be read and ${lib.unread === 1 ? "is" : "are"} left out of the rings below the first.` : ""),
+    scanButton());
+
+  const unscanned = !lib.files;
+  const libraryRing = (title, key) => (unscanned
+    ? h("section", { class: "panel card" }, h("span", { class: "label" }, title), h("div", { class: "empty" }, "Scan the library to fill this."))
+    : ringCard(title, lib.rings[key].map((p) => ({ ...p, color: key === "resolution" && p.slot !== "other" ? `var(--r${p.slot + 1})` : SLOT_COLOR(p.slot) })), bySize));
+  const health = st.health.verdicts.map((v) => ({ name: (HEALTH_LOOK[v.verdict] || [v.verdict])[0], files: v.files, color: (HEALTH_LOOK[v.verdict] || [0, "var(--s-other)"])[1] }));
+  const damaged = st.health.damaged_in_conversion ? h("div", { class: "msg" }, `${st.health.damaged_in_conversion.toLocaleString()} found damaged while converting, original kept.`) : null;
+  const reasons = st.reasons.slice(0, 5).map((r) => ({ name: r.status === "failed" ? `Failed: ${r.category}` : r.category, value: r.files, text: r.files.toLocaleString(), color: r.status === "failed" ? "var(--bad)" : "" }));
+  const rest = st.reasons.slice(5).reduce((a, r) => a + r.files, 0);
+  if (rest) reasons.push({ name: "Other reasons", value: rest, text: rest.toLocaleString(), color: "var(--s-other)" });
+  const folders = st.by_folder.filter((r) => r.converted).slice(0, 6).map((r) => ({ name: r.name === "unknown" ? "(single files)" : short(r.name), title: r.name, value: r.saved_bytes, text: bytes(r.saved_bytes) }));
+
   return [
-    h("section", { class: "panel block" },
-      h("div", { class: "between" }, h("span", { class: "label" }, `Statistics · ${since(st.since)}`),
-        h("button", { need: "admin", class: "quiet", onclick: reset("counters", "Reset the statistics counters? Totals, breakdowns and the space-saved figure start again from zero. The analysis record and the learned data are kept, so no file is analyzed again.", "Counters reset.") }, "Reset counters")),
-      h("div", { class: "tiles" },
-        tile("Files processed", t.processed.toLocaleString()),
-        tile("Converted", t.converted.toLocaleString(), t.retried ? `${t.retried} needed a second encode` : null),
-        tile("Kept as they were", t.kept.toLocaleString()),
-        tile("Failed", t.failed.toLocaleString()),
-        tile("Space saved", bytes(t.saved_bytes), t.converted ? `${t.saved_pct}% of ${bytes(t.source_bytes)} converted` : null),
-        tile("Processing time", span(t.processing_seconds), t.video_seconds ? `for ${span(t.video_seconds)} of video converted` : null),
-        tile("Average VMAF", t.vmaf_mean !== null ? t.vmaf_mean.toFixed(1) : "n/a", t.vmaf_p1 !== null ? `worst 1% of frames: ${t.vmaf_p1.toFixed(1)}` : null))),
-    h("section", { class: "panel block" },
-      h("div", { class: "between" }, h("span", { class: "label" }, "Space saved per day"),
-        h("select", { "aria-label": "Period", onchange: guard(async (e) => { state.statsDays = Number(e.target.value); state.stats = await api("/statistics?days=" + state.statsDays); e.target.blur(); render(); }) },
-          [[30, "Last 30 days"], [90, "Last 90 days"], [365, "Last year"]].map(([v, x]) => h("option", { value: v, selected: state.statsDays === v }, x)))),
-      days.length ? dayChart(days) : h("div", { class: "empty" }, "No jobs have finished in this period."),
-      days.length ? h("details", { class: "tableview" }, h("summary", {}, "Show as a table"),
-        h("div", { class: "scroll" }, h("table", { style: "min-width:520px" }, h("thead", {}, h("tr", {}, ["Day", "Converted", "Kept", "Failed", "Space saved"].map((x) => h("th", { scope: "col" }, x)))),
-          h("tbody", {}, [...st.by_day].reverse().map((d) => h("tr", {}, h("td", { class: "mono" }, d.day), h("td", { class: "mono" }, d.converted), h("td", { class: "mono" }, d.kept), h("td", { class: "mono" }, d.failed), h("td", { class: "mono" }, bytes(d.saved_bytes)))))))) : null),
-    breakdown("By source codec", "Codec", st.by_codec, plain(CODEC_NAMES)),
-    breakdown("By resolution", "Resolution", st.by_resolution, (v) => v),
-    breakdown("By dynamic range", "Range", st.by_range, plain(RANGE_NAMES)),
-    breakdown("By content type", "Content", st.by_content.filter((r) => r.name !== "unknown"), plain(CONTENT_NAMES)),
-    breakdown("By library folder", "Folder", st.by_root, (v) => (v === "unknown" ? "(single files)" : v)),
-    h("section", { class: "panel block" },
-      h("div", { class: "between" }, h("span", { class: "label" }, "Why files were kept or failed")),
-      st.reasons.length ? h("div", { class: "scroll" }, h("table", { style: "min-width:520px" },
-        h("thead", {}, h("tr", {}, ["Outcome", "Reason", "Files"].map((x) => h("th", { scope: "col" }, x)))),
-        h("tbody", {}, st.reasons.map((r) => h("tr", {}, h("td", {}, r.status === "failed" ? h("span", { class: "st bad" }, "Failed") : "Kept"), h("td", {}, r.category), h("td", { class: "mono" }, r.files.toLocaleString())))))) : h("div", { class: "empty" }, "Nothing yet.")),
-    h("section", { class: "panel block" },
-      h("div", { class: "between" }, h("span", { class: "label" }, "File health")),
-      st.health.checked || st.health.damaged_in_conversion ? h("div", { class: "scroll" }, h("table", { style: "min-width:420px" },
-        h("thead", {}, h("tr", {}, ["Finding", "Files"].map((x) => h("th", { scope: "col" }, x)))),
-        h("tbody", {}, st.health.verdicts.map((v) => h("tr", {}, h("td", {}, `Health check: ${v.verdict}`), h("td", { class: "mono" }, v.files.toLocaleString()))),
-          st.health.damaged_in_conversion ? h("tr", {}, h("td", {}, "Found damaged while converting, original kept"), h("td", { class: "mono" }, st.health.damaged_in_conversion.toLocaleString())) : null)))
-        : h("div", { class: "empty" }, "No health checks have run. Start one from the Library.")),
-    h("section", { class: "panel block" },
-      h("div", { class: "between" }, h("span", { class: "label" }, "Encoders used")),
-      st.encoders.length ? h("div", { class: "scroll" }, h("table", { style: "min-width:640px" },
-        h("thead", {}, h("tr", {}, ["Encoder and configuration", "Files", "Median q", "Average speed", "Space saved"].map((x) => h("th", { scope: "col" }, x)))),
-        h("tbody", {}, st.encoders.map((e) => h("tr", {}, h("td", { class: "name" }, e.name), h("td", { class: "mono" }, e.files.toLocaleString()), h("td", { class: "mono" }, e.median_q ?? ""),
-          h("td", { class: "mono" }, e.fps ? `${e.fps} fps` : ""), h("td", { class: "mono" }, bytes(e.saved_bytes))))))) : h("div", { class: "empty" }, "Nothing yet.")),
+    bar,
+    h("div", { class: "wall" },
+      unscanned
+        ? h("section", { class: "panel card" }, h("span", { class: "label" }, "Conversions"), h("div", { class: "empty" }, "Scan the library to fill this.", h("div", { style: "margin-top:10px" }, scanButton())))
+        : ringCard("Conversions", lib.status.map((s) => ({ name: LIBRARY_STATE[s.name][0], files: s.files, bytes: s.bytes, color: LIBRARY_STATE[s.name][1] })), bySize),
+      health.length ? ringCard("Health checks", health, false, damaged)
+        : h("section", { class: "panel card" }, h("span", { class: "label" }, "Health checks"), h("div", { class: "empty" }, "No health checks have run. Start one from the Library."), damaged),
+      h("section", { class: "panel card" },
+        h("div", { class: "between" }, h("span", { class: "label" }, "Space saved"),
+          h("button", { need: "admin", class: "quiet small", onclick: reset("counters", "Reset the statistics counters? Totals, breakdowns and the space-saved figure start again from zero. The analysis record and the learned data are kept, so no file is analyzed again.", "Statistics counters reset.") }, "Reset counters")),
+        h("div", { class: "saved" }, h("b", {}, bytes(t.saved_bytes)),
+          h("span", {}, t.converted ? `${t.saved_pct}% of ${bytes(t.source_bytes)} converted` : "Nothing converted yet"),
+          h("span", {}, `${t.processed.toLocaleString()} processed: ${t.converted.toLocaleString()} converted${t.retried ? ` (${t.retried} needed a second encode)` : ""}, ${t.kept.toLocaleString()} kept, ${t.failed.toLocaleString()} failed`),
+          h("span", {}, `${span(t.processing_seconds)} of processing${t.video_seconds ? ` for ${span(t.video_seconds)} of video` : ""}`),
+          t.vmaf_mean !== null ? h("span", {}, `Average VMAF ${t.vmaf_mean.toFixed(1)}${t.vmaf_p1 !== null ? `, worst 1% of frames ${t.vmaf_p1.toFixed(1)}` : ""}`) : null,
+          h("span", { class: "msg" }, `Counted ${since(st.since)}`))),
+      libraryRing("Codecs", "codec"), libraryRing("Containers", "container"), libraryRing("Resolutions", "resolution"),
+      libraryRing("Dynamic range", "range"), libraryRing("Audio", "audio"),
+      barCard("Space saved by folder", folders, "Nothing converted yet.")),
+    h("div", { class: "row" },
+      h("section", { class: "panel block", style: "flex:2 1 520px;min-width:0" },
+        h("div", { class: "between" }, h("span", { class: "label" }, "Space saved per day"),
+          h("select", { "aria-label": "Period", onchange: guard(async (e) => { state.statsDays = Number(e.target.value); e.target.blur(); await reload(); }) },
+            [[30, "Last 30 days"], [90, "Last 90 days"], [365, "Last year"]].map(([v, x]) => h("option", { value: v, selected: state.statsDays === v }, x)))),
+        days.length ? dayChart(days) : h("div", { class: "empty" }, "No jobs have finished in this period."),
+        days.length ? h("details", { class: "tableview" }, h("summary", {}, "Show as a table"),
+          h("div", { class: "scroll" }, h("table", { style: "min-width:520px" }, h("thead", {}, h("tr", {}, ["Day", "Converted", "Kept", "Failed", "Space saved"].map((x) => h("th", { scope: "col" }, x)))),
+            h("tbody", {}, [...st.by_day].reverse().map((d) => h("tr", {}, h("td", { class: "mono" }, d.day), h("td", { class: "mono" }, d.converted), h("td", { class: "mono" }, d.kept), h("td", { class: "mono" }, d.failed), h("td", { class: "mono" }, bytes(d.saved_bytes)))))))) : null),
+      h("div", { style: "flex:1 1 340px;min-width:0;display:flex" }, barCard("Why files were kept or failed", reasons, "Nothing was kept or failed yet."))),
+    h("section", { class: "panel folds" },
+      fold("tables", "Tables behind the rings: files, converted, kept, failed and space saved",
+        breakdown("By source codec", "Codec", st.by_codec, plain(CODEC_NAMES)),
+        breakdown("By resolution", "Resolution", st.by_resolution, (v) => v),
+        breakdown("By dynamic range", "Range", st.by_range, plain(RANGE_NAMES)),
+        breakdown("By content type", "Content", st.by_content.filter((r) => r.name !== "unknown"), plain(CONTENT_NAMES)),
+        breakdown("By queued folder", "Folder", st.by_root, (v) => (v === "unknown" ? "(single files)" : v)),
+        h("div", { class: "behind" }, h("div", { class: "label" }, "Why files were kept or failed"),
+          st.reasons.length ? h("div", { class: "scroll" }, h("table", { style: "min-width:520px" },
+            h("thead", {}, h("tr", {}, ["Outcome", "Reason", "Files"].map((x) => h("th", { scope: "col" }, x)))),
+            h("tbody", {}, st.reasons.map((r) => h("tr", {}, h("td", {}, r.status === "failed" ? h("span", { class: "st bad" }, "Failed") : "Kept"), h("td", {}, r.category), h("td", { class: "mono" }, r.files.toLocaleString())))))) : h("div", { class: "empty" }, "Nothing yet.")),
+        h("div", { class: "behind" }, h("div", { class: "label" }, "File health"),
+          st.health.checked || st.health.damaged_in_conversion ? h("div", { class: "scroll" }, h("table", { style: "min-width:420px" },
+            h("thead", {}, h("tr", {}, ["Finding", "Files"].map((x) => h("th", { scope: "col" }, x)))),
+            h("tbody", {}, st.health.verdicts.map((v) => h("tr", {}, h("td", {}, `Health check: ${v.verdict}`), h("td", { class: "mono" }, v.files.toLocaleString()))),
+              st.health.damaged_in_conversion ? h("tr", {}, h("td", {}, "Found damaged while converting, original kept"), h("td", { class: "mono" }, st.health.damaged_in_conversion.toLocaleString())) : null)))
+            : h("div", { class: "empty" }, "No health checks have run. Start one from the Library."))),
+      fold("encoders", "Encoders used",
+        st.encoders.length ? h("div", { class: "scroll" }, h("table", { style: "min-width:640px" },
+          h("thead", {}, h("tr", {}, ["Encoder and configuration", "Files", "Median q", "Average speed", "Space saved"].map((x) => h("th", { scope: "col" }, x)))),
+          h("tbody", {}, st.encoders.map((e) => h("tr", {}, h("td", { class: "name" }, e.name), h("td", { class: "mono" }, e.files.toLocaleString()), h("td", { class: "mono" }, e.median_q ?? ""),
+            h("td", { class: "mono" }, e.fps ? `${e.fps} fps` : ""), h("td", { class: "mono" }, bytes(e.saved_bytes))))))) : h("div", { class: "empty" }, "Nothing yet."))),
   ];
 }
 
@@ -1507,7 +1608,7 @@ function cmpStatus() {
   const f = c.facts, at = Math.min(f.duration, Math.max(0, c.pos));
   c.el.clock.textContent = cmpTime(at);
   c.el.frame.textContent = `${f.variable ? "about frame" : "frame"} ${Math.round(at * f.fps).toLocaleString()}`;
-  if (document.activeElement !== c.el.seek || c.playing) c.el.seek.value = at;
+  if (!c.scrub) c.el.seek.value = at;
   c.el.seek.style.setProperty("--at", `${f.duration ? (100 * at) / f.duration : 0}%`);
   c.el.seek.setAttribute("aria-valuetext", cmpTime(at));
   c.el.play.textContent = c.playing ? "❚❚ Pause" : "▶ Play";
@@ -1551,7 +1652,7 @@ async function cmpPlay() {
     const each = (now, meta) => {
       if (cmp !== c || my !== c.token || !c.playing) return;
       c.exact = false;
-      c.pos = c.t0 + (meta ? meta.mediaTime : c.video.currentTime);
+      if (!c.scrub) c.pos = c.t0 + (meta ? meta.mediaTime : c.video.currentTime);   // a held seeker thumb decides the position
       cmpDraw(); cmpStatus();
       c.video.requestVideoFrameCallback ? c.video.requestVideoFrameCallback(each) : requestAnimationFrame(() => each());
     };
@@ -1682,9 +1783,32 @@ function viewCompare(id = state.compareId, from = state.compareFrom) {
   // A button clicked with the mouse lets go of the focus, so Space then plays or pauses instead of pressing that
   // button again (after "Full screen" it would leave full screen). A button reached with the keyboard keeps it.
   c.root.addEventListener("click", (e) => { const button = e.target.closest("button"); if (button && e.detail > 0) button.blur(); });
-  // The seeker: the clock follows the thumb, the picture follows once the thumb rests.
-  E.seek.addEventListener("input", () => { c.pos = Number(E.seek.value); clearTimeout(c.seeking); c.seeking = setTimeout(() => cmpGo(c.pos), 200); cmpStatus(); });
-  E.seek.addEventListener("change", () => { clearTimeout(c.seeking); cmpGo(Number(E.seek.value)); });
+  // The seeker: the clock follows the thumb, the picture follows once the thumb rests. While the thumb is held
+  // (`scrub`), playing neither moves it nor sets the position: each picture of the stream used to put the thumb
+  // back, so a drag during playback ended where it began.
+  const seekTo = (t) => { clearTimeout(c.seeking); c.seeking = null; if (c.went !== t) { c.went = t; cmpGo(t); } };
+  E.seek.addEventListener("input", () => {
+    const t = Number(E.seek.value);
+    c.scrub = true; c.went = null; c.pos = t;
+    clearTimeout(c.seeking); c.seeking = setTimeout(() => seekTo(t), 200);
+    cmpStatus();
+  });
+  const settle = () => {
+    if (!c.scrub) return;
+    const t = Number(E.seek.value);
+    c.scrub = false;
+    if (c.went !== t || c.seeking) { c.pos = t; seekTo(t); }   // otherwise it already plays or shows from there
+    c.went = null;
+    cmpStatus();
+  };
+  for (const end of ["change", "pointercancel", "blur"]) E.seek.addEventListener(end, settle);
+  // Arrow keys on the seeker move five seconds; the bar's own step is a millisecond, which no picture answers to.
+  E.seek.addEventListener("keydown", (e) => {
+    const step = { ArrowLeft: -5, ArrowDown: -5, ArrowRight: 5, ArrowUp: 5 }[e.key];
+    if (!step || e.ctrlKey || e.metaKey || e.altKey) return;
+    e.preventDefault();
+    cmpGo(Math.min(c.facts.duration, Math.max(0, c.pos + step)));
+  });
   c.video.addEventListener("ended", () => { if (cmp === c && c.playing) cmpShow(c.pos); });
   c.video.addEventListener("error", () => {
     if (cmp !== c || !c.playing) return;
@@ -1899,7 +2023,7 @@ async function refresh() {
     if (state.view === "tests") state.tests = await api("/tests");
     if (state.view === "issues" && state.issues && state.issues.issues.length !== state.status.issues) { state.issues = await api("/issues"); render(); }
     if (state.view === "stats" && Date.now() - state.statsAt > 15000) {  // slow-moving figures: every 15 seconds is enough
-      const fresh = await api("/statistics?days=" + state.statsDays), changed = JSON.stringify(fresh) !== JSON.stringify(state.stats);
+      const fresh = await api(statsUrl()), changed = JSON.stringify(fresh) !== JSON.stringify(state.stats);
       state.stats = fresh; state.statsAt = Date.now();
       if (changed) render();  // only when something moved, so a tooltip or an open table is not redrawn away
     }

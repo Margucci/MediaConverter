@@ -3,20 +3,29 @@
 What is queued, waiting on data, on hold, or decided against. Shipped work is in CHANGELOG.md; remove an
 item here when it ships. Nothing is built until the owner says so (see AGENTS.md).
 
-## Queued for the next build (asked for by the owner, 2026-12-25; not built until he says so)
+## Queued for the next build
 
-- The Statistics page drawn with rings, in the layout the owner picked ("Ring wall").
-- First, because it has a date: the checks' ffmpeg build (see "The ffmpeg build under the checks").
+Nothing is queued. New requests go here with the date; nothing is built until the owner says so.
 
 ## Next data to collect
 
-From 0.10.0, on the owner's server:
+From 0.11.0, on the owner's server:
 
-- One variable frame rate file converted on NVENC: a passed "frame times" check in its details
-  confirms the fix on the GPU. A failed one means NVENC handles times differently from the CPU
-  encoders and needs its own look.
-- The side-by-side player on real files: whether the GPU path starts (the log says which path each
-  stream used and why), how long a stream takes to start and whether it keeps up at 2160p, how long
+- The Statistics page on the real library: how long the first library scan takes, whether the daily
+  scan is noticeable beside an encode, and whether the rings match what the owner knows of the library.
+- A run of episodes and films with the 5,000-frame rule: how much verification time it saves (the
+  calculation says 272 to about 164 minutes on the 24-file sample of 0.10.0) and how often a second
+  pass at every 3rd frame is needed.
+- A file where extra samples end early: the reason in its details names both figures.
+- A conversion with an audio track re-encoded (Automatic audio): the audio row should read "measured
+  before the encode, and the track in the output is the same N packets".
+- A health check with repair on a transport stream file (.ts or .m2ts): the "Packets" check should pass.
+
+Still open from 0.10.0:
+
+- One file whose frame rate changes strongly, converted on NVENC (24 files passed the "frame times"
+  check, one of them an MP4 averaging 24.951 frames per second).
+- The side-by-side player at 2160p: how long a stream takes to start and whether it keeps up, how long
   the exact frame takes after a pause, playing beside running jobs, Safari and Firefox, and playing
   through the owner's reverse proxy.
 
@@ -56,14 +65,12 @@ The owner runs the Test bench on their server and exports the results (tests and
 - Audio thresholds on real content.
 - Whether learned data may ever adjust quality margins. Not until the owner's data confirms the pattern.
 
-## The ffmpeg build under the checks
+## The ffmpeg builds under the checks
 
-- CI uses the static build of 2026-12-20 by address and checksum (docs/testing.md). Upstream deletes a
-  daily build after about two weeks, so this must be replaced before then: run the checks with the
-  versioned Jellyfin portable build for encoding and probing (the image's own encoder) and the static
-  build for libvmaf only. Eight tests need their test files adjusted for that; two of them
-  (`test_health`, `test_unlabelled_wide_colour`) have not been looked into and may show a real
-  difference in the image's build.
+- Since 0.11.0 the checks use the image's layout with two fixed builds (docs/testing.md). The image
+  itself still takes the newest Jellyfin package and the newest static build when it is built. Pinning
+  the image to the same two builds would make checks and image identical; it is not asked for, and it
+  would need a way to learn of new versions (the weekly CI job under "Ideas", below).
 - x265 4.4 changes sizes at the same quality level and makes single samples disagree with a joined
   run. Look at the CPU encoder's sample method before the image's build moves to it.
 

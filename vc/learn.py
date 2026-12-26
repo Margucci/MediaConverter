@@ -73,6 +73,7 @@ def record(db, job: dict, settings: dict) -> None:
         if status == "done" and d.get("health"):
             src = src or {}
             db.add_outcome(finished=job.get("finished") or time.time(), kind="check", status=status, root=job.get("root", ""),
+                           path=job.get("path", ""),
                            category=d["health"]["verdict"], src_codec=src.get("codec", ""), width=src.get("width", 0),
                            height=src.get("height", 0), hdr=src.get("hdr", ""), duration=src.get("duration", 0),
                            source_size=job.get("source_size", 0), verify_seconds=d["health"].get("seconds", 0))
@@ -83,7 +84,7 @@ def record(db, job: dict, settings: dict) -> None:
     first = (attempts[0].get("vmaf") or {}) if attempts else {}
     db.add_outcome(
         finished=job.get("finished") or time.time(), kind=job.get("kind", "convert"), status=status,
-        category=categorize(status, job.get("message", "")), root=job.get("root", ""),
+        category=categorize(status, job.get("message", "")), root=job.get("root", ""), path=job.get("path", ""),
         src_codec=src.get("codec", ""), width=src.get("width", 0), height=src.get("height", 0), hdr=src.get("hdr", "sdr"),
         content=d.get("content", ""), duration=src.get("duration", 0),
         bpp=round(bits_per_pixel(src.get("video_bitrate", 0), src.get("width", 0), src.get("height", 0), src.get("fps", 0)), 5),
@@ -238,20 +239,37 @@ def _breakdown(rows: list[dict], key) -> list[dict]:
     return [{"name": name, **g} for name, g in sorted(groups.items(), key=lambda kv: (-kv[1]["saved_bytes"], -kv[1]["files"]))]
 
 
-def health_counts(db, since: float, conversions: list[dict]) -> dict:
+def in_folder(row: dict, folder: str) -> bool:
+    """Whether an outcome belongs to the chosen library folder. Rows from before 0.11.0 carry no path,
+    only the folder that was queued: such a row counts when that folder is the chosen one or lies inside it."""
+    if not folder:
+        return True
+    where = row.get("path") or row.get("root") or ""
+    return where == folder or where.startswith(folder.rstrip("/") + "/")
+
+
+def health_counts(db, since: float, conversions: list[dict], folder: str = "") -> dict:
     """Health check verdicts since the last reset, and sources a conversion found damaged."""
     verdicts: dict[str, int] = {}
     for row in db.outcomes(since, "check"):
+        if not in_folder(row, folder):
+            continue
         verdicts[row["category"]] = verdicts.get(row["category"], 0) + 1
     order = ("healthy", "repaired", "repairable", "damaged", "unreadable")
     return {"checked": sum(verdicts.values()), "verdicts": [{"verdict": v, "files": verdicts[v]} for v in order if v in verdicts],
             "damaged_in_conversion": sum(r["category"] == "Damaged source" for r in conversions)}
 
 
-def statistics(db, days: int = 30) -> dict:
-    """Everything the Statistics page shows. Conversions only; tests are counted under learning."""
+def statistics(db, days: int = 30, folder: str = "", roots: list[str] | None = None) -> dict:
+    """Everything the Statistics page shows about finished work. Conversions only; tests are counted under learning.
+
+    `folder` narrows every figure to one library folder. `by_folder` groups by library folder (the
+    first folder below a media root, see catalog.folder_of) and always covers every folder.
+    """
+    from .catalog import folder_of
     since = db.meta("stats_since", 0.0)
-    rows = db.outcomes(since, "convert")
+    everything = db.outcomes(since, "convert")
+    rows = [r for r in everything if in_folder(r, folder)]
     done = [r for r in rows if r["status"] == "done"]
     source, output = sum(r["source_size"] for r in done), sum(r["output_size"] for r in done)
     seconds = sum(r["search_seconds"] + r["encode_seconds"] + r["verify_seconds"] for r in rows)
@@ -288,6 +306,9 @@ def statistics(db, days: int = 30) -> dict:
         "by_range": _breakdown(rows, lambda r: r["hdr"]),
         "by_content": _breakdown(rows, lambda r: r["content"]),
         "by_root": _breakdown(rows, lambda r: r["root"]),
+        "by_folder": _breakdown(everything, lambda r: folder_of(r.get("path") or (r["root"].rstrip("/") + "/-" if r["root"] else ""), roots or [])
+                                or r["root"]),
+        "folder": folder,
         "reasons": [{"status": status, "category": category, "files": n}
                     for (status, category), n in sorted(reasons.items(), key=lambda kv: -kv[1])],
         "encoders": [{"name": name, "files": len(members), "median_q": median(m["final_q"] for m in members if m["final_q"] is not None)
@@ -295,6 +316,6 @@ def statistics(db, days: int = 30) -> dict:
                       "fps": round(sum(m["encode_fps"] for m in members) / len(members), 1),
                       "saved_bytes": sum(m["source_size"] - m["output_size"] for m in members)}
                      for name, members in sorted(encoders.items(), key=lambda kv: -len(kv[1]))],
-        "health": health_counts(db, since, rows),
+        "health": health_counts(db, since, rows, folder),
         "learned": learned(db),
     }

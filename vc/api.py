@@ -15,7 +15,7 @@ from pydantic import BaseModel
 
 import threading
 
-from . import __version__, about, audio, audiocheck, auth, classify, compare, config, hardware, issues, learn, log, scanner, telemetry, testbench, testprofile, tools
+from . import __version__, about, audio, audiocheck, auth, catalog, classify, compare, config, hardware, issues, learn, log, scanner, telemetry, testbench, testprofile, tools
 from .db import ACTIVE, FINISHED, Database
 from .probe import probe
 from .worker import Manager
@@ -303,10 +303,14 @@ class PathIn(BaseModel):
 
 
 def summary(job: dict) -> dict:
-    """Job without the bulky parts of its detail, for list views."""
+    """Job without the bulky parts of its detail, for list views.
+
+    `waiting` must stay in: a job standing in line keeps the status and progress of its last step,
+    and a list that does not know it is waiting shows that step as if it were running.
+    """
     d = job["detail"]
     slim = {k: d[k] for k in ("source", "content", "prediction", "result", "live", "audio_offer", "timing", "test", "health",
-                              "warnings", "needs_program_change") if k in d}
+                              "warnings", "needs_program_change", "waiting", "waiting_attempt") if k in d}
     return {**{k: v for k, v in job.items() if k != "detail"}, "detail": slim}
 
 
@@ -624,8 +628,21 @@ def savings(days: int = 30):
 
 
 @app.get("/api/statistics")
-def statistics(days: int = 30):
-    return learn.statistics(db, max(1, min(days, 3650)))
+def statistics(days: int = 30, folder: str = ""):
+    """Finished work and the library, for the Statistics page. `folder` narrows both to one library folder.
+
+    The folder is only compared with stored paths; nothing is opened by it.
+    """
+    folder = folder[:1024]
+    return {**learn.statistics(db, max(1, min(days, 3650)), folder, list(config.MEDIA_ROOTS)), "library": catalog.summary(db, folder)}
+
+
+@app.post("/api/statistics/scan")
+def statistics_scan():
+    """List every media folder and read the header of each new or changed video file, in the background."""
+    if not catalog.start_scan(db):
+        raise HTTPException(409, "a scan is already running")
+    return {"ok": True}
 
 
 @app.post("/api/statistics/reset")
