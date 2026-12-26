@@ -1526,15 +1526,19 @@ class Pipeline:
         self._audio_stats = {a["position"]: os.path.join(self.workdir, f"audio_{a['position']}_encoded.packets")
                              for a in plan if a["action"] != "copy" and a.get("packets")}
 
+        # The bar, the time left and "how far did it get" count the pictures written, not ffmpeg's clock: that
+        # clock follows the track furthest behind, and a subtitle track with no line yet holds it at nothing.
+        count = dict(frames=self._decoded_frames or info.frames or 0, rate=info.fps or 0.0)
+
         def encode(va) -> tuple[dict, ErrorLines]:
             errors = ErrorLines()
             try:
                 return run_ffmpeg(command(self._extra_stats, va), duration=info.duration, on_progress=self._stage_progress,
-                                  cancel=self.cancel, errors=errors), errors
+                                  cancel=self.cancel, errors=errors, **count), errors
             except Stalled:
                 raise
             except ToolError as exc:
-                if not self._extra_stats or errors.position > 0 or info.gpu_frames:
+                if not self._extra_stats or errors.position > 0 or errors.frames > 0 or info.gpu_frames:
                     raise
                 # It failed before the first picture: perhaps this ffmpeg build refuses the extra figures. Once more without them.
                 log.warning("Job %d: the encode failed at once with the bitrate figures switched on (%s); trying without them",
@@ -1542,7 +1546,7 @@ class Pipeline:
                 self._extra_stats = False
                 errors = ErrorLines()
                 return run_ffmpeg(command(False, va), duration=info.duration, on_progress=self._stage_progress,
-                                  cancel=self.cancel, errors=errors), errors
+                                  cancel=self.cancel, errors=errors, **count), errors
 
         va = video_args(cand, q, info, measuring=self.measuring)
         try:
@@ -1661,6 +1665,23 @@ class Pipeline:
                            message=f"Verified, {100 * (1 - out_size / info.size):.0f}% smaller", detail=self.detail,
                            finished=time.time())
 
+    def _backup_as_set_now(self) -> None:
+        """Use the backup folder as Settings has it at this moment, not as it was when this file started.
+
+        A job copies the settings when it starts and can run for hours. A backup folder chosen in that time
+        must be used, or the original is deleted although a folder is set. Of the two values a named folder
+        always wins: the folder set now, otherwise the one the job started with.
+        """
+        if self.test or self.s["output_mode"] != "replace":
+            return
+        try:
+            now = str(self.db.settings().get("backup_dir") or "").strip()
+        except Exception:
+            return
+        if now and now != self.s["backup_dir"]:
+            log.info("Job %s: the backup folder was changed while the file was in work; using the folder set now", self.job["id"])
+            self.s["backup_dir"] = now
+
     def _place(self, src: str, dest: str) -> None:
         """Move the finished temp file to its destination: the output folder, or over the original."""
         try:
@@ -1674,6 +1695,7 @@ class Pipeline:
             os.chown(self.temp_out, st.st_uid, st.st_gid)
         except OSError:
             pass
+        self._backup_as_set_now()
         self._check_places()  # again, now: the folder may have gone or the name been taken while this file was in work
         # Where the original is afterwards, for the side-by-side player (compare.pair): "" when it was not kept.
         if self.s["output_mode"] == "replace":
