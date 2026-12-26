@@ -209,6 +209,18 @@ Release checklist:
   check for anything that is converted, watched or analyzed.
 - A setting whose change would start deleting files needs a confirmation flag on `PUT /api/settings`
   (`confirm_no_backup`, `confirm_cleanup`) and a line in the settings import's list of changes.
+- The dismissal of the "Originals are deleted" warning is one stored note (`db.NO_BACKUP_ACK`). It is
+  dropped in `Database.update_settings`, the one place settings are written, whenever the saved settings
+  no longer delete originals (`config.deletes_originals`). Write settings no other way, or the warning
+  would stay dismissed after deletion was turned off and on again.
+- `render()` in `web/app.js` leaves a page alone while an input or a select on it holds the cursor. A
+  handler of such a control that must change the page draws it itself and puts the cursor back
+  (`redrawLibrary`, `redrawSettings`) or blurs the control first; calling `render()` from it does nothing.
+- `detail.prediction` is the search's first choice and is never rewritten by a retry: analyses compare it
+  with the result. The setting of a later attempt that made the output is `detail.used`
+  (`Pipeline._settings_used`); the page shows that one under "Chosen settings".
+- `locations.listing` writes each fixed role's reason for a person ("Can't be changed: ...", what locks
+  it, what unlocks it). The page shows it as it is, and a refused change answers with the same text.
 - All database access goes through `Database._exec`, which reads every row before it releases the
   connection's lock, or happens inside `with db._lock`. Never hand a live sqlite cursor to code that
   runs outside the lock: all threads share one connection and its statement cache.

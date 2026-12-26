@@ -155,6 +155,13 @@ Decided after a run in which the encoder was idle for a third of the time while 
   accounts and learned quality settings unless unticked; a typed confirmation; refused while a file is
   in work.
 - The History page has no "Space saved" panel since 0.13.0: the Statistics page shows it.
+- A role that cannot be changed must say why on the page (0.13.1, the owner's request after the first
+  look at the Locations table), in words that name what locks it and what would unlock it.
+- The standing warning that originals are deleted can be acknowledged and dismissed (0.13.1, the owner's
+  request). It is dismissed for everyone, by an Admin, and stands again the next time deletion is turned
+  on. The confirmation asked when a save turns deletion on stays.
+- The details of a file show the settings that made its output (0.13.1): when a later attempt made it,
+  that attempt's settings, with the search's first choice named beside them.
 - Exports carry what an analysis of speed needs: processor and thread count, the load per step with its
   start and end, and separate times for the audio check and for scoring.
 

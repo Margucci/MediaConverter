@@ -17,7 +17,7 @@ import threading
 
 from . import (__version__, about, audio, audiocheck, auth, catalog, classify, compare, config, files, folders, hardware, issues, learn,
                locations, log, scanner, storage, telemetry, testbench, testprofile, tools)
-from .db import ACTIVE, FINISHED, Database
+from .db import ACTIVE, FINISHED, NO_BACKUP_ACK, Database
 from .probe import probe
 from .redact import quote
 from .worker import Manager
@@ -344,7 +344,8 @@ def status():
     """Everything the dashboard polls, in one call."""
     system = sampler.snapshot()
     return {"stats": db.stats(), "ledger": db.ledger_stats(), "ledger_copies": db.ledger_copies(), "gpus": system["gpus"], "system": system, "settings": db.settings(),
-            "issues": db.issue_count(), "locations": locations.listing(db), "low_space": manager.low_space,
+            "issues": db.issue_count(), "locations": locations.listing(db, in_use=_library_in_use), "low_space": manager.low_space,
+            "no_backup_ack": db.meta(NO_BACKUP_ACK) if config.deletes_originals(db.settings()) else None,
             "active": [db.get_job(i) for i in manager.running_ids()], "paused": manager.paused_ids(), "time": time.time()}
 
 
@@ -844,7 +845,7 @@ def browse(path: str = ""):
 # Storage locations (vc/locations.py) and what may be done in them (vc/storage.py).
 @app.get("/api/locations")
 def location_list():
-    return {"locations": locations.listing(db)}
+    return {"locations": locations.listing(db, in_use=_library_in_use)}
 
 
 class LocationRole(BaseModel):
@@ -865,12 +866,12 @@ def _library_in_use(folder: str) -> str:
 def location_role(body: LocationRole, request: Request):
     """Give a location its role: "library" or "storage". Admins only. A role that is set by itself cannot be changed."""
     try:
-        places = locations.choose(db, os.path.realpath(body.path) if body.path else "", body.role, _library_in_use)
+        locations.choose(db, os.path.realpath(body.path) if body.path else "", body.role, _library_in_use)
     except ValueError as exc:
         raise HTTPException(400, str(exc))
     catalog.forget_cache()
     log.log.info("Location %s: role set to %s by %s", body.path, body.role, request.state.user["username"])
-    return {"locations": places}
+    return {"locations": locations.listing(db, in_use=_library_in_use)}
 
 
 @app.exception_handler(storage.Refused)
@@ -1004,9 +1005,25 @@ NO_BACKUP = ("Replace original with no backup folder deletes every original once
 
 def deletes_originals(stored: dict, new: dict) -> bool:
     """True when `new` would start deleting originals where `stored` did not: replace mode with no backup folder."""
-    def deleting(s):
-        return s.get("output_mode") == "replace" and not str(s.get("backup_dir") or "").strip()
-    return deleting(new) and not deleting(stored)
+    return config.deletes_originals(new) and not config.deletes_originals(stored)
+
+
+@app.post("/api/settings/acknowledge-no-backup")
+def acknowledge_no_backup(request: Request):
+    """An Admin has read the standing warning that originals are deleted and dismisses it.
+
+    Kept on the server, so it holds for every browser and across restarts, and only for as long
+    as originals are deleted: `Database.update_settings` drops it when a backup folder is set
+    or replace mode is left, and a factory reset drops it with the settings. It changes nothing
+    about what happens to files, and the confirmation asked when a save turns deletion on stays.
+    """
+    if not config.deletes_originals(db.settings()):
+        raise HTTPException(409, "Originals are not being deleted with the present settings, so there is nothing to acknowledge.")
+    note = {"by": request.state.user["username"], "at": time.time()}
+    db.set_meta(NO_BACKUP_ACK, note)
+    log.log.warning("%s acknowledged that originals are deleted, not kept (Replace original with no backup folder); the warning on the Queue page is dismissed",
+                    note["by"])
+    return {"no_backup_ack": note}
 
 
 class FactoryReset(BaseModel):

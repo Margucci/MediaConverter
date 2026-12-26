@@ -10,6 +10,7 @@ import time
 from . import config
 
 ACTIVE = ("analyzing", "sampling", "encoding", "verifying", "finalizing")
+NO_BACKUP_ACK = "no_backup_ack"   # meta: who dismissed the standing warning that originals are deleted, and when
 FINISHED = ("done", "skipped", "failed", "cancelled")
 
 SCHEMA = """
@@ -212,7 +213,12 @@ class Database:
         for key, value in cleaned.items():
             self._exec("INSERT INTO settings(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
                        (key, json.dumps(value)))
-        return self.settings()
+        saved = self.settings()
+        if not config.deletes_originals(saved):
+            # The acknowledgement of "originals are deleted" holds only for as long as they are: once a backup folder is
+            # set or replace mode is left, it is gone, so the warning stands again the next time deletion is turned on.
+            self._exec("DELETE FROM settings WHERE key=?", ("_" + NO_BACKUP_ACK,))
+        return saved
 
     def factory_reset(self, keep_learned: bool) -> dict:
         """Empty everything the app has recorded or been told, except the accounts (auth.Accounts.clear_all does those).

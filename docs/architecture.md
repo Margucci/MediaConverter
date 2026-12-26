@@ -245,7 +245,9 @@ A location is a media folder of `VC_MEDIA_ROOTS` or a mount point with real stor
 gives each its role: the given media folders are library and the mount holding the output or backup
 folder is storage, both fixed; any other location has the role an Admin chose (stored under the internal
 value `locations`) or none. `locations.apply` writes the library folders into `config.MEDIA_ROOTS` in
-place, which the scanner, the catalog, the file list and `api.checked` all read.
+place, which the scanner, the catalog, the file list and `api.checked` all read. Each fixed role carries
+its reason in words for the page ("why"), and a library chosen in the app carries what holds it while it
+cannot be switched to storage ("held": a watch folder or queued files in it).
 
 `GET /api/browse` serves every location: folders and video files in a library, every file with folder
 totals elsewhere (`storage.listing`, folder totals kept for 20 seconds and added up within 2 seconds per
