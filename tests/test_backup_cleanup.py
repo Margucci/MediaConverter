@@ -140,3 +140,27 @@ def test_a_conversion_notes_the_backup_it_makes(stored):
     kept, out = backup / "Night Train" / "Episode 01.mp4", media / "Night Train" / "Episode 01.mkv"
     assert [(r["path"], r["source"], r["output"], r["size"], r["job"]) for r in rows] == [(str(kept), str(src), str(out), 12, job_id)]
     assert before - 1 <= rows[0]["made"] <= time.time() and abs(rows[0]["mtime"] - os.stat(kept).st_mtime) < 0.01
+
+
+def test_a_note_that_cannot_be_written_does_not_fail_the_finished_job(stored, monkeypatch):
+    """The files are in place when the note is written: a database error there leaves both files and the job as they are."""
+    import sqlite3
+    import threading
+    from vc.pipeline import Pipeline
+    c, media, backup = stored
+    src = media / "Night Train" / "Episode 01.mp4"
+    src.write_bytes(b"the original")
+    job_id = api.db.add_job(str(src), root=str(media), force=True)
+    p = Pipeline(api.db, api.db.get_job(job_id), api.db.settings(), threading.Event())
+    p.temp_out = p._temp_path(p._destination())
+    with open(p.temp_out, "wb") as f:
+        f.write(b"the finished encode")
+
+    def broken(*row):
+        raise sqlite3.OperationalError("database is locked")
+    monkeypatch.setattr(api.db, "backup_put", broken)
+    p._place(str(src), p._destination())
+    kept, out = backup / "Night Train" / "Episode 01.mp4", media / "Night Train" / "Episode 01.mkv"
+    assert kept.read_bytes() == b"the original" and out.read_bytes() == b"the finished encode"
+    assert p.detail["original"] == {"replaced": True, "path": str(kept)}
+    assert api.db.backups() == [], "an original that was not noted is never deleted by age"

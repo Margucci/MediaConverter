@@ -6,6 +6,7 @@ import math
 import os
 import re
 import shutil
+import sqlite3
 import time
 from contextlib import contextmanager
 from dataclasses import replace
@@ -1780,7 +1781,13 @@ class Pipeline:
                     raise
                 self.detail["original"] = {"replaced": True, "path": target}
                 # The record of what the app itself backed up: only these are ever cleaned up by age (vc/storage.py).
-                self.db.backup_put(target, src, dest, self.job["id"])
+                # The files are in place by now, so a record that cannot be written must not fail the job:
+                # without it the backup is simply never cleaned up by age.
+                try:
+                    self.db.backup_put(target, src, dest, self.job["id"])
+                except sqlite3.Error as exc:
+                    log.warning("Job %d: the backup %s could not be noted for the automatic clean-up (%s); it is kept until deleted by hand",
+                                self.job["id"], quote(target), exc)
             else:
                 os.replace(self.temp_out, dest)  # atomic when the name is unchanged
                 if os.path.abspath(dest) != os.path.abspath(src):
