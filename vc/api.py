@@ -395,9 +395,12 @@ def player_start(job_id: int, session: str = "", t: float = 0.0):
 
 
 @app.get("/api/compare/{job_id}/stream")
-def player_stream(job_id: int, session: str = "", t: float = 0.0, back: float = 0.02, audio: int = -1):
-    """Both files from `t` on as one video: original in the upper half, optimized in the lower. Ends with the connection."""
-    body = compare.player.play(_played(job_id), db.settings(), session, t, back, audio if audio in (0, 1) else None)
+def player_stream(job_id: int, session: str = "", t: float = 0.0, back: float = 0.02, audio: int = -1, n: int = 0):
+    """Both files from `t` on as one video: original in the upper half, optimized in the lower. Ends with the connection.
+
+    `n` counts the page's stream requests, so that one arriving behind a newer one does not stop it.
+    """
+    body = compare.player.play(_played(job_id), db.settings(), session, t, back, audio if audio in (0, 1) else None, max(0, n))
     return StreamingResponse(body, media_type="video/mp4", headers={"Cache-Control": "no-store"})
 
 

@@ -47,6 +47,7 @@ TAGS = {"bt709": "bt709", "bt601": "smpte170m", "bt2020": "bt2020nc"}   # what t
 NOT_KEPT = "The original was not kept when this file was converted."
 NO_ENCODE = "No full encode exists for this test, so there is nothing to play."
 TEST_DELETED = "Tests delete their output unless the list was imported with 'keep the finished files'."
+OVERTAKEN = "Overtaken by a newer request."
 OLDER = "The original was replaced, and the version that converted this file did not record where a backup went."
 
 
@@ -244,6 +245,7 @@ class Player:
         self._view: dict | None = None          # what was read from the two files when that page opened it
         self._stream: subprocess.Popen | None = None
         self._stills: dict[int, subprocess.Popen] = {}
+        self._newest: tuple[str, int] = ("", 0)  # the page and the count of its newest stream request
         self._read = 0.0                        # when the stream was last read from
         self._gpu: tuple[bool, str] | None = None
         self._watch: threading.Thread | None = None
@@ -403,12 +405,18 @@ class Player:
     def _back(back: float) -> float:
         return max(0.002, min(back, 0.02)) if isinstance(back, (int, float)) and math.isfinite(back) else 0.02
 
-    def play(self, job: dict, settings: dict, session: str, t: float, back: float, audio: int | None):
+    def play(self, job: dict, settings: dict, session: str, t: float, back: float, audio: int | None, n: int = 0):
         """Start the stream at the picture at time t and return an iterator over its bytes.
 
         The fastest way that works for this pair is used: the GPU where its self-test passed, else the
         CPU; and without sound when the sound of the chosen side cannot be decoded. A way that ends
         before it has written anything gives its place to the next, and the reason is logged.
+
+        Quick seeking sends requests faster than a stream starts. Each new one stops the stream
+        before it, and the request that was stopped ends there with 409 "overtaken": it is not a
+        failed start, so nothing is logged and no other way is tried (trying one would stop the
+        newer stream in turn). `n` is the page's count of its requests: one that arrives behind a
+        newer one is turned away before it can stop that one.
         """
         view = self._held(job, settings, session, t)
         if audio is not None and (audio not in (0, 1) or not view["audio"][audio]):
@@ -420,17 +428,33 @@ class Player:
             with tools.working(work):
                 proc = tools.spawn(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0)
             with self._lock:
+                late = False
                 if self.session != session:   # taken over while this one started
                     old = None
+                elif n and n < self._newest[1] and self._newest[0] == session:
+                    old, late = None, True    # a newer request of the same page is already playing or starting
                 else:
                     old, self._stream, self._read = self._stream, proc, time.monotonic()
+                    if n:
+                        self._newest = (session, n)
             if self.session != session:
                 self._stop(proc)
                 raise Refused(409, "The player was opened in another window, so this one has stopped.", "taken_over")
+            if late:
+                self._stop(proc)
+                raise Refused(409, OVERTAKEN, "overtaken")
             self._stop(old)
-            first = proc.stdout.read(65536)
-            if first:
+            try:
+                first = proc.stdout.read(65536)
+            except (OSError, ValueError):     # stopped from elsewhere while it was read: its pipe is closed
+                first = b""
+            with self._lock:
+                mine = self._stream is proc
+            if first and mine:
                 return self._bytes(proc, first)
+            if not mine:                      # a newer request, or the closing page, stopped this one
+                self._stop(proc)
+                raise Refused(409, OVERTAKEN, "overtaken")
             said = b""
             try:
                 said = proc.stderr.read(4000) if proc.stderr is not None else b""
@@ -483,14 +507,17 @@ class Player:
         except subprocess.TimeoutExpired:
             self._stop(proc)
             raise Refused(504, "The picture took too long to make.") from None
-        except (OSError, ValueError):
+        except (OSError, ValueError):         # stopped by a newer request while it was read: its pipes are closed
             data, said = b"", b""
         finally:
             with self._lock:
-                if self._stills.get(side) is proc:
+                mine = self._stills.get(side) is proc
+                if mine:
                     del self._stills[side]
-        if proc.returncode and proc.returncode < 0:
-            raise Refused(409, "Overtaken by a newer request.", "overtaken")
+        # Asked by who holds the place, not by the exit code: a request that is overtaken while its pipes are read
+        # can come back before the process has been reaped, and is then no failure either.
+        if not mine or (proc.returncode and proc.returncode < 0):
+            raise Refused(409, OVERTAKEN, "overtaken")
         if proc.returncode or not data.startswith(b"\x89PNG"):
             log.log.warning("Job %d: the side-by-side player got no picture at %.3f s: %s", job["id"], t,
                             _tail(said) or "nothing was written")

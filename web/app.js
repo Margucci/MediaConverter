@@ -1694,7 +1694,7 @@ async function cmpPlay() {
     if (cmp !== c || my !== c.token) return;
     Object.assign(c, { pos: at.t, t0: at.t, apart: at.apart, previous: at.previous, next: at.next, playing: true, loading: false });
     c.video.muted = c.sound === "off";
-    c.video.src = `/api/compare/${c.id}/stream?${cmpQuery(c, { t: at.t, back: at.back, audio: c.sound === "off" ? -1 : c.sound })}`;
+    c.video.src = `/api/compare/${c.id}/stream?${cmpQuery(c, { t: at.t, back: at.back, audio: c.sound === "off" ? -1 : c.sound, n: my })}`;
     const each = (now, meta) => {
       if (cmp !== c || my !== c.token || !c.playing) return;
       c.exact = false;
