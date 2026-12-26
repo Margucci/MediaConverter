@@ -59,6 +59,7 @@ CREATE TABLE IF NOT EXISTS outcomes (
     status TEXT NOT NULL,                -- done | skipped | failed
     category TEXT NOT NULL DEFAULT '',   -- why a file was kept or failed, in a few words
     root TEXT NOT NULL DEFAULT '',
+    path TEXT NOT NULL DEFAULT '',       -- the file, since 0.11.0; older rows have only root, the folder that was queued
     src_codec TEXT NOT NULL DEFAULT '',
     width INTEGER NOT NULL DEFAULT 0,
     height INTEGER NOT NULL DEFAULT 0,
@@ -153,8 +154,11 @@ class Database:
         columns = {r["name"] for r in self._conn.execute("PRAGMA table_info(jobs)")}
         if "kind" not in columns:  # databases created by 0.1.0
             self._conn.execute("ALTER TABLE jobs ADD COLUMN kind TEXT NOT NULL DEFAULT 'convert'")
-        if "predicted_size" not in {r["name"] for r in self._conn.execute("PRAGMA table_info(outcomes)")}:  # 0.4.0
+        outcome_columns = {r["name"] for r in self._conn.execute("PRAGMA table_info(outcomes)")}
+        if "predicted_size" not in outcome_columns:  # 0.4.0
             self._conn.execute("ALTER TABLE outcomes ADD COLUMN predicted_size INTEGER NOT NULL DEFAULT 0")
+        if "path" not in outcome_columns:  # 0.11.0: the Statistics page counts by library folder
+            self._conn.execute("ALTER TABLE outcomes ADD COLUMN path TEXT NOT NULL DEFAULT ''")
         if "estimate" not in columns:  # databases created before 0.4.0
             self._conn.execute("ALTER TABLE jobs ADD COLUMN facts TEXT")
             self._conn.execute("ALTER TABLE jobs ADD COLUMN estimate INTEGER")
@@ -417,6 +421,15 @@ class Database:
                    "ON CONFLICT(path) DO UPDATE SET size=excluded.size, mtime=excluded.mtime, outcome=excluded.outcome, "
                    "reason=excluded.reason, version=excluded.version, checked=excluded.checked",
                    (path, st.st_size, st.st_mtime, outcome, reason, version, time.time()))
+
+    def ledger_outcomes(self) -> dict[str, str]:
+        """Every analyzed file's outcome (kept, converted, failed), by path."""
+        return {r["path"]: r["outcome"] for r in self._exec("SELECT path, outcome FROM ledger").fetchall()}
+
+    def waiting_paths(self) -> set[str]:
+        """The files of conversions that are queued or running."""
+        marks = ",".join("?" * (len(ACTIVE) + 1))
+        return {r["path"] for r in self._exec(f"SELECT path FROM jobs WHERE kind='convert' AND status IN ({marks})", ("queued", *ACTIVE)).fetchall()}
 
     def ledger_stats(self) -> dict:
         return {r["outcome"]: r["n"] for r in self._exec("SELECT outcome, COUNT(*) n FROM ledger GROUP BY outcome")}

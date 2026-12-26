@@ -10,7 +10,7 @@ import time
 from contextlib import contextmanager
 from dataclasses import replace
 
-from . import __version__, audio, audiocheck, classify, config, cpu, hardware, health, issues, learn, quality, telemetry, testprofile
+from . import __version__, audio, audiocheck, catalog, classify, config, cpu, hardware, health, issues, learn, quality, telemetry, testprofile
 from .db import ACTIVE
 from .encoders import SPECS, Candidate, candidates, fmt_q, frames_on_gpu, rate_limit, video_args
 from .log import log
@@ -394,6 +394,9 @@ class Pipeline:
                 learn.record(self.db, done, self.s)
             except Exception:  # bookkeeping must never change a job's result
                 log.exception("Job %d: the outcome could not be recorded", job_id)
+            if done.get("status") == "done" and done.get("kind") == "convert" and done.get("output_path"):
+                # The Statistics page counts the library by what the header scan stored: this file has changed.
+                catalog.refresh_file(self.db, done["output_path"], done.get("path", ""))
             telemetry.mark({"done": "Finished", "skipped": "Kept", "failed": "Failed", "cancelled": "Cancelled"}.get(done.get("status"), "Ended"), job_id)
             level = log.error if done.get("status") == "failed" else log.info
             level("Job %d finished, %s: %s", job_id, done.get("status", "unknown"), done.get("message", ""))

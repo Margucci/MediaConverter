@@ -5,7 +5,7 @@ import datetime as dt
 import threading
 import time
 
-from . import config, learn, scanner
+from . import catalog, config, learn, scanner
 from .log import log
 from .pipeline import Failed, HealthCheck, Pipeline, Skip, check_supported, purge_leftovers
 from .probe import probe
@@ -144,6 +144,8 @@ class Manager:
                 if time.time() - last_watch > 30:
                     last_watch = time.time()
                     scanner.scan_due_watches(self.db)
+                    if catalog.due(self.db):   # the library is listed once a day for the Statistics page
+                        catalog.start_scan(self.db)
                 settings = self.db.settings()
                 if self._room(settings) and not settings["paused"] and in_schedule(settings):
                     job = self.db.claim_next(settings["queue_order"])

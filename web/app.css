@@ -11,14 +11,14 @@
   --bg:#10151c;--panel:#171e28;--border:#2c3848;--line:#232e3c;--text:#d0d8e2;--strong:#f0f4f9;
   --muted:#8c9aab;--sec:#b6c2d0;--accent:#58c4f5;--accent-hover:#9bdcfa;--on-accent:#10151c;
   --tally:#ff3b30;--onair:#ff6b61;--ok:#7ee29a;--ok-bg:#1f3a2b;--idle:#1d2531;--bad:#ff8a82;--warn:#f5c66b;
-  --s1:#338ced;--s2:#e76624;--s3:#00a888;--s4:#d28e05;--s-other:#5d6b7c;--issue:#ff5a5a;
+  --s1:#338ced;--s2:#e76624;--s3:#00a888;--s4:#d28e05;--s-other:#5d6b7c;--r1:#cce3fd;--r2:#84b9f3;--r3:#338ced;--r4:#1b64be;--issue:#ff5a5a;
   color-scheme:dark;
 }
 :root[data-theme="light"]{
   --bg:#e4e8ed;--panel:#f6f8fa;--border:#b3bdc9;--line:#cfd6de;--text:#252c35;--strong:#0e141b;
   --muted:#546172;--sec:#3a4553;--accent:#0a5c8c;--accent-hover:#07446a;--on-accent:#f6f8fa;
   --tally:#d92d20;--onair:#b42318;--ok:#17663a;--ok-bg:#d5ecd9;--idle:#dfe4ea;--bad:#b42318;--warn:#8a5200;
-  --s1:#257de0;--s2:#f47230;--s3:#00b894;--s4:#f2a600;--s-other:#7f8c9d;--issue:#d0101c;
+  --s1:#257de0;--s2:#f47230;--s3:#00b894;--s4:#f2a600;--s-other:#7f8c9d;--r1:#0e3d7e;--r2:#1b64be;--r3:#338ced;--r4:#6aabf1;--issue:#d0101c;
   color-scheme:light;
 }
 @media (prefers-color-scheme: light){
@@ -26,7 +26,7 @@
     --bg:#e4e8ed;--panel:#f6f8fa;--border:#b3bdc9;--line:#cfd6de;--text:#252c35;--strong:#0e141b;
     --muted:#546172;--sec:#3a4553;--accent:#0a5c8c;--accent-hover:#07446a;--on-accent:#f6f8fa;
     --tally:#d92d20;--onair:#b42318;--ok:#17663a;--ok-bg:#d5ecd9;--idle:#dfe4ea;--bad:#b42318;--warn:#8a5200;
-  --s1:#257de0;--s2:#f47230;--s3:#00b894;--s4:#f2a600;--s-other:#7f8c9d;--issue:#d0101c;
+  --s1:#257de0;--s2:#f47230;--s3:#00b894;--s4:#f2a600;--s-other:#7f8c9d;--r1:#0e3d7e;--r2:#1b64be;--r3:#338ced;--r4:#6aabf1;--issue:#d0101c;
     color-scheme:light;
   }
 }
@@ -310,3 +310,26 @@ details.fold[open]{padding-bottom:12px}
 .cmpopen{flex:none;max-width:260px;text-align:right}
 .cmpopen .msg{margin-top:6px;font-size:12px}
 @media (max-width:640px){.cmpview{max-height:48vh}.cmprow{justify-content:flex-start}.cmpopen{max-width:150px}}
+
+/* Statistics: a bar, a wall of equal cards (a ring with its legend, or bars), the day chart, and the tables folded away. */
+.libbar{display:flex;flex-wrap:wrap;align-items:center;gap:10px 14px;padding:12px 20px}
+.sw{display:flex;gap:6px}
+.sw button.on{background:var(--accent);border-color:var(--accent);color:var(--on-accent)}
+.wall{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr));gap:14px}
+.card{padding:14px 18px;display:flex;flex-direction:column;gap:10px;min-width:0;flex:1}
+.cb{display:flex;flex-wrap:wrap;gap:12px 20px;align-items:center}
+.cb .ring{flex:none}
+.cb .legend{flex:1 1 150px;min-width:0}
+.ring{display:block;max-width:100%;height:auto}
+.rc{font:500 19px "IBM Plex Mono",monospace;fill:var(--strong)}
+.rv{font:12px "IBM Plex Mono",monospace;fill:var(--muted)}
+.saved{display:flex;flex-direction:column;gap:4px;font-size:13px;color:var(--sec)}
+.saved>b{font:700 34px "IBM Plex Mono",monospace;color:var(--ok);line-height:1.2}
+.hb{display:flex;flex-direction:column;gap:14px;padding:4px 0}
+.hbrow{font-size:13px}
+.hbname{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0;flex:1}
+.hbar{height:6px;margin-top:6px;background:var(--line)}
+.hbar i{display:block;height:100%;background:var(--accent);border-radius:0 3px 3px 0}
+.folds{padding:0}
+.folds .fold:first-child{border-top:0}
+.behind{padding:10px 0 4px}

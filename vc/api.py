@@ -15,7 +15,7 @@ from pydantic import BaseModel
 
 import threading
 
-from . import __version__, about, audio, audiocheck, auth, classify, compare, config, hardware, issues, learn, log, scanner, telemetry, testbench, testprofile, tools
+from . import __version__, about, audio, audiocheck, auth, catalog, classify, compare, config, hardware, issues, learn, log, scanner, telemetry, testbench, testprofile, tools
 from .db import ACTIVE, FINISHED, Database
 from .probe import probe
 from .worker import Manager
@@ -628,8 +628,21 @@ def savings(days: int = 30):
 
 
 @app.get("/api/statistics")
-def statistics(days: int = 30):
-    return learn.statistics(db, max(1, min(days, 3650)))
+def statistics(days: int = 30, folder: str = ""):
+    """Finished work and the library, for the Statistics page. `folder` narrows both to one library folder.
+
+    The folder is only compared with stored paths; nothing is opened by it.
+    """
+    folder = folder[:1024]
+    return {**learn.statistics(db, max(1, min(days, 3650)), folder, list(config.MEDIA_ROOTS)), "library": catalog.summary(db, folder)}
+
+
+@app.post("/api/statistics/scan")
+def statistics_scan():
+    """List every media folder and read the header of each new or changed video file, in the background."""
+    if not catalog.start_scan(db):
+        raise HTTPException(409, "a scan is already running")
+    return {"ok": True}
 
 
 @app.post("/api/statistics/reset")
