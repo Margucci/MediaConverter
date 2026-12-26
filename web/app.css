@@ -133,7 +133,8 @@ dialog{background:var(--panel);color:var(--text);border:1px solid var(--border);
 /* A window's header: stays in place while the rest scrolls. Title, its buttons and Close; the title gives way, the buttons never. */
 .dhead{position:sticky;top:0;z-index:3;display:flex;flex-wrap:wrap;align-items:flex-start;gap:8px 14px;margin:-20px -20px 14px;padding:14px 20px 12px;background:var(--panel);border-bottom:1px solid var(--border)}
 .dhead h2{flex:1 1 220px;min-width:0;margin:0;align-self:center;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;line-clamp:2;overflow:hidden}
-.dhead .dacts{display:flex;flex:none;gap:8px;align-items:center;margin-left:auto}
+.dhead .dacts{display:flex;flex:0 1 auto;flex-wrap:wrap;justify-content:flex-end;min-width:0;gap:8px;align-items:center;margin-left:auto}
+.dhead .dacts button{flex:0 1 auto;white-space:normal;line-height:1.2;padding-top:4px;padding-bottom:4px}
 .dhead .dnote{flex:1 1 100%;margin:0;font-size:12px;text-align:right}
 .withbrowse{display:flex;gap:8px;align-items:stretch}.withbrowse input{flex:1 1 auto;min-width:0}.withbrowse button{flex:none}
 .pickpath{padding:8px 10px;border:1px solid var(--border);border-radius:3px;overflow-wrap:anywhere;font-size:13px}
@@ -373,9 +374,11 @@ details.fold[open]{padding-bottom:12px}
 .fcrumb a{color:var(--accent);font-size:13px}
 .fcrumb h2{margin:0;font-size:18px;color:var(--strong);overflow-wrap:anywhere}
 .fcrumb .msg{flex:0 1 auto}
-.ffilters{display:flex;flex-wrap:wrap;align-items:flex-end;gap:10px 12px;padding:10px 16px 14px;border-bottom:1px solid var(--line)}
+.ffilters{display:flex;flex-direction:column;gap:10px;padding:10px 16px 14px;border-bottom:1px solid var(--line)}
+.fmenus{display:flex;flex-wrap:wrap;align-items:flex-end;gap:10px 12px;min-width:0}
+.fcrumb .msg.wide{flex:1 1 100%}
 .ffilters .field{flex:1 1 130px;min-width:0;display:flex;flex-direction:column;gap:4px;margin:0;padding:0}
-.ffilters .field.grow{flex:2 1 220px}
+.ffilters .field.grow{flex:none;max-width:520px}
 .ffilters select,.ffilters input{width:100%;min-height:36px}
 .ffilters select.set{border-color:var(--accent);color:var(--accent)}
 .ffilters button{flex:none;min-height:36px}
@@ -392,10 +395,14 @@ details.fold[open]{padding-bottom:12px}
 .fname{all:unset;box-sizing:border-box;cursor:pointer;color:var(--strong);overflow-wrap:anywhere}
 .fname:hover,tr.sel .fname{color:var(--accent)}
 .fdir{font-size:12px;color:var(--sec);overflow-wrap:anywhere}
-.fstate{font-weight:600;color:var(--strong)}.fstate.kept{color:var(--accent)}.fstate.converted{color:var(--ok)}.fstate.failed{color:var(--bad)}.fstate.new,.fstate.waiting{color:var(--sec)}
-.fpanel{position:sticky;top:12px;max-height:calc(100vh - 24px);overflow:auto;padding:20px;min-width:0}
-.fpanel h3{margin:18px 0 6px;font-size:12px;letter-spacing:.8px;text-transform:uppercase;color:var(--muted)}
-.fpanel p{margin:6px 0 0}
+.fstate{font-weight:600;color:var(--strong)}.fstate.converted{color:var(--ok)}.fstate.failed{color:var(--bad)}.fstate.new,.fstate.waiting{color:var(--sec)}
+.fpanel{position:sticky;top:12px;max-height:calc(100vh - 24px);overflow:auto;padding:0;min-width:0}
+/* No padding on the scrolling box itself: a header that sticks is held inside the padding, and would then cover the first line below it. */
+.fpanel>*{margin-left:20px;margin-right:20px}
+.fpanel>.dhead{margin:0 0 14px}
+.fpanel::after{content:"";display:block;height:20px}
+.fpanel h3{margin-top:18px;margin-bottom:6px;font-size:12px;letter-spacing:.8px;text-transform:uppercase;color:var(--muted)}
+.fpanel p{margin-top:6px;margin-bottom:0}
 .fpanel .dhead h2{font-size:15px;color:var(--strong)}
 .fpath{font-size:12px}
 .fnow{display:flex;flex-wrap:wrap;align-items:center;gap:6px 8px}.fnow i{width:10px;height:10px;flex:none}
@@ -411,5 +418,5 @@ details.fold[open]{padding-bottom:12px}
 @media (max-width:640px){
   .files.open .flist{display:none}   /* on a phone the panel covers the list; Close leads back */
   .ftable{max-height:none}
-  .dhead .dacts{flex-wrap:wrap;justify-content:flex-end}
+  .fpanel{overflow-x:hidden}
 }

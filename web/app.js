@@ -2197,21 +2197,24 @@ function filesTitle(p) {
 function drawFilesHead() {
   const u = filesUI, p = u.params, l = u.list;
   const folder = p.get("folder") || "";
-  u.els.crumb.replaceChildren(
+  u.els.crumb.replaceChildren(...[
     h("a", { href: "#stats" }, "Statistics"), h("span", { class: "msg", "aria-hidden": "true" }, " / "),
     h("h2", {}, filesTitle(p)),
     h("span", { class: "msg", role: "status" }, l ? `${l.count.toLocaleString()} file${l.count === 1 ? "" : "s"}, ${bytes(l.bytes)}${folder ? ` in ${folder}` : ""}` : "Loading…"),
-    p.get("since") ? h("span", { class: "msg" }, `Decided since the counters were reset (${day(Number(p.get("since")))}). The card on the Statistics page counts results, so a file processed twice counts twice there and once here.`) : null,
-    p.get("health") ? h("span", { class: "msg" }, "Each file is listed with the verdict of its latest check since the counters were reset. A checked file that is not in the library scan is not listed.") : null);
+    p.get("since") ? h("span", { class: "msg wide" }, `Decided since the counters were reset (${day(Number(p.get("since")))}). The card on the Statistics page counts results, so a file processed twice counts twice there and once here.`) : null,
+    p.get("health") ? h("span", { class: "msg wide" }, "Each file is listed with the verdict of its latest check since the counters were reset. A checked file that is not in the library scan is not listed.") : null,
+  ].filter(Boolean));
 }
 
 function drawFilesFilters() {
   const u = filesUI, p = u.params, c = u.choices || {};
-  const box = u.els.filters;
-  if (!u.els.q) {
-    u.els.q = h("input", { id: "ff-q", type: "search", maxlength: 200, placeholder: "For example: season 01", autocomplete: "off",
+  if (!u.els.q) {   // the search field is built once and never moved: redrawing it would take the cursor out of it
+    u.els.q = h("input", { id: "ff-q", type: "text", inputmode: "search", maxlength: 200, placeholder: "For example: season 01", autocomplete: "off",
       oninput: (e) => { clearTimeout(u.typing); const v = e.target.value; u.typing = setTimeout(() => filesSet({ q: v.trim() }, false, true), 300); } });
+    u.els.menus = h("div", { class: "fmenus" });
+    u.els.filters.replaceChildren(h("div", { class: "field grow" }, h("label", { for: "ff-q", class: "label" }, "Search in name or directory"), u.els.q), u.els.menus);
   }
+  const box = u.els.menus;
   if (document.activeElement !== u.els.q) u.els.q.value = p.get("q") || "";
   const menu = (key, label, options, names) => {
     const now = p.get(key) || "";
@@ -2224,14 +2227,14 @@ function drawFilesFilters() {
   const any = [...p.keys()].some((k) => !["sort", "down", "page"].includes(k));
   const focused = document.activeElement && box.contains(document.activeElement) && document.activeElement.tagName === "SELECT";
   if (focused) return;   // do not redraw a menu that is open
-  box.replaceChildren(
-    h("div", { class: "field grow" }, h("label", { for: "ff-q", class: "label" }, "Search in name or directory"), u.els.q),
+  box.replaceChildren(...[
     menu("folder", "Library folder", c.folder || [], short),
     menu("status", "Status", c.status || [], (v) => (LIBRARY_STATE[v] || [v])[0]),
     menu("reason", "Reason", c.reason || []),
     ...FILE_RINGS.map(([key, label]) => menu(key, label, c[key] || [])),
     (c.health || []).length || p.get("health") ? menu("health", "Health check", c.health || [], healthName) : null,
-    h("button", { type: "button", class: "quiet small", disabled: !any, onclick: () => { u.els.q.value = ""; location.hash = filesHash({ sort: p.get("sort"), down: p.get("down") }); } }, "Clear filters"));
+    h("button", { type: "button", class: "quiet small", disabled: !any, onclick: () => { u.els.q.value = ""; location.hash = filesHash({ sort: p.get("sort"), down: p.get("down") }); } }, "Clear filters"),
+  ].filter(Boolean));
 }
 
 function drawFilesList() {
