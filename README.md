@@ -17,6 +17,8 @@ before it is kept.
   Re-encoded audio is measured against the source before the video is encoded, and the original track is kept if it fails.
 - Manual queue, watch folders and a schedule window. Analysis runs ahead of the encoder: up to five analyzed files wait to encode, one encodes, up to five wait to be verified, one is verified.
 - Every analyzed file is recorded, so scans never analyze or re-encode the same file twice.
+- Replace mode is guarded: another file's name is never taken (the job fails and the Issues page lists it), the backup folder is checked before every file and an existing backup is never overwritten, and replacing with no backup folder needs a confirmation. A folder picker sets the output and the backup folder.
+- The Rundown and the History are shown in pages of 10 to 200 entries.
 - Space saved is tracked per file, per library folder and per day.
 - HDR sources (HDR10, HLG, Dolby Vision, HDR10+) are skipped and left untouched: the quality measure is not proven for HDR. 10-bit 4K video labelled BT.2020 without a transfer label is skipped too, as probable HDR with a label missing.
 - Max CPU usage: a limit in Settings for all video work, as a percentage with the thread count beside it. Work is pinned to whole cores and scoring leaves threads free for the encoder.
@@ -27,15 +29,15 @@ before it is kept.
 - Sign-in with three roles (Admin, Operator, Viewer), your own user name and password chosen at first sign-in, and slowed retries after failed attempts.
 - Issues page: files whose result points at something the program should handle better, with a count on the tab and an export without file names.
 - Quality levels in half steps where the encoder acts on them, tested on the GPU at start-up and written to the log.
-- Test bench: scans the chosen folders, builds a test set that covers every combination of source traits, and measures it without changing anything. A pasted [test profile](docs/test-profiles.md) queues a described run: goal, files, settings, several named runs.
+- Test bench (shown when Development mode is on in Settings > System): scans the chosen folders, builds a test set that covers every combination of source traits, and measures it without changing anything. A pasted [test profile](docs/test-profiles.md) queues a described run: goal, files, settings, several named runs.
 - Settings in a side menu: a short Common page, then Quality details, Files and audio, Hardware, Users and System.
 - Live system utilization on the dashboard: CPU temperature, a GPU, encoder and CPU timeline over 2 minutes to 24 hours with job stage markers, VRAM, and memory split into this app, ZFS cache and everything else.
-- Source health: damaged sources are detected during conversion and left untouched; quick and thorough health checks from the Library; container faults repaired by a verified rebuild without re-encoding.
+- Source health: every source is read once before it is converted (Quick check, the default), damaged sources are detected during conversion and left untouched; quick and thorough health checks from the Library; container faults repaired by a verified rebuild without re-encoding.
 - Optional queue order by expected saving.
 - A track a Matroska file cannot hold is named; a setting chooses between skipping the file (default), converting an audio track to FLAC, or leaving the track out.
 - NVIDIA encoder preset p5 by default, with p6 and p7 as a choice.
 - GPU decoding on NVIDIA, used only after a self-test shows it matches the CPU decoder bit for bit. Frames for verification are picked on the GPU, and encode frames stay on the GPU, where further self-tests pass.
-- Statistics: the whole library as rings (converted, kept, failed or not looked at yet; health checks; codecs, containers, resolutions, dynamic range and audio), for all folders or one, counted by files or by size, with the space saved in total, by folder and per day. The library is scanned once a day and on request. The tables by codec, resolution, dynamic range, content and folder are folded away below, with a reset of the counters.
+- Statistics: the whole library as rings (converted, kept, failed or not looked at yet; health checks; codecs, containers, resolutions, dynamic range and audio), for all folders or one, counted by files or by size, with the space saved in total, by folder and per day. The library is scanned once a day and on request. A slice, a legend row or a reason opens the list of its files, with search and filters, and a panel with everything the app holds about a file, from which it can be converted or health-checked. The tables by codec, resolution, dynamic range, content and folder are folded away below, with a reset of the counters.
 - Learns from finished files: the quality search for a new file starts where similar earlier files ended, which saves trial encodes. The result is still measured per file.
 - About page with version, license and changelog; settings export and import; log export, optionally with file and folder names redacted.
 - Log size and age limits, with the current size shown and a purge, on the About page.
@@ -57,7 +59,8 @@ before it is kept.
 | Pause of one file (0.8.0) | Tried by hand on an RTX 3050 during an encode and during a verification: both continued and finished correctly, and the paused time was recorded |
 | Test profiles (0.8.0) | Two profiles run on a real library (9 files). |
 | Side-by-side player, frame times kept for variable frame rate files (0.10.0) | Frame times confirmed with NVENC on an RTX 3050 (24 files); the player seen working there at 1080p on the GPU. Not confirmed: 2160p files, Safari, Firefox, a reverse proxy |
-| Statistics rings and library scan, 5,000 scored frames for long files, early end of extra samples (0.11.0) | Covered by automated tests and a browser check with a made-up library. Not yet run on a real library or a GPU |
+| Statistics rings and library scan, 5,000 scored frames for long files, early end of extra samples (0.11.0) | Covered by automated tests and a browser check with a made-up library. The rings and the first scan were seen on a real library of 28,016 files; the 5,000-frame rule and the early end have not yet run on a GPU |
+| Replace-mode guards, folder checks and folder picker, file list behind the rings, pages in the lists, Development mode (0.12.0) | Covered by automated tests and browser checks in headless Chromium with a made-up library. The check for storage mounted into the container is tested with stand-ins only: not yet run in a real container, on real datasets or on a GPU |
 | Import list, lowest-scoring moments, progress counted in frames (0.9.0) | Covered by automated tests with CPU encoders and a browser check. Not yet run on a GPU or a real library |
 | Audio check before the encode (0.7.0) | Tested with Opus and FLAC from synthetic audio. Not yet run on real tracks |
 | NVENC preset p5 as default (0.7.0) | Measured on one 1080p file on an RTX 3050 and on samples of 11 files. 2160p speed and AV1 not measured |
@@ -130,6 +133,13 @@ These steps are documented for testing only. See the warning at the top of this 
 The image is published at `ghcr.io/margucci/mediaconverter` and needs no registry sign-in. While testing,
 leave output handling on "Write to output folder" so that source files are never touched.
 
+Before switching to "Replace original", set a **backup folder for originals** (Settings > Common, with
+Browse): a folder that exists on storage mounted into the container, for example a folder below
+`/output`, and not the library itself. Each original is moved there, under its path below the media
+folder, once its new file has passed every check. The app refuses a backup folder that is missing, not
+writable or on the container's own filesystem, and stops the file with its original in place. With no
+backup folder, originals are deleted after verification; the app asks before it saves that.
+
 For an Intel or AMD GPU, remove the `deploy:` block from the compose file and uncomment the `devices:` lines.
 
 ### Volumes
@@ -138,7 +148,7 @@ For an Intel or AMD GPU, remove the `deploy:` block from the compose file and un
 |---|---|
 | `/config` | Database and temporary sample files |
 | `/media` | The library. Needs write access for replace mode |
-| `/output` | Destination while output handling is "Write to output folder" |
+| `/output` | Destination while output handling is "Write to output folder". A folder below it also serves as the backup folder for originals in replace mode |
 
 ### Environment variables
 
@@ -148,6 +158,7 @@ For an Intel or AMD GPU, remove the `deploy:` block from the compose file and un
 | `VC_MEDIA_ROOTS` | `/media` | Colon-separated folders the UI may browse and convert |
 | `VC_DATA_DIR` | `/config` | Database location |
 | `VC_TEMP_DIR` | `/config/tmp` | Sample and trial encodes |
+| `VC_CONTAINER` | `1` in the image | Says that the app runs in a container, so a backup or output folder on the container's own filesystem is refused. Docker and Podman are also recognized without it |
 | `TZ` | UTC | Time zone for the schedule window |
 | `VC_RESET_ADMIN` | unset | Set to any new value (today's date works) to reset the admin account at the next start. See below |
 | `VC_PUBLIC_HOSTS` | unset | Comma-separated extra host names the app is reached under, for a reverse proxy that rewrites the Host header, for example `media.example.net` |

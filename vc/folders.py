@@ -118,6 +118,21 @@ _NOT_STORAGE = {"proc", "sysfs", "tmpfs", "devtmpfs", "devpts", "mqueue", "overl
 _NOT_OFFERED = ("/proc", "/sys", "/dev", "/run", "/etc", "/tmp", "/usr", "/var", "/boot")
 
 
+def mount_points(lines) -> set[str]:
+    """The mount points in a mountinfo listing that hold real storage and are not part of the system."""
+    found = set()
+    for line in lines:
+        before, _, after = line.partition(" - ")
+        try:
+            point, kind = before.split()[4].replace("\\040", " "), after.split()[0]
+        except IndexError:
+            continue
+        if kind in _NOT_STORAGE or point == "/" or any(point == s or point.startswith(s + "/") for s in _NOT_OFFERED):
+            continue
+        found.add(point)
+    return found
+
+
 def storage_roots(extra=()) -> list[str]:
     """Where the folder picker starts: the storage mounted into the container.
 
@@ -129,13 +144,8 @@ def storage_roots(extra=()) -> list[str]:
     if in_container():
         try:
             with open("/proc/self/mountinfo") as fh:
-                for line in fh:
-                    before, _, after = line.partition(" - ")
-                    point = before.split()[4].replace("\\040", " ")
-                    if after.split()[0] in _NOT_STORAGE or point == "/" or point.startswith(_NOT_OFFERED):
-                        continue
-                    found.add(point)
-        except (OSError, IndexError):
+                found.update(mount_points(fh))
+        except OSError:
             pass
     else:
         found.update(os.path.realpath(p) for p in extra if p)

@@ -3,6 +3,126 @@
 All notable changes are recorded here. Versions follow [Semantic Versioning](https://semver.org/).
 The version number lives in the `VERSION` file and is shown in the web UI under About and Settings.
 
+## [0.12.0] - 2026-12-26
+
+### Highlights
+- **Replace mode never takes another file's name, and never replaces without its backup.** A file whose
+  output name belongs to a different file (an MP4 beside an MKV of the same name) now fails with an entry
+  on the Issues page instead of overwriting that file. The backup folder and the output folder are checked
+  when they are saved and again before every file; a folder that is missing, not writable or not on
+  mounted storage stops the file with its original untouched. An existing backup is never overwritten.
+- **Statistics: every ring opens a list of its files.** A slice, a legend row, a reason bar or "could not
+  be read" opens a list with a search field and filters; a file in it opens a panel with everything the
+  app holds about it, and buttons to convert or health-check it.
+- **Pages in the Rundown and the History**, 10 to 200 entries per page, read page by page from the server.
+- **A folder picker** for the output and backup folder, and a **fixed header** in the details window with
+  the file name, View side by side and Close.
+- **Safer defaults.** Sources are health-checked before converting (Quick) unless the setting was saved
+  otherwise, and choosing Replace original with no backup folder asks for confirmation.
+- **Development mode** (Settings, System; off by default) shows or hides the Test bench tab and the
+  Library's Import list. The side-by-side player no longer stops when the seeker is used quickly.
+
+### Upgrade notes
+- **The health check before converting now defaults to Quick.** An install that never saved this setting
+  changes from Off to Quick with this version: every file is read once before its search. A saved value
+  stays as it is.
+- **The backup folder must exist** and must lie on storage mounted into the container. Until it does, a
+  file in replace mode stops with a message and its original stays in place. The output folder may still
+  be created by the app, below a folder that is on mounted storage.
+- **The Test bench tab is hidden** until Development mode is switched on (Settings, System). Tests,
+  results and running tests are kept.
+- Backups and outputs are now placed by the file's path below its media folder. Before, the path was
+  taken from the folder that was queued, so the same file could land in different places.
+
+### Added
+- **Name conflicts fail instead of overwriting** (`pipeline._check_places`, issue kind `name_conflict`,
+  "Output name taken"). The output is always `<name>.mkv`. When that name belongs to another file, or an
+  earlier job in the queue is producing it, the job fails before any work is done and again right before
+  the move, the Issues page lists it, and the message says nothing was overwritten. The file's own
+  earlier output is not a conflict. The temporary file carries the job's number, so two sources with the
+  same name never share one.
+- **Folder checks** (`vc/folders.py`): a full path; exists (the backup folder) or can be created below
+  an existing folder (the output folder); writable; not a media folder and not a folder that holds one;
+  inside a container, not on the container's own filesystem. `PUT /api/settings` answers 400 and saves
+  nothing when a folder fails; the same check runs before each file. The image sets `VC_CONTAINER=1`. A failure of the setup is not
+  written to the record of analyzed files, so the file is picked up again once the folder is right.
+- **Backups are never overwritten**: a second backup of the same path is stored as "Name (2).ext". If
+  the swap fails after the original was moved to the backup folder, the original is moved back.
+- **Scans leave out the backup and output folders** when they lie inside a media or watched folder
+  (`scanner.kept_out`), so backups are not queued as new files and do not count in the Statistics.
+- **Clear output-folder marks** (Settings, System; `POST /api/ledger/clear?outcome=copies`). In
+  output-folder mode a converted source is marked as done although it is still in place. The button
+  clears those marks so the files can be converted again after a switch to Replace original. It is shown
+  when such marks exist; the text under Output handling explains it.
+- **Created folders match the library**: a folder the app creates for a backup or an output takes the
+  permissions and owner of the matching folder in the library (`folders.make`). A refused change is not
+  an error (datasets with access lists).
+- **Confirmation before originals would be deleted.** Switching to Replace original with an empty backup
+  folder, or clearing the backup folder while Replace original is on, asks first. The server refuses that
+  save with 409 unless the confirmation comes with it (`confirm_no_backup`). A settings import that leads
+  there says so in its list of changes.
+- **Folder picker** (`GET /api/folders`, admins): Browse beside the output and the backup folder opens a
+  list of folder names, starting from the storage mounted into the container. It lists folders only,
+  never files, hidden folders or links that lead elsewhere, and says why a folder cannot be used. It
+  does not create folders.
+- **Fixed header in windows**: the details of a job, the Library's analysis window and the folder picker
+  keep their title and buttons in view while the rest scrolls. A long name is cut with its full text on
+  hover; on a narrow screen the buttons move below the name.
+- **Pages in the Rundown and the History** (`GET /api/jobs?paged=1&limit=&offset=`, which answers with
+  the total): 10, 25, 50, 100, 150 or 200 entries per page, remembered in the browser, with the total and
+  the place in the list in view. Only the page in view is read every two seconds. Before, both lists
+  showed the first 200 entries and nothing said so.
+- **Development mode** (`dev_mode`, admins): off by default. While off, the Test bench tab, the Library's
+  Import list and "Test selected folders" are hidden.
+- **File list behind the Statistics rings** (`vc/files.py`; `GET /api/library/files`,
+  `/api/library/choices`, `/api/library/file/{key}`, `POST /api/library/file/{key}/convert` and
+  `/check`).
+  - The list: file name, directory, status and size, with codec, resolution, dynamic range and audio on a
+    wide screen; search in name or directory; filters for library folder, status, reason, codec,
+    container, resolution, dynamic range, audio and health check; sortable columns; 100 files per page.
+    Filters, sorting, the page and the open file are part of the address, so Back and reload keep them.
+  - The panel: where the file stands now and why, what the library scan read from its header, every
+    conversion and health check with a link to its full details, and its entries on the Issues page.
+    Test bench results are not shown there.
+  - **Convert** and **Health check** in the panel (operators and admins). Convert says before it queues
+    whether the original will be replaced, where its backup goes, or that the original is deleted.
+    Health check queues a quick check without repair.
+  - The rings and the list read one shared reading of the library (`catalog.shared`, kept for 60
+    seconds), so a slice and its list give the same count. A file is named by a key from that reading;
+    no request carries a path.
+- **How long the library scan took**: in the log ("Library scan finished in ...") and beside "Last
+  library scan" on the Statistics page.
+
+### Changed
+- **Source check default**: `source_check` is `quick` (was `off`). See the upgrade notes.
+- **Backup and output paths** are built from the file's path below its media folder
+  (`folders.below_media`); with several media folders the folder's name comes first.
+- **Statistics**: a share that is not the whole reads ">99%" instead of "100%"; the Conversions ring
+  says that it counts the record of analyzed files and is not changed by Reset counters; "Space saved by
+  folder" takes the full row; the Health checks ring counts each file once, by its latest check.
+- The Rundown's numbers count through the whole list, not the page.
+- A setting the server refuses goes back to its stored value on the page.
+
+### Fixed
+- **Player: quick seeking no longer ends playback.** A request for a stream or a still that was
+  overtaken by a newer one took its own cancellation for a failed start, logged a warning and started
+  another way, which stopped the newer stream ("The stream stopped. Press Play to go on from here.").
+  An overtaken request now ends quietly (409 "overtaken") without a warning.
+- Two indexes (`jobs.output_path`, `outcomes.path`) for the file panel's lookups; an existing database
+  gets them when it is opened.
+
+### Tests
+- New test files, one per subject: `test_name_conflict.py`, `test_backup_and_output_folders.py`,
+  `test_scan_leaves_out_app_folders.py`, `test_forget_output_folder_marks.py`,
+  `test_created_folder_permissions.py`, `test_folder_picker.py`, `test_replace_without_backup_asks.py`,
+  `test_player_quick_seeks.py`, `test_job_list_pages.py`, `test_development_mode.py`, `test_file_list.py`.
+- Changed to follow this version, with no expectation loosened: the leftover temporary file's name in
+  `test_units.py`; the stand-in job in `test_player_files.py`; `test_import_list.py` (a media folder as
+  output folder is refused on save); the backup folder is created first in `test_health.py`; the old
+  database in `test_statistics_by_folder.py` drops the new index with its column.
+- `test_health.py`: two findings at the same position can come in either order (it failed about one run
+  in four); the check now looks for the finding instead of taking the first.
+
 ## [0.11.0] - 2026-12-25
 
 ### Highlights

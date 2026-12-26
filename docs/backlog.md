@@ -9,10 +9,23 @@ Nothing is queued. New requests go here with the date; nothing is built until th
 
 ## Next data to collect
 
+From 0.12.0, on the owner's server:
+
+- Replace mode on one MP4 file: the MKV in place, the MP4 in the backup folder under its path below the
+  media folder, and the History entry verified. Then an MP4 beside a different MKV of the same name:
+  the job must fail with "Output name taken" on the Issues page and both files untouched.
+- Whether the folder checks accept the real backup folder and refuse a folder inside the container,
+  and what the folder picker lists as storage in the real container.
+- Whether folders the app creates in the backup or output folder can be read by the other apps on the
+  server (mode and owner taken from the library folder).
+- How long a library scan takes (now in the log and on the Statistics page), and the file list on the
+  real library: how fast a ring's list opens with 28,000 files.
+- The time the Quick source check adds per file.
+
 From 0.11.0, on the owner's server:
 
-- The Statistics page on the real library: how long the first library scan takes, whether the daily
-  scan is noticeable beside an encode, and whether the rings match what the owner knows of the library.
+- Whether the daily library scan is noticeable beside an encode. (Seen: the first scan found 28,016
+  files and the rings were drawn.)
 - A run of episodes and films with the 5,000-frame rule: how much verification time it saves (the
   calculation says 272 to about 164 minutes on the 24-file sample of 0.10.0) and how often a second
   pass at every 3rd frame is needed.
@@ -101,6 +114,10 @@ The owner runs the Test bench on their server and exports the results (tests and
   for verification. Not chosen; the owner picked the two lines.
 - Keeping finished encodes across a restart. Today a file that waits in a line starts again from analysis.
 - One figure instead of identical encode and measure seconds for the combined sample method.
+- A marker file written into the backup folder when it is saved and required before each use. It would
+  catch what the folder check cannot see: a dataset that was destroyed or not mounted while an empty
+  folder of the same name exists. Not asked for.
+- "New folder" in the folder picker. Left out so the picker changes nothing on disk.
 - A source file that was deleted while its job ran should say "the source file no longer exists" and
   stay off the Issues list.
 - A "pause all" in the header. Not built: the owner chose a Pause button on each file's card.

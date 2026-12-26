@@ -134,7 +134,9 @@ the handles (`Manager.pause`, `resume`, `paused_ids`); the routes are `POST /api
 | `health.py` | Detects damaged sources, classifies the fault, repairs container faults by a verified remux |
 | `learn.py` | The outcomes table: statistics (also narrowed to one library folder and grouped by folder), learned starting point for the search, expected saving |
 | `catalog.py` | The library as a whole for the Statistics page: the rings grouped from the stored catalog, the record and the queue; the library scan (daily and on request) with its guard for a missing media folder; one file's entry read again after a conversion |
-| `scanner.py` | Finds video files for manual adds and watch folders |
+| `scanner.py` | Finds video files for manual adds and watch folders; leaves out the backup and output folders (`kept_out`) |
+| `folders.py` | The folders the app writes to: the check of a backup or output folder (exists or can be created, writable, not a media folder, on storage mounted into the container), a file's path below its media folder, a free name for a backup, creating folders with the library folder's mode and owner, and the folder picker's listing |
+| `files.py` | The file list behind the Statistics rings: one row per file from the shared reading of the library, filters, sorting and pages, the choices for the filter menus, and everything known about one file |
 | `telemetry.py` | System utilization history, CPU temperature from the host's sensors, job stage marks for the dashboard timeline |
 | `testbench.py` | Header scan kept in the database, trait combinations, the representative test set |
 | `testprofile.py` | Test profiles and import lists: parsing and checking the pasted text, resolving its media, the preview and the tests to queue; `keep`, the folder names of kept outputs and the check of the output folder |
@@ -210,6 +212,14 @@ drops the video's source, which ends the server's process. Leaving the address c
   (`db.add_job(..., run=...)`), never beside a conversion of the same file. A profile's tests carry
   `test_profile`, `test_goal` and `test_run` in their options.
 - `ledger`: one row per analyzed file (path, size, modification time, outcome) so scans skip it next time.
+  In output-folder mode a converted source is recorded as "converted" with the reason `output at <path>`
+  although it is still in place; `db.ledger_copies` counts these and `ledger_forget_copies` clears them
+  (Settings > System) so the files can be converted again in replace mode. A job that failed because of
+  the setup (backup or output folder) writes no row.
+- Temporary outputs are named `.<name>.mkv.<job id>.vcpart` beside their destination; leftovers are
+  removed at start (`pipeline.purge_leftovers`).
+- Backups and outputs are placed by the file's path below its media folder (`folders.below_media`),
+  with the media folder's name first when there are several.
 - `outcomes`: one compact row per finished file, with the file's path since 0.11.0 (empty on older rows, which count under the folder they were queued from); the Statistics page's figures and `learn.py` read only this.
 - The catalog (`db.catalog`, filled by `testbench.scan`): one row per video file with the traits read from its header. The Test bench picks its sets from it and the Statistics rings are grouped from it (`catalog.library`). `catalog.scan_all` lists every media folder; the Test bench's own scan lists the folders chosen there. The time of the last library scan is the meta value `library_scanned_at`.
 - `catalog`: what a Test bench scan read from each file's header, reused while size and time are unchanged.
@@ -230,3 +240,10 @@ Settings page does not redraw while one of its inputs has focus. It is built fro
 `SETTING_FIELDS` (every setting once: label, input, full help), `SHORT` (the one-line description) and
 `SETTINGS_PAGES` (which page and group shows which keys); `SHOWN_WHEN` hides fields that do not apply.
 The page is part of the address (`#settings/<page>`).
+
+A window opened with `openDialog({title, mono, actions, note}, ...)` has a header that stays in view
+(`.dhead`); the job details, the Library's analysis window and the folder picker use it, and the file
+panel has the same header. The Rundown and the History ask for one page (`loadJobs`, `pager`); the page
+size is kept in the browser (`vc-page-size`). The file list (`#files?status=...&file=<key>`) keeps every
+filter in the address and is not redrawn by the two-second refresh; `route()` reloads only what the
+address changed. `devMode()` decides whether the Test bench tab and the Library's import buttons show.

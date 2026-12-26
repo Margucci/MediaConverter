@@ -85,3 +85,28 @@ def test_outside_a_container_the_media_folders_and_the_folders_in_use_are_the_ro
     monkeypatch.setattr(config, "DATA_DIR", str(data))
     monkeypatch.setattr(folders, "in_container", lambda: False)
     assert folders.storage_roots([str(used), str(media / "inside"), str(data), "", str(tmp_path / "missing")]) == sorted([str(media), str(used)])
+
+
+def test_mounted_storage_is_read_from_the_mount_listing():
+    """What it tests: which lines of a container's mount listing count as storage for the picker.
+
+    Kept: datasets and other real filesystems mounted into the container, a mount point with a space in
+    its name, and a folder whose name only begins like a system folder. Left out: the container's own
+    root, pseudo filesystems, and files or folders mounted into system places.
+    """
+    listing = """\
+1 0 0:50 / / rw,relatime - overlay overlay rw
+2 1 0:51 / /proc rw - proc proc rw
+3 1 0:52 / /dev rw - tmpfs tmpfs rw
+4 1 0:53 / /sys ro - sysfs sysfs ro
+5 1 0:60 /apps/converter /config rw - zfs pool/apps/converter rw
+6 1 0:61 / /media rw - zfs tank/library rw
+7 1 0:62 / /output rw - zfs tank/originals rw
+8 1 0:63 / /mnt/second\\040library rw - ext4 /dev/sdb1 rw
+9 1 8:1 /var/lib/docker/containers/x/hosts /etc/hosts rw - ext4 /dev/sda1 rw
+10 1 8:1 /usr/bin/tool /usr/bin/tool ro - ext4 /dev/sda1 ro
+11 1 0:64 / /runs rw - zfs tank/runs rw
+12 1 0:65 / /dev/shm rw - tmpfs shm rw
+a broken line
+"""
+    assert folders.mount_points(listing.splitlines()) == {"/config", "/media", "/output", "/mnt/second library", "/runs"}
