@@ -134,8 +134,27 @@ Decided after a run in which the encoder was idle for a third of the time while 
 - The details window keeps a bar at the top with the file name, View side by side and Close.
 - Development mode, at the top of Settings > System and off by default, shows or hides the Test bench
   tab and the Library's Import list. Features of that kind are to be hidden once things are settled.
-- "Learned from earlier files" is under Settings > System, closed until opened. Its reset asks twice
-  and says that learning starts from scratch.
+- "Learned quality settings" (renamed in 0.13.0) is under Settings > System, closed
+  until opened. Its reset asks twice and says that learning starts from scratch. The list of files the
+  app has looked at is called "Files already processed". The owner had taken the two for one thing, so
+  each name carries a line that says what it is.
+- Storage locations (0.13.0). The owner wants to switch between host paths at the top left of the
+  Library page and to add more. Asked how the app would know a media path from a storage path, the
+  decision was: it does not guess. A new location can only be browsed until an Admin chooses "Media
+  library" or "Storage"; the media folder and the mount with the output and backup folder are set by
+  themselves. This replaced a separate page for originals.
+- Deleting (0.13.0) is the owner's request: browse the output and backup storage and delete there, and
+  delete or download a conversion's original from its details. It is permanent, asks first with count
+  and size, is for Admins, stays inside storage and the backup folder, and never touches the library. In
+  output-folder mode the original is the library file, so no delete is offered.
+- Restore original (0.13.0) must never leave fewer than one good copy if it breaks off, and the restored
+  file must not be converted again by a watch folder.
+- The automatic backup clean-up is off by default and may delete only originals the app itself backed
+  up. Low space protection pauses new files below a limit the owner sets.
+- Factory reset (0.13.0), asked for before going live: never touches media, backups or outputs; keeps
+  accounts and learned quality settings unless unticked; a typed confirmation; refused while a file is
+  in work.
+- The History page has no "Space saved" panel since 0.13.0: the Statistics page shows it.
 - Exports carry what an analysis of speed needs: processor and thread count, the load per step with its
   start and end, and separate times for the audio check and for scoring.
 
