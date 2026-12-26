@@ -9,15 +9,18 @@ Nothing is queued. New requests go here with the date; nothing is built until th
 
 ## Next data to collect
 
-From 0.13.0, on the owner's server:
-- That the Library page lists the mounted datasets as locations, with the media folder as library and the
-  output mount as storage, and that a further mount shows the notice to choose its role.
-- One Restore original of a large file between two datasets: that it finishes, how long it takes, and
-  that the details window follows the copy.
-- One conversion with Automatic audio of a file with lossless tracks: the tracks should now pass the
-  audio check, and the log shows each window's reading by sample count and by time label.
-- An encode of a file with a quiet subtitle track: the bar and the time left should move from the start.
+From 0.13.1, on the owner's server:
+- That the Library list follows the location selector in the owner's browser.
+- The details of a file whose output a second attempt made: "Chosen settings" should show that attempt.
+
+From 0.13.0, on the owner's server (confirmed there on 2026-12-26: the locations and their roles, a
+delete in storage, a download of an original, a restore of a 2.4 GB original in 5 seconds, one
+conversion with three lossless tracks accepted as Opus, and the encode's progress bar):
+- A further mount: that it shows the notice to choose its role.
+- A restore of a file large enough that the copy lasts: that the details window follows it.
+- The clean-up by age, the low space hold and the factory reset have not been used there yet.
 - A download of an original through the owner's reverse proxy, broken off and continued.
+- More files with lossless tracks through the new audio check: one file is not a pattern.
 
 From 0.12.0, on the owner's server:
 

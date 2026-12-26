@@ -3,6 +3,54 @@
 All notable changes are recorded here. Versions follow [Semantic Versioning](https://semver.org/).
 The version number lives in the `VERSION` file and is shown in the web UI under About and Settings.
 
+## [0.13.1] - 2026-12-26
+
+### Highlights
+- **The Library follows the location selector.** Choosing another location in 0.13.0 loaded it but left
+  the old folders on screen until the page was left and opened again.
+- **A locked role says why.** Settings > Storage marks a role that cannot be changed as "locked" and says
+  what locks it and what would unlock it.
+- **The details show the settings that made the output.** When a later attempt made the file, "Chosen
+  settings" shows that attempt's settings and names the search's first choice below them.
+- **The warning "Originals are deleted, not kept" can be dismissed** by an Admin. It comes back by itself
+  the next time deletion is turned on.
+
+### Upgrade notes
+- Nothing to do. All four changes are on the pages; how files are converted, checked, backed up and
+  deleted is unchanged.
+
+### Added
+- Queue page: the standing warning shown while output handling is "Replace original" with no backup
+  folder has a button "I understand, dismiss" for Admins. The dismissal is kept on the server
+  (`POST /api/settings/acknowledge-no-backup`), so it holds for every browser and user and across
+  restarts, and it is written to the log with the name of who dismissed it. It ends by itself when a
+  backup folder is set or replace mode is left, and with a factory reset, so the warning stands again
+  the next time originals would be deleted. The confirmation asked when a save turns deletion on is
+  unchanged.
+- Settings > Storage, Locations: a role set by the container's set-up reads "locked", and the last
+  column ("Why this role") says why: a media folder set in the container's settings is locked so the
+  library cannot be switched to Storage, where files can be deleted; the storage that holds the backup
+  folder, the output folder or both names them with their paths and says which folder to choose
+  elsewhere to unlock it. A library chosen in the app says what holds it (a watch folder, queued files)
+  while it cannot be switched to Storage. A refused change answers with the same reason.
+- A finished job whose output was made on a later attempt records that attempt's setting
+  (`detail.used`: encoder, configuration, quality parameter, attempt, the size the retry was sized with,
+  and sample scores when that very setting was measured on the samples). The search's first choice
+  stays in `detail.prediction`.
+
+### Changed
+- Details window, "Chosen settings": shows the settings of the attempt that made the output, with
+  "(attempt N)" beside the quality parameter, and one line below that names the search's first choice,
+  its sample scores and its prediction. Records written before this version are read from their last
+  attempt and its samples; their predicted size is not shown, because it was not recorded.
+
+### Fixed
+- Library: choosing another location in the selector did not redraw the list. The page's general redraw
+  leaves a page alone while a text box or a selector on it holds the cursor, and the selector holds it
+  right after it is used. Opening a folder now draws the Library itself and puts the cursor back.
+- Queue page: the link in the "Originals are deleted" warning led to the settings page "Files and
+  audio"; the backup folder is on "Common".
+
 ## [0.13.0] - 2026-12-26
 
 ### Highlights

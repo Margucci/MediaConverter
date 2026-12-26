@@ -405,11 +405,16 @@ function jobTable(jobs, settings, history) {
 // Standing warnings at the top of the Queue page. They stay for as long as their cause does.
 function queueNotices(st) {
   const s = st.settings, out = [];
-  if (s.output_mode === "replace" && !String(s.backup_dir || "").trim()) {
+  // Shown until an Admin dismisses it. The dismissal is kept on the server and ends by itself when originals are kept again,
+  // so the warning stands anew the next time deletion is turned on.
+  if (s.output_mode === "replace" && !String(s.backup_dir || "").trim() && !st.no_backup_ack) {
     out.push(h("div", { class: "st bad notice", role: "alert" },
       h("b", {}, "Originals are deleted, not kept. "),
       "Output handling is \"Replace original\" and no backup folder is set, so each original is deleted once its new file has passed all checks. ",
-      h("a", { href: "#settings/files" }, "Set a backup folder in Settings"), " to keep them."));
+      h("a", { href: "#settings/common" }, "Set a backup folder in Settings"), " to keep them. ",
+      h("button", { need: "admin", id: "ack-no-backup", class: "quiet small", type: "button", title: "Hides this warning for everyone until a backup folder has been set and removed again, or Replace original has been switched off and on",
+        onclick: guard(async () => { await api("/settings/acknowledge-no-backup", "POST"); await refresh(); toast("Warning dismissed. Originals are still deleted once their new file has passed all checks."); }) },
+        "I understand, dismiss")));
   }
   if (st.low_space) {
     out.push(h("div", { class: "st bad notice", role: "alert" },
@@ -669,6 +674,19 @@ function openDialog(...children) {
 }
 const kv = (pairs) => h("div", { class: "kv" }, pairs.filter((p) => p[1] !== undefined && p[1] !== null && p[1] !== "").map(([k, v]) => h("div", {}, h("span", {}, k), String(v))));
 
+// The setting of the attempt that made a finished job's output, when that was not the search's first choice; otherwise null.
+// A job from 0.13.1 on records it (detail.used). For an older record it is read from the last attempt, its samples and the retry's own prediction.
+function settingsUsed(job) {
+  const d = job.detail || {}, first = d.prediction, tries = d.attempts || [], last = tries[tries.length - 1];
+  if (!first || job.status !== "done" || tries.length < 2 || !last) return null;
+  if (last.config === first.config && String(last.q) === String(first.q)) return null;
+  if (d.used) return d.used;
+  const used = { encoder: last.encoder, config: last.config, q: last.q, attempt: tries.length };
+  const found = (d.search || []).filter((s) => s.config === last.config).flatMap((s) => s.trials || []).find((t) => String(t.q) === String(last.q));
+  if (found) { used.sample_vmaf = found.vmaf; used.sample_p1 = found.p1; }
+  return used;
+}
+
 const showJob = guard(async (id) => {
   const job = await api(`/jobs/${id}`);
   const d = job.detail;
@@ -711,9 +729,18 @@ const showJob = guard(async (id) => {
   }
   const stepNote = d.quality_step ? `steps of ${d.quality_step.step}: ${d.quality_step.test}` : "";
   const limitNote = d.rate_limit ? (d.rate_limit.measuring ? `${d.rate_limit.max_mbps} Mb/s, level chosen by the encoder (Test bench: high enough not to interfere)` : `${d.rate_limit.max_mbps} Mb/s, HEVC level ${d.rate_limit.level}`) : "";
-  if (d.prediction) parts.push(h("h3", {}, "Chosen settings"), kv([["Encoder", d.prediction.encoder], ["Configuration", d.prediction.config], ["Quality parameter", d.prediction.q], ["Quality steps", stepNote], ["Stated bitrate maximum", limitNote],
-    ["Sample VMAF", d.prediction.sample_vmaf], ["Sample 1% low", d.prediction.sample_p1], ["Predicted size", bytes(d.prediction.predicted_size)], ["Predicted saving", d.prediction.predicted_saving_pct + "%"],
-    ["Bitrate needed", d.bitrate_need ? `average ${d.bitrate_need.avg_mbps} Mb/s, highest second ${d.bitrate_need.peak_mbps} Mb/s (${d.bitrate_need.from})` : ""]]));
+  if (d.prediction) {
+    // The settings that made the output. When a later attempt made it, these are that attempt's, and the search's first choice is named below them.
+    const first = d.prediction, used = settingsUsed(job) || first;
+    const size = (x) => (x.predicted_size ? bytes(x.predicted_size) : ""), saving = (x) => (x.predicted_saving_pct !== undefined && x.predicted_saving_pct !== null ? x.predicted_saving_pct + "%" : "");
+    parts.push(h("h3", {}, "Chosen settings"), kv([["Encoder", used.encoder || first.encoder], ["Configuration", used.config],
+      ["Quality parameter", used === first ? first.q : `${used.q} (attempt ${used.attempt})`], ["Quality steps", stepNote], ["Stated bitrate maximum", limitNote],
+      ["Sample VMAF", used.sample_vmaf], ["Sample 1% low", used.sample_p1], ["Predicted size", size(used)], ["Predicted saving", saving(used)],
+      ["Bitrate needed", d.bitrate_need ? `average ${d.bitrate_need.avg_mbps} Mb/s, highest second ${d.bitrate_need.peak_mbps} Mb/s (${d.bitrate_need.from})` : ""]]));
+    if (used !== first) parts.push(h("div", { class: "msg", id: "first-choice" },
+      `The search's first choice was ${first.config} at q ${first.q} (sample VMAF ${first.sample_vmaf}, 1% low ${first.sample_p1}, predicted ${size(first)}, ${saving(first)} saving). `
+      + `The whole file missed the quality target at that setting, so the output was made on attempt ${used.attempt} with the settings above. Every attempt is listed under Encode attempts.`));
+  }
   else if (stepNote || limitNote) parts.push(h("h3", {}, "Encoder"), kv([["Quality steps", stepNote], ["Stated bitrate maximum", limitNote]]));
   if (d.result) parts.push(h("h3", {}, "Result"), kv([["Output size", bytes(job.output_size)], ["Saving", d.result.saving_pct + "%"], ["VMAF mean", d.result.vmaf_mean], ["VMAF 1% low", d.result.vmaf_p1], ["Output", job.output_path || (job.kind === "test" ? "discarded (a test)" : "")],
     ...(d.result.a_conversion_would_have ? [["A conversion would have", d.result.a_conversion_would_have]] : [])]));
@@ -851,7 +878,16 @@ async function loadBrowse(path) {
   state.selected.clear();
   state.browse = await api(browseUrl(path));   // read from the storage every time a folder is opened, never from a kept copy
   state.browseAt = Date.now();
-  render();
+  // A folder was opened on purpose, so the page is drawn again even while the location selector or the name filter holds the
+  // cursor: render() leaves a page alone under the cursor, and the selector has just been used when a location is chosen.
+  if (state.view === "library" && !gated() && !("gate" in main.dataset)) { renderHeader(); redrawLibrary(); } else render();
+}
+// Draw the Library page again and put the cursor back where it was (the selector, the name filter, a tick box).
+function redrawLibrary() {
+  const id = document.activeElement && document.activeElement.id;
+  main.replaceChildren(...viewLibrary().filter(Boolean));
+  const again = id && document.getElementById(id);
+  if (again) again.focus();
 }
 // The open folder is read again every few seconds while the Library page is on screen, so a file that was converted,
 // renamed or deleted elsewhere shows as it is. Ticks, the name filter and the scroll position stay; a ticked file that is gone is unticked.
@@ -872,10 +908,7 @@ async function refreshBrowse() {
   for (const p of [...state.selected]) if (!there.has(p)) state.selected.delete(p);
   const body = $("#libRows");
   if (!body || !fresh.entries.length || !was.entries.length) {   // the list appears or goes: draw the page again and keep the cursor
-    const id = document.activeElement && document.activeElement.id;
-    main.replaceChildren(...viewLibrary().filter(Boolean));
-    const again = id && document.getElementById(id);
-    if (again) again.focus();
+    redrawLibrary();
     return;
   }
   body.replaceChildren(...libRows(fresh));
@@ -1437,17 +1470,19 @@ function learnedPanel() {
 function locationsPanel() {
   const rows = places().map((p) => h("tr", {},
     h("td", { class: "name" }, p.path),
-    h("td", {}, p.fixed || !can("admin") ? ROLE_LABEL[p.role]
+    h("td", {}, p.fixed ? h("span", { title: p.why }, `${ROLE_LABEL[p.role]} · locked`) : !can("admin") ? ROLE_LABEL[p.role]
       : h("select", { "aria-label": `Role of ${p.path}`, onchange: (e) => { const v = e.target.value; e.target.value = p.role; if (v) chooseRole(p.path, v).then(() => state.view === "settings" && redrawSettings()); } },
         p.role ? null : h("option", { value: "", selected: true }, "Choose a role…"),
         h("option", { value: "library", selected: p.role === "library" }, "Media library"), h("option", { value: "storage", selected: p.role === "storage" }, "Storage"))),
     h("td", { class: "mono", style: "white-space:nowrap" }, p.free !== null && p.free !== undefined ? `${bytes(p.free)} free of ${bytes(p.total)}` : ""),
-    h("td", { class: "msg" }, p.why || (p.role === "library" ? "Chosen here. Converted, watched, health checked and counted in Statistics; nothing is deleted on request." : "Chosen here. Browsed, downloaded and deleted by an Admin; never scanned or converted."))));
+    h("td", { class: "msg" }, p.why || (p.role === "library"
+      ? "Chosen here. Converted, watched, health checked and counted in Statistics; nothing is deleted on request." + (p.held ? ` Can't be switched to Storage right now: ${p.held}` : "")
+      : "Chosen here. Browsed, downloaded and deleted by an Admin; never scanned or converted."))));
   return h("section", { class: "panel block" },
     h("h2", { class: "label", style: "margin:0" }, "Locations"),
-    h("div", { class: "msg", style: "padding:8px 0 10px" }, "Every folder mounted into the container, except the app's own data folder. A media library is converted and never deleted from; storage can be browsed, downloaded and deleted, and is never scanned or converted. The app does not guess the role of a new location: until one is chosen it can only be browsed. To add a location, add one more line under \"volumes:\" in the container's configuration and redeploy; it then appears here."),
+    h("div", { class: "msg", style: "padding:8px 0 10px" }, "Every folder mounted into the container, except the app's own data folder. A media library is converted and never deleted from; storage can be browsed, downloaded and deleted, and is never scanned or converted. The app does not guess the role of a new location: until one is chosen it can only be browsed. A role marked \"locked\" follows from how the container is set up: the last column says why it cannot be changed and what would unlock it. To add a location, add one more line under \"volumes:\" in the container's configuration and redeploy; it then appears here."),
     rows.length ? h("div", { class: "scroll" }, h("table", { style: "min-width:640px" },
-      h("thead", {}, h("tr", {}, ["Location", "Role", "Space", ""].map((t) => h("th", { scope: "col" }, t)))), h("tbody", {}, rows)))
+      h("thead", {}, h("tr", {}, ["Location", "Role", "Space", "Why this role"].map((t) => h("th", { scope: "col" }, t)))), h("tbody", {}, rows)))
       : h("div", { class: "empty" }, "No storage is mounted into the container."));
 }
 

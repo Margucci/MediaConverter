@@ -42,26 +42,53 @@ def mounted(settings: dict) -> list[str]:
     return folders.storage_roots([settings.get("output_dir", ""), settings.get("backup_dir", "")])
 
 
-def listing(db, settings: dict | None = None) -> list[dict]:
-    """Every location with its role: [{"path", "role", "fixed", "why", "free", "total"}], by path."""
+LOCKED_LIBRARY = ("Can't be changed: this is a media folder set in the container's settings (VC_MEDIA_ROOTS). "
+                  "Locked so your library can't be switched to Storage, where files can be deleted.")
+
+
+def _locked_storage(output: str, backup: str) -> str:
+    """Why a location that holds the output folder, the backup folder or both keeps the role Storage, and how to unlock it."""
+    if output and backup:
+        held = (f"the output folder and the backup folder are here ({output})" if output == backup else
+                f"your backups are stored here ({backup}) and the output folder is here ({output})")
+        unlock = "choose an output folder and a backup folder in another location"
+    elif backup:
+        held, unlock = f"your backups are stored here ({backup})", "choose a backup folder in another location"
+    else:
+        held, unlock = f"the output folder is here ({output})", "choose an output folder in another location"
+    kept = "they are" if output and backup else "it is"
+    return (f"Can't be changed: {held}. Locked so {kept} never scanned or converted as part of a library. "
+            f"To unlock it, {unlock} under Settings > Common.")
+
+
+def listing(db, settings: dict | None = None, in_use=None) -> list[dict]:
+    """Every location with its role: [{"path", "role", "fixed", "why", "held", "free", "total"}], by path.
+
+    "why" says in words a person can act on why a role is set by itself. "held" is filled, when
+    `in_use(folder)` is given, for a library chosen in the app that cannot be switched to storage
+    right now (a watch folder or queued files in it).
+    """
     settings = settings or db.settings()
     chosen = db.meta(META, {}) or {}
     library = given()
     found = set(mounted(settings)) | {r for r in library if os.path.isdir(r)}
-    places = [os.path.realpath(p) for p in (settings.get("output_dir", ""), settings.get("backup_dir", "")) if p]
+    output, backup = (os.path.realpath(p) if p else "" for p in (settings.get("output_dir", ""), settings.get("backup_dir", "")))
     out = []
     for path in sorted(found):
+        held = ""
         if path in library:
-            role, fixed, why = "library", True, "Named as a media folder in the container's settings (VC_MEDIA_ROOTS)."
+            role, fixed, why = "library", True, LOCKED_LIBRARY
         elif chosen.get(path) == "library":
             role, fixed, why = "library", False, ""
-        elif any(_inside(p, path) for p in places):
-            role, fixed, why = "storage", True, "Holds the output folder or the backup folder."
+            held = in_use(path) if in_use else ""
+        elif _inside(output, path) or _inside(backup, path):
+            role, fixed = "storage", True
+            why = _locked_storage(output if _inside(output, path) else "", backup if _inside(backup, path) else "")
         elif chosen.get(path) in ROLES:
             role, fixed, why = chosen[path], False, ""
         else:
             role, fixed, why = "", False, "No role chosen yet: it can only be browsed."
-        entry = {"path": path, "role": role, "fixed": fixed, "why": why, "free": None, "total": None}
+        entry = {"path": path, "role": role, "fixed": fixed, "why": why, "held": held, "free": None, "total": None}
         try:
             usage = shutil.disk_usage(path)
             entry.update(free=usage.free, total=usage.total)
@@ -69,6 +96,10 @@ def listing(db, settings: dict | None = None) -> list[dict]:
             pass
         out.append(entry)
     return out
+
+
+def _lower_first(text: str) -> str:
+    return text[:1].lower() + text[1:]
 
 
 def apply(db) -> None:
@@ -107,7 +138,7 @@ def choose(db, path: str, role: str, in_use=lambda folder: "") -> list[dict]:
     if entry is None:
         raise ValueError("That folder is not a location mounted into the container.")
     if entry["fixed"]:
-        raise ValueError(f"The role of {path} is set by itself and cannot be changed here. {entry['why']}")
+        raise ValueError(f"The role of {path} {_lower_first(entry['why'])}")
     if entry["role"] == "library" and role != "library":
         busy = in_use(path)
         if busy:

@@ -100,7 +100,7 @@ def test_roles_set_by_themselves_and_unknown_folders_cannot_be_changed(found, tm
     for path in (str(media), str(tmp_path / "store")):
         for role in ("library", "storage"):
             res = c.put("/api/locations", json={"path": path, "role": role})
-            assert res.status_code == 400 and "set by itself" in res.json()["detail"], (path, role)
+            assert res.status_code == 400 and "can't be changed: " in res.json()["detail"], (path, role)
     assert c.put("/api/locations", json={"path": str(tmp_path), "role": "storage"}).status_code == 400, "not a location"
     assert c.put("/api/locations", json={"path": str(archive), "role": "anything"}).status_code == 400
     assert c.put("/api/locations", json={"path": str(archive / "Harbour Lights"), "role": "storage"}).status_code == 400, "a folder inside one is not a location"

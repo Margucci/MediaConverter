@@ -92,6 +92,11 @@ def job_options(options: dict, admin: bool = False) -> dict:
     return {key: clean_setting(key, value) for key, value in options.items() if key in keep}
 
 
+def deletes_originals(settings: dict) -> bool:
+    """Whether these settings delete each original once its new file has passed: replace mode with no backup folder."""
+    return settings.get("output_mode") == "replace" and not str(settings.get("backup_dir") or "").strip()
+
+
 def carried_over(key: str, value):
     """A value stored or exported by an older version, as this version understands it.
 

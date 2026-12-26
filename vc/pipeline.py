@@ -1117,6 +1117,7 @@ class Pipeline:
         log.info("Job %d writing to %s", self.job["id"], quote(dest))
         q = best.q
         tried: set[tuple[str, float]] = set()
+        planned = None   # the size the retry in work was sized with
         for attempt in range(1, int(s["max_attempts"]) + 1):
             spec = cand.spec
             tried.add((cand.label, float(q)))
@@ -1157,6 +1158,9 @@ class Pipeline:
                 raise Failed("Verification failed: " + "; ".join(f"{c['name']} ({c['detail']})" for c in structural),
                              issue="verification", data={"checks": structural})
             if not failed:
+                if attempt > 1:
+                    # The search's first choice stays in detail.prediction; this is the setting that made the output.
+                    self.detail["used"] = self._settings_used(cand, q, attempt, planned, info.size)
                 if self.test:
                     self._finish_test(info, out_size, cand, q, score)
                     return True
@@ -1168,6 +1172,7 @@ class Pipeline:
             if step is None:
                 break
             entry["then"] = step["why"]
+            planned = step["size"]
             log.info("Job %d: %s", self.job["id"], step["why"])
             saving = 100 * (1 - step["size"] / info.size)
             if not self.test and attempt < int(s["max_attempts"]) and saving < s["min_savings_pct"]:
@@ -1175,6 +1180,20 @@ class Pipeline:
                            f"save {saving:.1f}%, below the {s['min_savings_pct']:g}% threshold; original kept")
             cand, q = step["cand"], step["q"]
         return f"{cand.spec.label} did not reach the quality target on the full file"
+
+    def _settings_used(self, cand: Candidate, q: float, attempt: int, predicted_size: int | None, source_size: int) -> dict:
+        """The setting of a later attempt that made the output, in the shape of detail.prediction.
+
+        The sample scores are given only when this very setting was measured on the samples; a
+        setting worked out from the miss has none. The predicted size is the one the retry was sized with.
+        """
+        used = {"encoder": cand.encoder, "config": cand.label, "q": whole(q), "attempt": attempt}
+        if predicted_size:
+            used.update(predicted_size=int(predicted_size), predicted_saving_pct=round(100 * (1 - predicted_size / max(1, source_size)), 1))
+        sampled = next((t for r in self._results if r.candidate == cand for t in r.trials if t.q == q), None)
+        if sampled is not None:
+            used.update(sample_vmaf=round(sampled.score.mean, 2), sample_p1=round(sampled.score.p1, 2))
+        return used
 
     def _file_slopes(self, cand: Candidate, q: float) -> tuple[float, float, float]:
         """What one step of q changes on this file, from its own sample trials near q: mean, 1% low, and size (as a share)."""
