@@ -57,7 +57,7 @@ Decided after a run in which the encoder was idle for a third of the time while 
   is full, and encoding pauses when temporary space runs low.
 - Verification scales with the file's length (0.8.0, after a 4K 60 frames-per-second film took over
   three hours to score): every frame under ten minutes, otherwise the widest of every 12th, 6th or 3rd
-  frame that still scores 10,000 frames, with a denser second pass on a close result. "Every frame" for
+  frame that still scores 5,000 frames (10,000 until 0.11.0), with a denser second pass on a close result. "Every frame" for
   every file stays a choice; "every 3rd" and "every 5th" as fixed choices were removed. Since 0.9.0, on
   the owner's approval of the analysis of five every-frame runs: the second pass follows only within
   0.2 of a limit, and a result at every 3rd frame that scored 10,000 frames or more is final.
@@ -79,7 +79,9 @@ Decided after a run in which the encoder was idle for a third of the time while 
 - Manual queue, watch folders and scheduled scans.
 - Existing files are examined to see whether a re-encode would save space at the same quality. Every
   analyzed file is recorded so nothing is analyzed twice (no loops).
-- Space saved is tracked. A Statistics page shows totals and breakdowns and has a reset.
+- Space saved is tracked. A Statistics page shows totals and breakdowns and has a reset. Since 0.11.0
+  it opens on rings for the whole library in the layout the owner picked ("more like tdarr"), for all
+  folders or one, by files or by size.
 - The Library browser can filter a folder's entries by name (the current folder only).
 - The program learns from its own finished files (where the quality search ended for similar sources)
   and uses that as the starting point for new files. This works inside the program with no outside

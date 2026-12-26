@@ -8,32 +8,40 @@ pytest -q
 ```
 
 Needs an ffmpeg with libx265 and libvmaf first on `PATH` (a current static BtbN GPL build works; the
-ffmpeg 6.1 packaged by Debian and Ubuntu gives wrong VMAF results). The full suite takes about 20 to 30
-minutes on a few CPU cores because it encodes and measures real synthetic video. No GPU is needed. The
-audio tests also need ffmpeg's libopus and the `zimtohrli` package from the requirements.
+ffmpeg 6.1 packaged by Debian and Ubuntu gives wrong VMAF results), or the image's layout through
+`VC_FFMPEG`, `VC_FFPROBE` and `VC_FFMPEG_VMAF`. The full suite takes about 20 to 30 minutes on a few CPU
+cores because it encodes and measures real synthetic video. No GPU is needed. The audio tests also need
+ffmpeg's libopus and the `zimtohrli` package from the requirements.
 
-### The ffmpeg build the checks use
+### The ffmpeg builds the checks use
 
-CI downloads one dated static build and verifies its checksum (`.github/workflows/build.yml`). Until
-0.9.0 it took the newest build on every run. On 2026-12-25 that build moved x265 from 4.3 to 4.4, and
-one test failed although no code had changed: at the same quality level the new encoder wrote a file
-40% smaller on the noisy test clip, and the two sample methods, which had agreed within 1%, were 6%
-apart (`tests/test_sample_methods.py`, limit 3%). The same code passes with the build of 2026-12-20.
+Since 0.11.0 CI runs with the two builds of the image (`.github/workflows/build.yml`), each fetched by
+a fixed address and checked against a checksum:
 
-What this means and what is open:
+- Encoding and probing (`VC_FFMPEG`, `VC_FFPROBE`): the Jellyfin portable build 8.1.3-2 (x265 4.3), the
+  version the image installed when 0.11.0 was built. Its project keeps its releases.
+- Scoring and the audio check (`VC_FFMPEG_VMAF`): a static BtbN build with libvmaf, the last build of
+  November 2026. That publisher deletes daily builds after about two weeks and keeps the last build of
+  each month (seen on 2026-12-25: monthly builds back to September 2025).
 
-- The image is not affected. It encodes with the Jellyfin build (x265 4.3 in 8.1.3) and uses the static
-  build only for libvmaf. The Dockerfile still takes the newest static build.
-- The suite was also run with the Jellyfin portable build 8.1.3 for encoding and probing and the static
-  build for libvmaf, as the image is set up: 346 of 354 pass. Six of the 8 that differ are audio tests.
-  For the four in `tests/test_audio_precheck.py` the cause is confirmed: their test tone comes out as
-  a FLAC track of 126 kb/s from one build and 99 kb/s from the other, either side of the "already
-  small" threshold of the audio plan, so the track is copied instead of converted. The two audio tests
-  in `tests/test_pipeline.py` build the same kind of file. `tests/test_health.py` (the timestamp
-  fault) and `tests/test_unlabelled_wide_colour.py` (the real file) have not been looked into. Moving
-  the checks to that build is in docs/backlog.md.
-- Before a newer x265 reaches the image, the CPU encoder's sample predictions need a look: the test
-  above says a sample encoded on its own and the same sample inside one run no longer agree.
+Why: until 0.9.0 CI took the newest static build on every run and encoded with it. On 2026-12-25 that
+build moved x265 from 4.3 to 4.4 and one test failed although no code had changed
+(`tests/test_sample_methods.py`: the two sample methods, which had agreed within 1%, were 6% apart).
+0.9.0 and 0.10.0 were pinned to a daily build that expires in early January 2027.
+
+What the move showed, because the suite had never run on the image's own encoder build:
+
+- Two faults that exist only with the Jellyfin build, fixed in 0.11.0 (CHANGELOG): the picture-time
+  option also reached the audio encoder, and ffprobe lists the streams of a transport stream twice.
+- Three test files needed their generated sources changed to hold under both builds: the FLAC test
+  tone (compression level 0, so it is clearly above the 120 kb/s rule of the audio plan under both),
+  and colour labels given through the encoder's own options. No expectation was loosened.
+
+To move either build, change address and checksum in the workflow and run the whole suite. The image
+itself still installs the newest `jellyfin-ffmpeg8` package and the newest static build at build time
+(Dockerfile), so the image can be ahead of the checks: compare the version line in the image job's log
+with the workflow when a check and the server disagree. Before x265 4.4 reaches the image, the CPU
+encoder's sample predictions need a look (the test above).
 
 | File | Covers | Time |
 |---|---|---|
@@ -60,7 +68,7 @@ What this means and what is open:
 | `tests/test_audio_precheck.py` | Re-encoded audio measured before the encode, confirmed by its packets after it, rejected before the encode, measured on the output when the packets cannot be compared | minutes |
 | `tests/test_blocked_tracks.py` | A track Matroska cannot hold is named; skip, convert to FLAC, leave out; nothing changes without the setting | minutes |
 | `tests/test_variable_frame_rate.py` | A source labelled 60 and averaging 48 frames per second converts and is held to frame count and duration | about a minute |
-| `tests/test_margin_and_extra_samples.py` | Samples that miss only the margin; 25 more samples before a long encode and what they change | seconds |
+| `tests/test_margin_and_extra_samples.py` | Samples that miss only the margin; 25 more samples before a long encode and what they change; the early end when the predicted saving is already below the minimum, for conversions and not for tests | seconds |
 | `tests/test_handled_warnings.py` | Which warnings reach the Issues list and which stay on the job | seconds |
 | `tests/test_step_load.py` | Average load per step, the step record, the processor in the export | seconds |
 | `tests/test_nvenc_preset.py` | p5 as default, the preset choice, older settings files | seconds |
@@ -78,6 +86,9 @@ What this means and what is open:
 | `tests/test_player_files.py` | Which jobs can be played and the reason where not: output folder, replaced with and without a backup, tests, changed, missing and outside files, links | seconds |
 | `tests/test_player_routes.py` | The player's routes: roles, answers without paths, numbers out of range, the take-over, tool errors without file names in a redacted log; with a real server: the ffmpeg process ends after a disconnect, an unread stream, a second open and at shutdown | about a minute |
 | `tests/test_waiting_status.py` | A file standing in line is recorded as waiting and the list views are told: first encode, another attempt after a quality miss, waiting to be verified | seconds |
+| `tests/test_library_rings.py` | The rings of the Statistics page: parts add up, a folder and counting by size keep every name in its place, four names and "Other", resolutions in order, unreadable files apart, a file's state from the record and the queue | seconds |
+| `tests/test_library_scan.py` | The library scan: every media folder, the scan time after a restart, a missing or empty media folder keeps its files, the daily timing, a converted file read again, operators scan and viewers only read | seconds |
+| `tests/test_statistics_by_folder.py` | Statistics narrowed to a library folder, space saved by folder, and the upgrade of a database whose results have no path | seconds |
 | `tests/test_database_threads.py` | Rows read and written by several threads through the one connection are always whole; claiming a job while pages read | seconds |
 
 While changing code, run the fast files and the tests that failed; run everything before a release.
@@ -119,9 +130,11 @@ These have only been exercised on the owner's server or not at all. State them i
 | Verification progress in frames (0.9.0) | Stand-in program and one real spaced pass on a 30 fps clip on the CPU. Not seen on the GPU path (frames picked on the GPU report the same `frame=` counter) |
 | Audio check before the encode (0.7.0) | Opus and FLAC from synthetic audio on the CPU. Whether the packet listings agree on real multichannel tracks, and with GPU decoding of the video in the same command, is untested; a mismatch falls back to measuring the output |
 | NVENC preset p5 as default (0.7.0) | Measured on one whole 1080p file and on samples of 11 files (preset set by an imported settings file). 2160p speed and AV1 untested |
-| More samples before a long encode (0.7.0) | Tested with fixed scores only; never run on a real long file |
-| Frame times kept (0.10.0) | CPU encoders and generated clips whose frame rate changes. Not run with NVENC, Quick Sync or VAAPI: the option acts before the encoder, so the same result is expected, and the "frame times" check of the first real conversion shows it. Real variable frame rate sources not rerun |
-| Side-by-side player (0.10.0) | Automated tests with small generated files on the CPU path, and a browser check in headless Chromium (open, moments, frame steps, divider, playing, sound switch, 1:1, seeker, leaving). Never run: the GPU path and its self-test, real 2160p files (start time, speed, the time to an exact frame), playing beside running jobs, Safari and Firefox, full screen, a reverse proxy or tunnel in between, a second window taking over in a real browser |
+| More samples before a long encode (0.7.0), early end (0.11.0) | The step ran on real long files in the 0.7.0 and 0.10.0 runs. The early end of 0.11.0 is tested with fixed scores only |
+| Frame times kept (0.10.0) | Confirmed with NVENC on the RTX 3050 (0.10.0, 24 files): every file passed, largest difference 0.5 ms, and 0.04 ms on an MP4 that averages 24.951 frames per second. A source without a packet listing (an AVI) says "not measured". Quick Sync and VAAPI not run. A file whose frame rate changes strongly has not been run on the GPU. The 0.11.0 form of the option (`:v`) is tested on the CPU |
+| Side-by-side player (0.10.0) | Automated tests with small generated files on the CPU path, and browser checks in headless Chromium. On the owner's server (0.10.0): it starts and plays 1080p files, and the log shows its streams on the GPU. Not confirmed: 2160p files (start time, speed, the time to an exact frame), playing beside running jobs, Safari, Firefox, touch screens, a reverse proxy. The seeker fix of 0.11.0 was checked in Chromium only |
+| Statistics rings and the library scan (0.11.0) | Automated tests with stand-in headers and a browser check with a made-up library of 2,400 files (dark, light, phone width). Not run on a real library: how long the first scan takes, the daily scan beside an encode, a media folder on a dataset that is not mounted |
+| 5,000 scored frames for the spacing (0.11.0) | The rule is tested with fixed scores. The figures behind it are from three of the owner's files on 0.10.0 (docs/tuning.md); no real run with the new rule yet |
 | Variable frame rate (0.7.0) | A generated file with every fifth frame missing, CPU decode. The real case (a 59.94 file averaging 55.47) has not been rerun |
 | Tracks Matroska cannot hold (0.7.0) | A generated FLV file with Nellymoser audio. The real AAC case (faulty extradata) has not been rerun; whether decoding such a track succeeds is unknown |
 | Load per step in the export (0.7.0) | CPU figures only here; GPU encoder and decoder figures come from the same readings as the dashboard and are untested in this record |

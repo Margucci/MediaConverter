@@ -127,9 +127,21 @@ Release checklist:
   outside the output folder. Folder names made from pasted text go through `testprofile.folder_name`.
 - Progress of a run whose output clock is not the file's own (scoring, spaced passes) is counted in
   frames: pass `frames=` to `tools.run_ffmpeg` / `quality.vmaf_frames`. Time over duration misleads there.
-- Every full encode carries `-fps_mode passthrough -enc_time_base demux`. Without the second, ffmpeg
+- Every full encode carries `-fps_mode passthrough -enc_time_base:v demux`. Without the second, ffmpeg
   rounds each picture's time to the labelled frame rate, which moves pictures in a variable frame rate
-  file. The "frame times" check in `_verify` holds this; do not remove either.
+  file. The "frame times" check in `_verify` holds this; do not remove either. Keep the `:v`: without it
+  the ffmpeg build in the image also gives the audio encoder the container's time base.
+- The checks run on the image's two ffmpeg builds (docs/testing.md). A difference between ffmpeg builds
+  is settled in the app when the app is at fault and in a test's generated source when only the source
+  differs; an expectation is never loosened for it.
+- A library scan forgets every catalog row it does not find. `catalog.scan_all` therefore leaves out a
+  media folder that is missing or lists no video file while rows of it are known; keep that guard in any
+  new caller of `testbench.scan`.
+- The Statistics page opens no video file: its rings are grouped from the catalog, the record of
+  analyzed files and the queue (`catalog.library`). Names and their order in a ring come from the whole
+  library, so a chosen folder never moves a name to another colour.
+- The short job record for lists (`api.summary`) must carry everything a list shows, `waiting` and
+  `waiting_attempt` included: a job standing in line keeps the status of the step it finished last.
 - The side-by-side player (`vc/compare.py`) starts ffmpeg only through `compare.Player`, under its own
   `tools.Work`, so the CPU limit applies and shutdown ends it. It never takes a slot in the job lines.
   Its routes take a job id and nothing else that names a file; the paths come from `compare.pair()`,

@@ -33,7 +33,8 @@ step. One process. Port 7645. Everything the program keeps is under the data fol
    configuration wins. When none reaches target plus margin, `_without_margin` takes the smallest
    trial that reaches the target itself and the floor. For a file of 30 minutes or more whose sample
    1% low is less than 2.0 above the floor, `_extra_samples` scores 25 further samples at the chosen
-   level and lowers it if they miss.
+   level and lowers it if they miss. A conversion ends there, original kept, when a round misses and the
+   saving predicted at that level is already below the minimum (every level that could pass is larger).
    A trial is one encoder process and one scoring process for all samples
    (`_trial_combined`: samples decoded, trimmed, joined with a forced keyframe at each join, piped from
    the encoding ffmpeg through `tools.run_encode_into_score` into the measuring ffmpeg). If the frame
@@ -55,8 +56,8 @@ step. One process. Port 7645. Everything the program keeps is under the data fol
    fingerprint from step 4 and measures the track on the output only when they differ. `_coverage`
    picks the frames to score: every frame for a file under ten minutes or when the setting says so,
    otherwise the widest spacing of `quality.SPACINGS` (12, 6, 3) that still scores `MIN_SCORED`
-   (10,000) frames. A result at every 6th or 12th frame within 0.2 of a limit is scored again at every
-   3rd frame. A result at every 3rd frame is final when it scored 10,000 frames or more; with fewer, one
+   (5,000) frames. A result at every 6th or 12th frame within 0.2 of a limit is scored again at every
+   3rd frame. A result at every 3rd frame is final when it scored `FINAL_SCORED` (10,000) frames or more; with fewer, one
    within 0.2 of a limit is scored again at every frame. At spacing 6 and 12 `quality.group_select` keeps groups of three neighbouring
    frames in a period of 97 frames (so the kept positions drift through any fixed cadence) and libvmaf
    scores the middle of each group (`n_subsample=3`); where the self-test passed the frames are picked
@@ -131,7 +132,8 @@ the handles (`Manager.pause`, `resume`, `paused_ids`); the routes are `POST /api
 | `cpu.py` | The CPU limit: which CPUs video work may use, the smaller set for scoring, the container quota |
 | `compare.py` | The side-by-side player: which two files a finished job can be played from, the paired stream and the exact stills, the one player and its processes |
 | `health.py` | Detects damaged sources, classifies the fault, repairs container faults by a verified remux |
-| `learn.py` | The outcomes table: statistics, learned starting point for the search, expected saving |
+| `learn.py` | The outcomes table: statistics (also narrowed to one library folder and grouped by folder), learned starting point for the search, expected saving |
+| `catalog.py` | The library as a whole for the Statistics page: the rings grouped from the stored catalog, the record and the queue; the library scan (daily and on request) with its guard for a missing media folder; one file's entry read again after a conversion |
 | `scanner.py` | Finds video files for manual adds and watch folders |
 | `telemetry.py` | System utilization history, CPU temperature from the host's sensors, job stage marks for the dashboard timeline |
 | `testbench.py` | Header scan kept in the database, trait combinations, the representative test set |
@@ -208,7 +210,8 @@ drops the video's source, which ends the server's process. Leaving the address c
   (`db.add_job(..., run=...)`), never beside a conversion of the same file. A profile's tests carry
   `test_profile`, `test_goal` and `test_run` in their options.
 - `ledger`: one row per analyzed file (path, size, modification time, outcome) so scans skip it next time.
-- `outcomes`: one compact row per finished file; the Statistics page and `learn.py` read only this.
+- `outcomes`: one compact row per finished file, with the file's path since 0.11.0 (empty on older rows, which count under the folder they were queued from); the Statistics page's figures and `learn.py` read only this.
+- The catalog (`db.catalog`, filled by `testbench.scan`): one row per video file with the traits read from its header. The Test bench picks its sets from it and the Statistics rings are grouped from it (`catalog.library`). `catalog.scan_all` lists every media folder; the Test bench's own scan lists the folders chosen there. The time of the last library scan is the meta value `library_scanned_at`.
 - `catalog`: what a Test bench scan read from each file's header, reused while size and time are unchanged.
 - `issues`: one row per file and kind (`UNIQUE(path, kind)`), with the message, figures, job and version.
   Recording the same kind again refreshes and reopens it. A job that ends "done" closes the entries
