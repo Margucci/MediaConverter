@@ -401,6 +401,18 @@ function jobTable(jobs, settings, history) {
     h("tbody", {}, rows)));
 }
 
+// Standing warnings at the top of the Queue page. They stay for as long as their cause does.
+function queueNotices(st) {
+  const s = st.settings, out = [];
+  if (s.output_mode === "replace" && !String(s.backup_dir || "").trim()) {
+    out.push(h("div", { class: "st bad notice", role: "alert" },
+      h("b", {}, "Originals are deleted, not kept. "),
+      "Output handling is \"Replace original\" and no backup folder is set, so each original is deleted once its new file has passed all checks. ",
+      h("a", { href: "#settings/files" }, "Set a backup folder in Settings"), " to keep them."));
+  }
+  return out;
+}
+
 function viewQueue() {
   const st = state.status;
   if (!st) return [h("div", { class: "panel empty" }, "Connecting…")];
@@ -414,6 +426,7 @@ function viewQueue() {
   const line = linePanel(active.filter((job) => job.detail.waiting));
   if (line) programs.push(line);
   return [
+    ...queueNotices(st),
     h("div", { class: "row" }, h("div", { style: "flex:3 1 560px;min-width:0;display:flex;flex-direction:column;gap:14px" }, programs), sidePanel(st)),
     h("section", { class: "panel block" },
       h("div", { class: "between" },

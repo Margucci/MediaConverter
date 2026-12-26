@@ -421,3 +421,7 @@ details.fold[open]{padding-bottom:12px}
   .fpanel{overflow-x:hidden}
 }
 .warnline{color:var(--bad);font-weight:600;margin:10px 0}
+
+/* A standing warning above a page: stays while its cause does */
+.notice{padding:10px 14px;border:1px solid currentColor;border-radius:6px;background:var(--panel);line-height:1.5}
+.notice a{color:inherit;text-decoration:underline}
