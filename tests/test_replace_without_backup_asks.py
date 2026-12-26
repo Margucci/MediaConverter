@@ -40,7 +40,10 @@ def test_clearing_the_backup_folder_in_replace_mode_is_refused_until_confirmed(a
     assert app.get("/api/settings").json()["backup_dir"] == ""
 
 
-def test_other_saves_are_not_asked_about(app):
+def test_other_saves_are_not_asked_about(app, tmp_path):
+    # An output folder the test may write to: the default one cannot be created on every machine,
+    # and the switch back to output-folder mode below checks it.
+    assert app.put("/api/settings", json={"output_dir": str(tmp_path / "out")}).status_code == 200
     # Already deleting originals (confirmed once): later saves of other settings go through.
     assert app.put("/api/settings", json={"output_mode": "replace", "confirm_no_backup": True}).status_code == 200
     assert app.put("/api/settings", json={"vmaf_target": 95}).status_code == 200
