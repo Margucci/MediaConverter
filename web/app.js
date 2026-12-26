@@ -4,7 +4,9 @@
 
 const $ = (sel) => document.querySelector(sel);
 const main = $("#main");
-const state = { me: null, view: "queue", status: null, jobs: [], browsePath: "", selected: new Set(), timer: null,
+const state = { me: null, view: "queue", status: null, jobs: [], jobsTotal: 0, pageAt: { queue: 0, history: 0 },
+  pageSize: [10, 25, 50, 100, 150, 200].includes(Number(localStorage.getItem("vc-page-size"))) ? Number(localStorage.getItem("vc-page-size")) : 50,
+  browsePath: "", selected: new Set(), timer: null,
   filter: "", sysRange: localStorage.getItem("vc-range") || "2m", sysHistory: null, sysHover: null, chartW: 0, stats: null, statsDays: 30, statsAt: 0, statsFolder: "", statsBy: "files", statsOpen: {}, tb: { paths: [], count: 50, share: 0, codec: "hevc", plan: null, planFor: "", seed: null } };
 
 // ---------- helpers ----------
@@ -410,13 +412,45 @@ function viewQueue() {
     h("div", { class: "row" }, h("div", { style: "flex:3 1 560px;min-width:0;display:flex;flex-direction:column;gap:14px" }, programs), sidePanel(st)),
     h("section", { class: "panel block" },
       h("div", { class: "between" },
-        h("span", { class: "label" }, `Rundown · ${state.jobs.length} item${state.jobs.length === 1 ? "" : "s"}`),
+        h("span", { class: "label" }, `Rundown · ${state.jobsTotal.toLocaleString()} item${state.jobsTotal === 1 ? "" : "s"}`),
         h("div", { class: "actions" },
           h("button", { need: "operator", class: "quiet", onclick: guard(() => api("/settings", "PUT", { paused: !st.settings.paused }).then(refresh)) }, st.settings.paused ? "Resume queue" : "Pause queue"),
           h("button", { need: "operator", class: "quiet", onclick: guard(() => api("/jobs/clear?which=queued", "POST").then(refresh)) }, "Clear waiting"),
           h("button", { need: "operator", onclick: () => { location.hash = "library"; } }, "+ Add files or folders"))),
-      jobTable(state.jobs, st.settings, false)),
+      jobTable(state.jobs, st.settings, false), pager("queue")),
   ];
+}
+
+// Pages of a job list. The list can hold thousands of files (a watch folder on a whole library), so the server
+// sends one page and the total; the 2-second refresh fetches only the page on screen. The page size is remembered
+// in this browser.
+const PAGE_SIZES = [10, 25, 50, 100, 150, 200];
+const jobsUrl = (view) => `/jobs?view=${view}&paged=1&limit=${state.pageSize}&offset=${(state.pageAt[view] || 0) * state.pageSize}`;
+async function loadJobs(view) {
+  let found = await api(jobsUrl(view));
+  const last = Math.max(0, Math.ceil(found.total / state.pageSize) - 1);
+  if ((state.pageAt[view] || 0) > last) { state.pageAt[view] = last; found = await api(jobsUrl(view)); }   // the list got shorter
+  state.jobs = found.items; state.jobsTotal = found.total;
+}
+function pager(view) {
+  const total = state.jobsTotal, size = state.pageSize, at = state.pageAt[view] || 0, pages = Math.max(1, Math.ceil(total / size));
+  if (total <= PAGE_SIZES[0]) return null;   // fits on the smallest page: no controls
+  const go = guard(async (to) => { state.pageAt[view] = Math.max(0, Math.min(pages - 1, to)); await loadJobs(view); render(); });
+  const btn = (label, name, to, off) => h("button", { type: "button", class: "quiet small", "aria-label": name, disabled: off, onclick: () => go(to) }, label);
+  const first = at * size + 1, lastShown = Math.min(total, (at + 1) * size);
+  return h("nav", { class: "pager", "aria-label": "Pages of this list" },
+    h("span", { class: "msg" }, `${first.toLocaleString()} to ${lastShown.toLocaleString()} of ${total.toLocaleString()}`),
+    h("div", { class: "actions" },
+      btn("« First", "First page", 0, at === 0), btn("‹ Previous", "Previous page", at - 1, at === 0),
+      h("span", { class: "mono", "aria-current": "page" }, `Page ${(at + 1).toLocaleString()} of ${pages.toLocaleString()}`),
+      btn("Next ›", "Next page", at + 1, at >= pages - 1), btn("Last »", "Last page", pages - 1, at >= pages - 1)),
+    h("label", { class: "msg persize" }, "Per page ",
+      h("select", { onchange: guard(async (e) => {
+        const firstRow = at * state.pageSize;   // keep the first row on screen in view at the new size
+        state.pageSize = Number(e.target.value); localStorage.setItem("vc-page-size", state.pageSize);
+        state.pageAt[view] = Math.floor(firstRow / state.pageSize);
+        e.target.blur(); await loadJobs(view); render();
+      }) }, PAGE_SIZES.map((n) => h("option", { value: n, selected: n === size }, n)))));
 }
 
 // ---------- history ----------
@@ -440,9 +474,9 @@ function savingsPanel() {
 function viewHistory() {
   const st = state.status;
   return [savingsPanel(), h("section", { class: "panel block" },
-    h("div", { class: "between" }, h("span", { class: "label" }, `History · ${state.jobs.length} shown`),
+    h("div", { class: "between" }, h("span", { class: "label" }, `History · ${state.jobsTotal.toLocaleString()} entr${state.jobsTotal === 1 ? "y" : "ies"}`),
       h("button", { need: "operator", class: "quiet", onclick: guard(() => api("/jobs/clear?which=history", "POST").then(refresh)) }, "Clear history")),
-    jobTable(state.jobs, st ? st.settings : null, true))];
+    jobTable(state.jobs, st ? st.settings : null, true), pager("history"))];
 }
 
 // ---------- test bench ----------
@@ -2063,7 +2097,7 @@ async function refresh() {
   const first = !state.status;
   try {
     state.status = await api("/status");
-    if (state.view === "queue" || state.view === "history") state.jobs = await api("/jobs?view=" + state.view);
+    if (state.view === "queue" || state.view === "history") await loadJobs(state.view);
     if (state.view === "queue" && state.sysRange !== "2m") state.sysHistory = await api("/system/history?range=" + state.sysRange);
     if (state.view === "history") state.savings = await api("/savings");
     if (state.view === "tests") state.tests = await api("/tests");
@@ -2083,7 +2117,7 @@ function route() {
   state.view = VIEWS[view] ? view : "queue";
   if (state.view === "compare") state.compareId = Number(page) || 0;
   if (state.view === "settings") state.settingsPage = page || "common";   // each settings page has its own address, so a reload keeps it
-  state.jobs = [];
+  state.jobs = []; state.jobsTotal = 0;
   if (state.view === "watch") state.watches = null;
   if (state.view === "stats") state.statsAt = 0;
   if (state.view === "issues") state.issues = null;

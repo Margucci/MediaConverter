@@ -351,12 +351,23 @@ def system_history(range: str = "2m"):
 
 
 @app.get("/api/jobs")
-def jobs(view: str = "queue", limit: int = 200, offset: int = 0):
+def jobs(view: str = "queue", limit: int = 200, offset: int = 0, paged: bool = False):
+    """One page of a job list, in the order the list is shown.
+
+    With `paged` the answer is {"items", "total", "limit", "offset"}, so the page can show how many
+    there are and fetch only the page on screen (a watch folder can queue thousands of files).
+    Without it, the items alone as before.
+    """
+    limit, offset = max(1, min(limit, 1000)), max(0, offset)
     if view == "tests":
-        return [summary(j) for j in db.list_jobs(None, min(limit, 1000), offset, kind="test")]
-    statuses = {"queue": ["queued", *ACTIVE], "history": list(FINISHED), "all": None}.get(view)
-    return [summary(j) for j in db.list_jobs(statuses, min(limit, 1000), offset, kind=("convert", "check") if view == "history" else None,
-                                             order=db.settings()["queue_order"])]
+        statuses, kind = None, "test"
+    else:
+        statuses = {"queue": ["queued", *ACTIVE], "history": list(FINISHED), "all": None}.get(view)
+        kind = ("convert", "check") if view == "history" else None
+    items = [summary(j) for j in db.list_jobs(statuses, limit, offset, kind=kind, order="added" if view == "tests" else db.settings()["queue_order"])]
+    if not paged:
+        return items
+    return {"items": items, "total": db.count_jobs(statuses, kind), "limit": limit, "offset": offset}
 
 
 @app.get("/api/jobs/{job_id}")

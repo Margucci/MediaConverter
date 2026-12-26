@@ -347,3 +347,8 @@ details.fold[open]{padding-bottom:12px}
 .folds{padding:0}
 .folds .fold:first-child{border-top:0}
 .behind{padding:10px 0 4px}
+
+/* Pages of a job list: where the page is, the steps, and how many rows a page holds. */
+.pager{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px 16px;padding:12px}
+.pager .actions{align-items:center;flex-wrap:wrap}
+.pager .persize{display:flex;align-items:center;gap:8px}.pager select{min-height:32px;width:auto}
