@@ -54,6 +54,7 @@ def test_a_database_from_before_the_path_column_is_upgraded_and_its_results_stil
     outcome(first, "", 100, root=ROOT)
     first._conn.close()
     raw = sqlite3.connect(first.path)
+    raw.execute("DROP INDEX IF EXISTS outcomes_path")       # the index on that column came with 0.12.0
     raw.execute("ALTER TABLE outcomes DROP COLUMN path")    # what an installation of 0.10.0 has on disk
     raw.commit()
     assert "path" not in {r[1] for r in raw.execute("PRAGMA table_info(outcomes)")}

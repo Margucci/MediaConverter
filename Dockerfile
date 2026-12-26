@@ -38,6 +38,7 @@ ENV VC_FFMPEG=/usr/lib/jellyfin-ffmpeg/ffmpeg \
     VC_FFMPEG_VMAF=/opt/vmaf/ffmpeg \
     VC_DATA_DIR=/config \
     VC_MEDIA_ROOTS=/media \
+    VC_CONTAINER=1 \
     VC_PORT=7645 \
     NVIDIA_VISIBLE_DEVICES=all \
     NVIDIA_DRIVER_CAPABILITIES=compute,video,utility \

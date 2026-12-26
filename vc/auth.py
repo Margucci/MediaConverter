@@ -434,7 +434,7 @@ def required_role(method: str, path: str) -> str:
         return "operator"  # the side-by-side player starts video work, also where it only reads (GET)
     if method in ("GET", "HEAD", "OPTIONS"):
         # The log bundle names who signed in from where, and whatever was typed into the user name box.
-        return "admin" if path.startswith(("/api/users", "/api/export/logs")) else "viewer"
+        return "admin" if path.startswith(("/api/users", "/api/export/logs", "/api/folders")) else "viewer"
     if path.startswith("/api/watch/") and path.endswith("/scan"):
         return "operator"
     if any(path == p or path.startswith(p + "/") for p in ADMIN_PREFIXES):

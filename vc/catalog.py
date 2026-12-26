@@ -89,19 +89,32 @@ def summary(db, folder: str = "") -> dict:
 
     The grouping is kept for a minute: the page asks every 15 seconds and a library has thousands of rows.
     """
-    roots = list(config.MEDIA_ROOTS)
-    now = time.time()
-    with _lock:
-        kept = _cache.get(folder)
-        if kept and now - kept[0] < CACHE_SECONDS:
-            found = kept[1]
-        else:
-            found = library(db.catalog(roots), db.ledger_outcomes(), db.waiting_paths(), roots, folder)
-            _cache[folder] = (now, found)
+    found = shared(db, "rings\x00" + folder, lambda data: library(
+        data["rows"], {path: entry["outcome"] for path, entry in data["ledger"].items()}, data["waiting"], data["roots"], folder))
     scan = testbench.state()
     return {**found, "folder": folder, "scanned_at": db.meta("library_scanned_at", 0.0), "left_out": int(db.meta("library_scan_left_out", 0) or 0),
+            "scan_seconds": float(db.meta("library_scan_seconds", 0.0) or 0.0),
             "scan": {"running": bool(scan["running"]), "message": scan["message"] if scan["running"] else "",
                      "probed": scan["probed"], "pool": scan["pool"]}}
+
+
+def shared(db, name: str, build):
+    """A value worked out from the stored library, kept for a minute together with what it was worked out from.
+
+    The rings and the file list behind them (vc/files.py) both come from here, from one reading of
+    the catalog, the record of analyzed files and the waiting jobs. A slice and the list it opens
+    therefore always show the same count. `build` is given {"rows", "ledger", "waiting", "roots"}.
+    """
+    now = time.time()
+    with _lock:
+        data = _cache.get("data")
+        if not data or now - data["at"] >= CACHE_SECONDS:
+            roots = list(config.MEDIA_ROOTS)
+            data = _cache["data"] = {"at": now, "rows": db.catalog(roots), "ledger": db.ledger_rows(), "waiting": db.waiting_paths(),
+                                     "roots": roots, "made": {}}
+        if name not in data["made"]:
+            data["made"][name] = build(data)
+        return data["made"][name]
 
 
 def forget_cache() -> None:
@@ -112,7 +125,7 @@ def forget_cache() -> None:
 def _folders(db) -> tuple[list[str], list[str]]:
     usable, left_out = [], []
     for root in config.MEDIA_ROOTS:
-        if os.path.isdir(root) and next(iter(scanner.video_files(root)), None) is not None:
+        if os.path.isdir(root) and next(iter(scanner.video_files(root, leave_out=scanner.kept_out(db))), None) is not None:
             usable.append(root)
         elif db.catalog([root]):
             left_out.append(root)
@@ -137,14 +150,25 @@ def scan_all(db) -> bool:
     for root in left_out:
         log.warning("Library scan: %s is missing or lists no video file although files of it are known; "
                     "it was left out and its files stay known", quote(root))
+    began = time.time()
     if folders:
         testbench.scan(db, folders)
         if testbench.state()["message"].startswith("Scan failed"):
+            log.warning("Library scan failed after %s", _took(time.time() - began))
             return True
+    took, found = time.time() - began, testbench.state()
     db.set_meta("library_scanned_at", time.time())
     db.set_meta("library_scan_left_out", len(left_out))
+    db.set_meta("library_scan_seconds", round(took, 1))
+    log.info("Library scan finished in %s: %d video file(s) in %d media folder(s), %d header(s) read now", _took(took),
+             found["files"] if folders else 0, len(folders), found["pool"] if folders else 0)
     forget_cache()
     return True
+
+
+def _took(seconds: float) -> str:
+    seconds = int(round(seconds))
+    return f"{seconds} s" if seconds < 60 else f"{seconds // 60} min {seconds % 60} s" if seconds < 3600 else f"{seconds // 3600} h {seconds % 3600 // 60} min"
 
 
 def start_scan(db) -> bool:

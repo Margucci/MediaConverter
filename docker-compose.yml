@@ -16,7 +16,7 @@ services:
     volumes:
       - /mnt/POOL/apps/mediaconverter:/config   # database and temporary samples
       - /mnt/POOL/media:/media                  # library (read-write is needed for replace mode)
-      - /mnt/POOL/converted:/output             # used while output handling is "Write to output folder"
+      - /mnt/POOL/converted:/output             # outputs in "Write to output folder" mode; a folder below it can hold the backups of originals in replace mode
     # NVIDIA GPU
     deploy:
       resources:

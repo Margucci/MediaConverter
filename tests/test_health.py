@@ -90,6 +90,8 @@ def _database(files, tmp_path, monkeypatch, **settings):
     monkeypatch.setattr(config, "MEDIA_ROOTS", [str(files.parent)])
     db = Database()
     db.update_settings({"search_depth": "fast", "sample_seconds": 3, "hardware": "cpu", "output_dir": str(tmp_path / "out"), **settings})
+    if db.settings()["backup_dir"]:
+        os.makedirs(db.settings()["backup_dir"], exist_ok=True)  # the app moves originals only into a backup folder that exists (0.12.0)
     return db
 
 
@@ -103,7 +105,8 @@ def test_a_timestamp_fault_is_found_and_a_repair_that_does_not_cure_it_is_thrown
     job = db.get_job(job_id)
     report = job["detail"]["health"]
     assert job["status"] == "done" and report["verdict"] == "repairable" and not report["damage"], job["message"]
-    assert "non monotonically increasing dts" in report["timestamps"][0]["message"]
+    # Findings are listed by where in the file they were met; two met at the same place come in the order ffmpeg wrote them.
+    assert any("non monotonically increasing dts" in found["message"] for found in report["timestamps"]), report["timestamps"]
     # Rewriting this file does not put its audio timestamps in order, the second check says so, and nothing is kept.
     failed = [c["name"] for c in job["detail"]["checks"] if not c["ok"]]
     assert failed == ["Second check"] and "did not pass its checks (Second check); original kept" in job["message"]
@@ -140,7 +143,7 @@ def test_a_repair_that_passes_every_check_takes_the_files_place(files, tmp_path,
     assert (tmp_path / "backup" / "Show" / "episode.mp4").read_bytes() == original, "and the original goes to the backup folder"
     assert probe(str(replaced)).converted_by == "", "a repair is not a conversion: the file can still be converted later"
     assert db.ledger_stats() == {} and db.stats()["converted"] == 0
-    assert learn.statistics(db)["health"] == {"checked": 1, "verdicts": [{"verdict": "repaired", "files": 1}], "damaged_in_conversion": 0}
+    assert learn.statistics(db)["health"] == {"checked": 1, "verdicts": [{"verdict": "repaired", "files": 1}], "damaged_in_conversion": 0, "without_name": 0}
 
 
 def test_a_damaged_source_is_not_converted_unless_asked(files, tmp_path, monkeypatch):
@@ -148,13 +151,24 @@ def test_a_damaged_source_is_not_converted_unless_asked(files, tmp_path, monkeyp
     from vc.pipeline import HealthCheck, Pipeline
     db = _database(files, tmp_path, monkeypatch)
     src = files / "damaged.mkv"
+    # The default since 0.12.0 (Quick check before converting) finds the damage before the search starts.
+    assert db.settings()["source_check"] == "quick"
     job_id = db.add_job(str(src), root=str(files.parent))
+    Pipeline(db, db.claim_next(), db.settings(), threading.Event()).run()
+    job = db.get_job(job_id)
+    assert job["status"] == "skipped" and job["message"].startswith("Source is damaged; original kept"), job["message"]
+    assert job["detail"]["health"]["verdict"] == "damaged" and "source_health" not in job["detail"] and "search" not in job["detail"]
+    assert not os.path.exists(tmp_path / "out" / "Show" / "damaged.mkv") and not list((tmp_path / "out").rglob("*.vcpart"))
+    assert learn.statistics(db)["health"]["damaged_in_conversion"] == 1
+    # With the check switched off, the decoder still notices the damage during the conversion.
+    db.update_settings({"source_check": "off"})
+    job_id = db.add_job(str(src), root=str(files.parent), force=True)   # the first run recorded the file as analyzed
     Pipeline(db, db.claim_next(), db.settings(), threading.Event()).run()
     job = db.get_job(job_id)
     assert job["status"] == "skipped" and job["message"].startswith("Source is damaged; original kept"), job["message"]
     assert job["detail"]["source_health"]["verdict"] == "damaged" and job["detail"]["source_health"]["decoder"] == "software"
     assert not os.path.exists(tmp_path / "out" / "Show" / "damaged.mkv") and not list((tmp_path / "out").rglob("*.vcpart"))
-    assert learn.statistics(db)["health"]["damaged_in_conversion"] == 1
+    assert learn.statistics(db)["health"]["damaged_in_conversion"] == 2   # one for each of the two runs above
     # A repair is never attempted on damaged data, even when asked for.
     check = db.add_job(str(src), root=str(files.parent), options={"check_repair": True}, kind="check")
     HealthCheck(db, db.claim_next(), db.settings(), threading.Event()).run()

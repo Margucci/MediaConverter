@@ -169,6 +169,30 @@ Release checklist:
 - Time a new step of a job with `Pipeline._step(name)`, so it appears in `detail.timing.steps` with its
   load figures. The analysis of exported runs depends on those records.
 - Nothing is ever left out of an output unless a setting the owner chose says so.
+- **Nothing the app writes may take the place of a file that is not the job's own.** Before a job
+  starts and again right before a file is moved into place, `Pipeline._check_places` checks the backup
+  or output folder (`vc/folders.py`) and that the output's name is free; a conflict fails the job with
+  the issue `name_conflict`. A backup's name comes from `folders.free_name`, never from a plain move
+  onto an existing path. A new code path that moves, replaces or deletes a file goes through these.
+- A fault of the setup (a folder that is missing or not on mounted storage) raises
+  `Failed(..., remember=False)`: the file is not written to the record of analyzed files, so it is
+  picked up again once the setup is right.
+- Folders the app creates are made with `folders.make(path, like)`, which copies mode and owner from
+  the matching library folder. Scans leave out the backup and output folders (`scanner.kept_out`): pass
+  it to any new walk over the library.
+- A change of settings that would start deleting originals (replace mode with an empty backup folder)
+  needs `confirm_no_backup` on `PUT /api/settings` (`api.deletes_originals`). Keep any new way of
+  writing those two settings behind the same check or a shown warning (the import's list of changes).
+- The file list (`vc/files.py`) and the Statistics rings read one shared reading of the library
+  (`catalog.shared`), so their counts agree; add a new count to that reading, not beside it. A file is
+  named by `files.key_of(path)`, looked up in the reading: no route under `/api/library/file/` takes a
+  path. Clear the reading with `catalog.forget_cache()` after a change that must show at once.
+- Lists that can grow with the library are read page by page (`GET /api/jobs?paged=1`,
+  `/api/library/files`). The page never fetches a whole list on its two-second refresh.
+- `dev_mode` only hides development tools on the page (Test bench tab, Import list). It is not a
+  permission: the routes behind them follow the roles as before.
+- A player request that a newer one has overtaken ends with `compare.OVERTAKEN` (409), without a
+  warning and without trying another way; only the newest request of a session may start processes.
 - All database access goes through `Database._exec`, which reads every row before it releases the
   connection's lock, or happens inside `with db._lock`. Never hand a live sqlite cursor to code that
   runs outside the lock: all threads share one connection and its statement cache.

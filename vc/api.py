@@ -15,7 +15,7 @@ from pydantic import BaseModel
 
 import threading
 
-from . import __version__, about, audio, audiocheck, auth, catalog, classify, compare, config, hardware, issues, learn, log, scanner, telemetry, testbench, testprofile, tools
+from . import __version__, about, audio, audiocheck, auth, catalog, classify, compare, config, files, folders, hardware, issues, learn, log, scanner, telemetry, testbench, testprofile, tools
 from .db import ACTIVE, FINISHED, Database
 from .probe import probe
 from .worker import Manager
@@ -339,7 +339,7 @@ def system(refresh: bool = False):
 def status():
     """Everything the dashboard polls, in one call."""
     system = sampler.snapshot()
-    return {"stats": db.stats(), "ledger": db.ledger_stats(), "gpus": system["gpus"], "system": system, "settings": db.settings(),
+    return {"stats": db.stats(), "ledger": db.ledger_stats(), "ledger_copies": db.ledger_copies(), "gpus": system["gpus"], "system": system, "settings": db.settings(),
             "issues": db.issue_count(),
             "active": [db.get_job(i) for i in manager.running_ids()], "paused": manager.paused_ids(), "time": time.time()}
 
@@ -351,12 +351,23 @@ def system_history(range: str = "2m"):
 
 
 @app.get("/api/jobs")
-def jobs(view: str = "queue", limit: int = 200, offset: int = 0):
+def jobs(view: str = "queue", limit: int = 200, offset: int = 0, paged: bool = False):
+    """One page of a job list, in the order the list is shown.
+
+    With `paged` the answer is {"items", "total", "limit", "offset"}, so the page can show how many
+    there are and fetch only the page on screen (a watch folder can queue thousands of files).
+    Without it, the items alone as before.
+    """
+    limit, offset = max(1, min(limit, 1000)), max(0, offset)
     if view == "tests":
-        return [summary(j) for j in db.list_jobs(None, min(limit, 1000), offset, kind="test")]
-    statuses = {"queue": ["queued", *ACTIVE], "history": list(FINISHED), "all": None}.get(view)
-    return [summary(j) for j in db.list_jobs(statuses, min(limit, 1000), offset, kind=("convert", "check") if view == "history" else None,
-                                             order=db.settings()["queue_order"])]
+        statuses, kind = None, "test"
+    else:
+        statuses = {"queue": ["queued", *ACTIVE], "history": list(FINISHED), "all": None}.get(view)
+        kind = ("convert", "check") if view == "history" else None
+    items = [summary(j) for j in db.list_jobs(statuses, limit, offset, kind=kind, order="added" if view == "tests" else db.settings()["queue_order"])]
+    if not paged:
+        return items
+    return {"items": items, "total": db.count_jobs(statuses, kind), "limit": limit, "offset": offset}
 
 
 @app.get("/api/jobs/{job_id}")
@@ -395,9 +406,12 @@ def player_start(job_id: int, session: str = "", t: float = 0.0):
 
 
 @app.get("/api/compare/{job_id}/stream")
-def player_stream(job_id: int, session: str = "", t: float = 0.0, back: float = 0.02, audio: int = -1):
-    """Both files from `t` on as one video: original in the upper half, optimized in the lower. Ends with the connection."""
-    body = compare.player.play(_played(job_id), db.settings(), session, t, back, audio if audio in (0, 1) else None)
+def player_stream(job_id: int, session: str = "", t: float = 0.0, back: float = 0.02, audio: int = -1, n: int = 0):
+    """Both files from `t` on as one video: original in the upper half, optimized in the lower. Ends with the connection.
+
+    `n` counts the page's stream requests, so that one arriving behind a newer one does not stop it.
+    """
+    body = compare.player.play(_played(job_id), db.settings(), session, t, back, audio if audio in (0, 1) else None, max(0, n))
     return StreamingResponse(body, media_type="video/mp4", headers={"Cache-Control": "no-store"})
 
 
@@ -637,6 +651,71 @@ def statistics(days: int = 30, folder: str = ""):
     return {**learn.statistics(db, max(1, min(days, 3650)), folder, list(config.MEDIA_ROOTS)), "library": catalog.summary(db, folder)}
 
 
+# The file list behind the Statistics rings. A file is named by a key from the list, never by a path: the key is
+# looked up in the same snapshot the rings are counted from (vc/files.py). Reading is open to every role, as the
+# History is; queuing work from a file's panel needs an operator, like every other way of queuing.
+@app.get("/api/library/files")
+def library_files(request: Request, sort: str = "name", down: int = 0, page: int = 1, size: int = files.PAGE):
+    """One page of the library files that fit the filters, with the count and size of all that fit."""
+    want = files.clean(dict(request.query_params))
+    found = files.listing(files.snapshot(db), want, sort, bool(down), page, size)
+    return {**found, "want": want, "scanned_at": db.meta("library_scanned_at", 0.0), "since": db.meta("stats_since", 0.0)}
+
+
+@app.get("/api/library/choices")
+def library_choices():
+    """What the list's filter menus offer."""
+    return {**files.choices(files.snapshot(db)), "folder": catalog.summary(db)["folders"], "status": list(files.STATES)}
+
+
+def _listed(key: str) -> dict:
+    found = files.snapshot(db)["by_key"].get(key) if isinstance(key, str) and len(key) == 24 else None
+    if not found:
+        raise HTTPException(404, "This file is no longer in the library list.")
+    return found
+
+
+@app.get("/api/library/file/{key}")
+def library_file(key: str):
+    """Everything on record about one file of the list."""
+    f = _listed(key)
+    info = files.information(db, f["path"])
+    settings = db.settings()
+    jobs = [{**summary(j), "detail": {**summary(j)["detail"], **{k: j["detail"][k] for k in ("search", "attempts") if k in j["detail"]}}} for j in info["jobs"]]
+    return {"file": {k: v for k, v in f.items() if k != "find"}, "scan": info["catalog"], "record": info["ledger"], "jobs": jobs, "results": info["results"],
+            "issues": [{**i, "label": issues.KINDS.get(i["kind"], i["kind"])} for i in info["issues"]],
+            "present": os.path.isfile(f["path"]),
+            "output": {"mode": settings["output_mode"], "backup": bool(settings["backup_dir"])}}
+
+
+class FileWork(BaseModel):
+    depth: str = "quick"   # for a health check: quick | thorough
+
+
+@app.post("/api/library/file/{key}/convert")
+def library_file_convert(key: str, request: Request):
+    """Queue a conversion of this file, also when it was analyzed before: the owner asked for it by name."""
+    f = _listed(key)
+    result = scanner.enqueue(db, checked(f["path"]), {}, force=True)
+    if not result["added"]:
+        raise HTTPException(409, "This file is already waiting or in work, or it is no longer there.")
+    catalog.forget_cache()
+    log.log.info("Queue request by %s from the file list: 1 file added", request.state.user["username"])
+    return {"added": 1, "mode": db.settings()["output_mode"]}
+
+
+@app.post("/api/library/file/{key}/check")
+def library_file_check(key: str, request: Request, body: FileWork | None = None):
+    """Queue a health check of this file. It reports and changes nothing."""
+    f = _listed(key)
+    depth = "thorough" if body and body.depth == "thorough" else "quick"
+    result = scanner.enqueue(db, checked(f["path"]), {"check_depth": depth, "check_repair": False}, force=True, kind="check")
+    if not result["added"]:
+        raise HTTPException(409, "This file is already waiting or in work, or it is no longer there.")
+    log.log.info("Health check request by %s from the file list: 1 file added", request.state.user["username"])
+    return {"added": 1, "depth": depth}
+
+
 @app.post("/api/statistics/scan")
 def statistics_scan():
     """List every media folder and read the header of each new or changed video file, in the background."""
@@ -661,10 +740,16 @@ def statistics_reset(what: str = "counters"):
 
 @app.post("/api/ledger/clear")
 def clear_ledger(outcome: str = ""):
-    """Forget analysis records so files are checked again. outcome: kept, failed, converted, or empty for all."""
-    if outcome not in ("", "kept", "failed", "converted"):
+    """Forget analysis records so files are checked again. outcome: kept, failed, converted, or empty for all.
+
+    "copies" forgets only the sources that were converted into the output folder and are themselves
+    unchanged: the files still to do after a switch from the output folder to replacing originals.
+    """
+    if outcome not in ("", "kept", "failed", "converted", "copies"):
         raise HTTPException(400, "unknown outcome")
-    return {"deleted": db.ledger_clear(outcome or None)}
+    deleted = db.ledger_forget_copies() if outcome == "copies" else db.ledger_clear(outcome or None)
+    catalog.forget_cache()  # the Conversions ring reads this record
+    return {"deleted": deleted}
 
 
 @app.post("/api/analyze")
@@ -705,15 +790,74 @@ def browse(path: str = ""):
     return {"path": real, "parent": parent, "entries": entries}
 
 
+@app.get("/api/folders")
+def pick_folder(path: str = "", use: str = "output"):
+    """The folder picker beside the Output folder and Backup folder settings. Admins only (see auth.required_role).
+
+    Lists folder names on the storage mounted into the container, so that a folder can be chosen
+    by clicking. `use` is "output" or "backup": the answer says why the folder shown cannot be
+    used for that, with the same check that runs when the setting is saved.
+    """
+    if use not in ("output", "backup") or not isinstance(path, str) or "\x00" in path or len(path) > 4096:
+        raise HTTPException(400, "not a usable request")
+    settings = db.settings()
+    roots = folders.storage_roots([settings.get("output_dir", ""), settings.get("backup_dir", "")])
+    if not path:
+        return {"path": "", "parent": None, "entries": [{"name": r, "path": r} for r in roots], "problem": "Open a folder to choose it."}
+    found = folders.listing(path, roots)
+    if found is None:
+        raise HTTPException(400, "That folder is not on the storage mounted into the container.")
+    what = "backup folder" if use == "backup" else "output folder"
+    return {**found, "problem": folders.problem(found["path"], what)}
+
+
 @app.get("/api/settings")
 def get_settings():
     return db.settings()
 
 
+def _folder_problem(stored: dict, changes: dict) -> str:
+    """Why the output or backup folder in `changes` cannot be saved; "" when nothing stands in the way.
+
+    A folder is checked when it is set or changed, and when the output handling is switched to the
+    mode that uses it. The same check runs again before every file (pipeline._check_places), since
+    a folder that was fine when saved can be gone later.
+    """
+    new = {**stored, **changes}
+    switched = "output_mode" in changes and changes["output_mode"] != stored.get("output_mode")
+    backup, output = str(new.get("backup_dir") or "").strip(), str(new.get("output_dir") or "").strip()
+    if backup and (backup != stored.get("backup_dir") or (switched and new.get("output_mode") == "replace")):
+        problem = folders.problem(backup, "backup folder")
+        if problem:
+            return problem
+    if output != stored.get("output_dir") or (switched and new.get("output_mode") == "directory"):
+        return folders.problem(output, "output folder", create=True)
+    return ""
+
+
+NO_BACKUP = ("Replace original with no backup folder deletes every original once its new file has passed all checks. "
+             "A deleted original cannot be brought back by the app.")
+
+
+def deletes_originals(stored: dict, new: dict) -> bool:
+    """True when `new` would start deleting originals where `stored` did not: replace mode with no backup folder."""
+    def deleting(s):
+        return s.get("output_mode") == "replace" and not str(s.get("backup_dir") or "").strip()
+    return deleting(new) and not deleting(stored)
+
+
 @app.put("/api/settings")
 def put_settings(changes: dict, request: Request):
+    # Not a setting: the page sends it once the person has confirmed that originals will be deleted.
+    confirmed = isinstance(changes, dict) and changes.pop("confirm_no_backup", False) is True
     if not auth.may_change_settings(request.state.user, set(changes)):
         raise HTTPException(403, f"Your role ({request.state.user['role']}) cannot change settings.")
+    stored = db.settings()
+    problem = _folder_problem(stored, changes)
+    if problem:
+        raise HTTPException(400, f"{problem} Nothing was saved.")
+    if not confirmed and deletes_originals(stored, {**stored, **changes}):
+        raise HTTPException(409, f"{NO_BACKUP} Nothing was saved: confirm it on the Settings page, or set a backup folder first.")
     try:
         saved = db.update_settings(changes)
     except KeyError as exc:
@@ -756,6 +900,9 @@ def import_settings(body: SettingsImport, request: Request):
         report = about.settings_import_plan(db, body.data)
     except ValueError as exc:
         raise HTTPException(400, str(exc))
+    stored = db.settings()
+    # Shown in the list of changes before anything is applied, so pressing Apply is the confirmation.
+    report["deletes_originals"] = deletes_originals(stored, {**stored, **{c["key"]: c["to"] for c in report["changes"]}})
     if not body.apply:
         return {**report, "applied": False}
     if report["changes"]:

@@ -224,6 +224,16 @@ from it.
 - Header frame figures can be wrong. 5 of 15 full-depth tests on 0.5.0 failed verification only because
   the header's frame count or rate disagreed with the video. Since 0.6.0 the decoded count is the reference.
 
+## Safety defaults
+
+Not tuned from measurements: chosen so that a new installation cannot lose an original by default.
+
+| Value | Where | Basis |
+|---|---|---|
+| Health check before converting: Quick (0.12.0; Off before) | setting `source_check` | GPU encoders do not report damaged video, so a damaged source could be converted and replaced. The owner's server already ran with Quick. The time it adds per file is not measured |
+| Replace original with no backup folder needs a confirmation (0.12.0) | `api.deletes_originals` | The owner's decision. Replace mode with an empty backup folder deletes each original after verification |
+| The backup folder must exist; the output folder may be created (0.12.0) | `folders.problem(..., create=)` | A backup folder that does not exist is most likely a dataset that is not mounted, and creating it would put the originals inside the container, where they are lost when it is recreated |
+
 ## HDR
 
 Not converted (owner's decision). On the 0.4.0 run, 2160p HDR10 files were predicted to pass at 1.7 to

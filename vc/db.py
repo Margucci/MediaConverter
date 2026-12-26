@@ -35,6 +35,7 @@ CREATE TABLE IF NOT EXISTS jobs (
 );
 CREATE INDEX IF NOT EXISTS jobs_status ON jobs(status);
 CREATE INDEX IF NOT EXISTS jobs_path ON jobs(path);
+CREATE INDEX IF NOT EXISTS jobs_output_path ON jobs(output_path);
 CREATE TABLE IF NOT EXISTS ledger (
     path TEXT PRIMARY KEY,
     size INTEGER NOT NULL,
@@ -142,6 +143,11 @@ class _Result:
         return iter(self.fetchall())
 
 
+def _like(text: str) -> str:
+    """`text` as a literal inside a LIKE pattern (with ESCAPE '\\'): % and _ in file names are plain characters."""
+    return text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
 class Database:
     def __init__(self, path: str | None = None):
         self.path = path or os.path.join(config.DATA_DIR, "mediaconverter.db")
@@ -159,6 +165,8 @@ class Database:
             self._conn.execute("ALTER TABLE outcomes ADD COLUMN predicted_size INTEGER NOT NULL DEFAULT 0")
         if "path" not in outcome_columns:  # 0.11.0: the Statistics page counts by library folder
             self._conn.execute("ALTER TABLE outcomes ADD COLUMN path TEXT NOT NULL DEFAULT ''")
+        # After the column exists (it does not in a database from before 0.11.0 until the line above has run).
+        self._conn.execute("CREATE INDEX IF NOT EXISTS outcomes_path ON outcomes(path)")  # 0.12.0: one file's results, for the file list
         if "estimate" not in columns:  # databases created before 0.4.0
             self._conn.execute("ALTER TABLE jobs ADD COLUMN facts TEXT")
             self._conn.execute("ALTER TABLE jobs ADD COLUMN estimate INTEGER")
@@ -336,6 +344,20 @@ class Database:
         sql += " ORDER BY CASE WHEN status IN ('analyzing','sampling','encoding','verifying','finalizing') THEN 0 WHEN status='queued' THEN 1 ELSE 2 END, " + ("CASE WHEN status='queued' THEN estimate IS NULL END, CASE WHEN status='queued' THEN -estimate END, " if order == "savings" else "") + "CASE WHEN status='queued' THEN id END, COALESCE(finished, created) DESC LIMIT ? OFFSET ?"
         return [self._job(r) for r in self._exec(sql, (*args, limit, offset))]
 
+    def count_jobs(self, statuses: list[str] | None = None, kind: str | tuple | None = None) -> int:
+        """How many jobs `list_jobs` would give for the same statuses and kinds without a limit."""
+        sql, args, where = "SELECT COUNT(*) n FROM jobs", [], []
+        if statuses:
+            where.append(f"status IN ({','.join('?' * len(statuses))})")
+            args += statuses
+        if kind:
+            kinds = [kind] if isinstance(kind, str) else list(kind)
+            where.append(f"kind IN ({','.join('?' * len(kinds))})")
+            args += kinds
+        if where:
+            sql += " WHERE " + " AND ".join(where)
+        return self._exec(sql, tuple(args)).fetchone()["n"]
+
     def delete_jobs(self, statuses: tuple[str, ...], kind: str = "convert") -> int:
         cur = self._exec(f"DELETE FROM jobs WHERE kind=? AND status IN ({','.join('?' * len(statuses))})", (kind, *statuses))
         return cur.rowcount
@@ -412,6 +434,29 @@ class Database:
             return dict(row)
         return None
 
+    def ledger_row(self, path: str) -> dict | None:
+        row = self._exec("SELECT * FROM ledger WHERE path=?", (path,)).fetchone()
+        return dict(row) if row else None
+
+    def ledger_forget_copies(self) -> int:
+        """Forget the sources that were converted into the output folder and are themselves unchanged.
+
+        Output-folder mode records such a source as converted so that it is not analyzed again.
+        After a switch to replacing originals these are the files still to do.
+        """
+        return self._exec("DELETE FROM ledger WHERE outcome='converted' AND reason LIKE 'output at %'").rowcount
+
+    def ledger_copies(self) -> int:
+        return self._exec("SELECT COUNT(*) n FROM ledger WHERE outcome='converted' AND reason LIKE 'output at %'").fetchone()["n"]
+
+    def earlier_twins(self, job_id: int, folder: str, stem: str) -> list[dict]:
+        """Jobs in work now, queued earlier than this one, for another file in the same folder with the same name before its extension."""
+        marks = ",".join("?" * len(ACTIVE))
+        rows = self._exec(f"SELECT * FROM jobs WHERE id < ? AND kind != 'test' AND status IN ({marks}) AND path LIKE ? ESCAPE '\\'",
+                          (job_id, *ACTIVE, _like(folder.rstrip("/") + "/" + stem) + ".%")).fetchall()
+        return [j for j in (self._job(r) for r in rows)
+                if os.path.dirname(j["path"]) == folder.rstrip("/") and os.path.splitext(os.path.basename(j["path"]))[0] == stem]
+
     def ledger_put(self, path: str, outcome: str, reason: str = "", version: str = "") -> None:
         try:
             st = os.stat(path)
@@ -421,6 +466,10 @@ class Database:
                    "ON CONFLICT(path) DO UPDATE SET size=excluded.size, mtime=excluded.mtime, outcome=excluded.outcome, "
                    "reason=excluded.reason, version=excluded.version, checked=excluded.checked",
                    (path, st.st_size, st.st_mtime, outcome, reason, version, time.time()))
+
+    def ledger_rows(self) -> dict[str, dict]:
+        """Every analyzed file's record (outcome, reason, version, when), by path."""
+        return {r["path"]: dict(r) for r in self._exec("SELECT path, outcome, reason, version, checked FROM ledger").fetchall()}
 
     def ledger_outcomes(self) -> dict[str, str]:
         """Every analyzed file's outcome (kept, converted, failed), by path."""

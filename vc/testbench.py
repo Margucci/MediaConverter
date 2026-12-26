@@ -217,7 +217,7 @@ def scan(db, paths: list[str]) -> None:
     try:
         known = {row["path"]: row for row in db.catalog(paths)}
         todo, present = [], set()
-        for path in (f for p in paths for f in scanner.video_files(p)):
+        for path in (f for p in paths for f in scanner.video_files(p, leave_out=scanner.kept_out(db))):
             try:
                 stat = os.stat(path)
             except OSError:

@@ -11,15 +11,31 @@ from .redact import quote
 MIN_AGE_SECONDS = 300  # watch folders ignore files still being written
 
 
-def video_files(path: str, min_age: float = 0.0):
-    """Yield video files under path (or path itself when it is a file)."""
+def kept_out(db) -> list[str]:
+    """The folders a scan passes over when they lie below the folder it lists: where the app puts its outputs and its backups.
+
+    Without this a backup folder inside a watched folder would have its originals queued again,
+    and both would be counted as library files.
+    """
+    settings = db.settings()
+    return sorted({os.path.realpath(f) for f in (settings.get("output_dir", ""), settings.get("backup_dir", "")) if f})
+
+
+def video_files(path: str, min_age: float = 0.0, leave_out=()):
+    """Yield video files under path (or path itself when it is a file).
+
+    Folders named in `leave_out` are passed over when the walk meets them below `path`. A path
+    that is such a folder itself, or lies in one, is listed: the owner pointed at it.
+    """
     now = time.time()
+    leave_out = set(leave_out)
     if os.path.isfile(path):
         if os.path.splitext(path)[1].lower() in config.VIDEO_EXTENSIONS:
             yield path
         return
     for folder, dirs, files in os.walk(path):
-        dirs[:] = sorted(d for d in dirs if not d.startswith("."))
+        dirs[:] = sorted(d for d in dirs if not d.startswith(".")
+                         and not (leave_out and os.path.realpath(os.path.join(folder, d)) in leave_out))
         for name in sorted(files):
             if name.startswith(".") or os.path.splitext(name)[1].lower() not in config.VIDEO_EXTENSIONS:
                 continue
@@ -40,7 +56,7 @@ def enqueue(db, path: str, options: dict | None = None, min_age: float = 0.0, fo
     """Queue every eligible file under path. Files already queued or handled are not added again."""
     root = path if os.path.isdir(path) else os.path.dirname(path)
     found = added = 0
-    for file in video_files(path, min_age):
+    for file in video_files(path, min_age, kept_out(db)):
         found += 1
         if db.add_job(file, root=root, options=options, force=force, kind=kind) is not None:
             added += 1

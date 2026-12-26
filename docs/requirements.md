@@ -24,6 +24,15 @@ keep the picture visually indistinguishable from the source, converts, verifies,
   least 92; both are settings).
 - If the target is missed, other settings are tried. If the passing output is not smaller, the original is kept.
 - Output goes to a separate folder while testing; the finished product replaces the original.
+- Replace mode must never destroy a file it was not asked to convert. When the output's name belongs to
+  another file, the job fails with an error and an entry on the Issues page (the owner's decision:
+  "just fail with an error and have it added to the issues tab"). When the backup folder is missing or
+  not on mounted storage, the file stops and its original is left alone. An existing backup is never
+  overwritten. Replacing with no backup folder asks for confirmation.
+- Sources are health-checked before converting by default (Quick): GPU encoding does not report damaged
+  video, so without the check a damaged file could be converted and its original replaced.
+- Folders the app creates take the permissions and owner of the matching library folder, so other apps
+  on the server can read them.
 - Audio, subtitles, attachments, chapters and metadata are copied untouched by default.
 - Audio may be re-encoded only as an option, only when the estimated saving is significant, with no
   noticeable loss and no loss of features: object audio (Atmos, DTS:X) and already-lossy tracks are always
@@ -82,6 +91,12 @@ Decided after a run in which the encoder was idle for a third of the time while 
 - Space saved is tracked. A Statistics page shows totals and breakdowns and has a reset. Since 0.11.0
   it opens on rings for the whole library in the layout the owner picked ("more like tdarr"), for all
   folders or one, by files or by size.
+- Clicking a part of a ring, a reason or the count of unreadable files opens a list of those files
+  that can be filtered, with name and directory; clicking a file shows everything the program holds
+  about it (library scan, conversions, health checks, issues), with buttons to convert and to health
+  check it. The owner picked the layout from four: a list with a side panel. Test bench results are
+  left out of the panel on purpose.
+- The Statistics page says how long the last library scan took.
 - The Library browser can filter a folder's entries by name (the current folder only).
 - The program learns from its own finished files (where the quality search ended for similar sources)
   and uses that as the starting point for new files. This works inside the program with no outside
@@ -114,6 +129,11 @@ Decided after a run in which the encoder was idle for a third of the time while 
   History item or a test. Exactness comes first: paused, both sides show the exact frame at full
   resolution. The three lowest-scoring moments are one click away. Where the original no longer exists
   the button is greyed out with the reason.
+- The Rundown and the History are shown in pages; the owner chooses 10, 25, 50, 100, 150 or 200 per page.
+- The output folder and the backup folder can be chosen in a small folder browser.
+- The details window keeps a bar at the top with the file name, View side by side and Close.
+- Development mode, at the top of Settings > System and off by default, shows or hides the Test bench
+  tab and the Library's Import list. Features of that kind are to be hidden once things are settled.
 - "Learned from earlier files" is under Settings > System, closed until opened. Its reset asks twice
   and says that learning starts from scratch.
 - Exports carry what an analysis of speed needs: processor and thread count, the load per step with its

@@ -205,7 +205,7 @@ def test_startup_removes_what_an_interrupted_job_left_behind(tmp_path, monkeypat
     work = tmp_path / "cfg" / "tmp" / f"job_{running}"
     (work / "samples").mkdir(parents=True)
     (work / "samples" / "s0.mkv").write_bytes(b"x")
-    partial = out / ".Episode 01.mkv.vcpart"
+    partial = out / f".Episode 01.mkv.{running}.vcpart"  # the job number is part of the name since 0.12.0
     partial.write_bytes(b"half an encode")
     finished = out / "Episode 00.mkv"
     finished.write_bytes(b"a finished output")

@@ -29,7 +29,7 @@ DEFAULTS: dict = {
     "output_dir": "/output",
     "backup_dir": "",                # replace mode: move originals here instead of deleting
     "hw_decode": True,               # decode on the NVIDIA GPU for encodes and quality measurement (used only if its self-test passes)
-    "source_check": "off",           # off | quick | thorough: health check before a file is converted
+    "source_check": "quick",         # off | quick | thorough: health check before a file is converted
     "cpu_limit_pct": 0,              # share of the container's CPU threads video work may use, 1 to 100; 0 = no limit (vc/cpu.py)
     "cpu_scoring_reserve": 4,        # CPUs of that share kept free of scoring and sample trials, for the encoder. Not offered in the
                                      # UI. 8 at least while an encode handles its frames on the CPU (vc/cpu.py, docs/tuning.md)
@@ -47,6 +47,7 @@ DEFAULTS: dict = {
     "schedule_end": "23:59",
     "paused": False,
     "theme": "system",               # system | dark | light
+    "dev_mode": False,               # Development mode: shows the Test bench tab and the Library's Import list button
     "log_max_mb": 100,               # total size of the application log on disk; 0 = no size limit
     "log_max_days": 30,              # log files older than this are deleted; 0 = no age limit
 }
