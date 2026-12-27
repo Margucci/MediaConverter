@@ -215,7 +215,7 @@ Release checklist:
   would stay dismissed after deletion was turned off and on again.
 - `render()` in `web/app.js` leaves a page alone while an input or a select on it holds the cursor. A
   handler of such a control that must change the page draws it itself and puts the cursor back
-  (`redrawLibrary`, `redrawSettings`) or blurs the control first; calling `render()` from it does nothing.
+  (`redrawLibrary`, `redrawSettings`, `histRedraw`) or blurs the control first; calling `render()` from it does nothing.
 - `detail.prediction` is the search's first choice and is never rewritten by a retry: analyses compare it
   with the result. The setting of a later attempt that made the output is `detail.used`
   (`Pipeline._settings_used`); the page shows that one under "Chosen settings".

@@ -356,12 +356,16 @@ def system_history(range: str = "2m"):
 
 
 @app.get("/api/jobs")
-def jobs(view: str = "queue", limit: int = 200, offset: int = 0, paged: bool = False):
+def jobs(view: str = "queue", limit: int = 200, offset: int = 0, paged: bool = False, name: str = "", status: str = "", sort: str = ""):
     """One page of a job list, in the order the list is shown.
 
     With `paged` the answer is {"items", "total", "limit", "offset"}, so the page can show how many
     there are and fetch only the page on screen (a watch folder can queue thousands of files).
     Without it, the items alone as before.
+    History can be narrowed and ordered, over the whole list and not only the page sent: `name` is
+    text the file's path must contain, `status` one or more of done, skipped, failed and cancelled
+    (comma separated), `sort=status` puts failed files first, then kept, cancelled and converted.
+    The answer then also carries "all", the number of entries without the filters.
     """
     limit, offset = max(1, min(limit, 1000)), max(0, offset)
     if view == "tests":
@@ -369,10 +373,23 @@ def jobs(view: str = "queue", limit: int = 200, offset: int = 0, paged: bool = F
     else:
         statuses = {"queue": ["queued", *ACTIVE], "history": list(FINISHED), "all": None}.get(view)
         kind = ("convert", "check") if view == "history" else None
-    items = [summary(j) for j in db.list_jobs(statuses, limit, offset, kind=kind, order="added" if view == "tests" else db.settings()["queue_order"])]
+    order = "added" if view == "tests" else db.settings()["queue_order"]
+    every, name = statuses, name.strip()[:200] if view == "history" else ""
+    if view == "history":
+        wanted = [s for s in (part.strip() for part in status.split(",")) if s]
+        if any(s not in FINISHED for s in wanted):
+            raise HTTPException(400, "status must be one or more of: " + ", ".join(FINISHED))
+        if sort not in ("", "newest", "status"):
+            raise HTTPException(400, "sort must be newest or status")
+        statuses = wanted or statuses
+        order = "status" if sort == "status" else order
+    items = [summary(j) for j in db.list_jobs(statuses, limit, offset, kind=kind, order=order, name=name)]
     if not paged:
         return items
-    return {"items": items, "total": db.count_jobs(statuses, kind), "limit": limit, "offset": offset}
+    found = {"items": items, "total": db.count_jobs(statuses, kind, name), "limit": limit, "offset": offset}
+    if view == "history":
+        found["all"] = found["total"] if statuses == every and not name else db.count_jobs(every, kind)
+    return found
 
 
 @app.get("/api/jobs/{job_id}")

@@ -14,6 +14,8 @@ The version number lives in the `VERSION` file and is shown in the web UI under 
   source's picture times had one opening picture wrong.
 - **The files judged wrongly go back in line by themselves**, once, at the first start of this version.
 - **Retry in the details window**, in its fixed header, for a file that failed, was kept or was cancelled.
+- **History can be filtered by name and by status, and sorted by status**, over the whole list and not
+  only the page on screen.
 
 ### Upgrade notes
 - At the first start, every conversion still in History that an earlier version kept as "Damaged" for
@@ -53,6 +55,12 @@ The version number lives in the `VERSION` file and is shown in the web UI under 
   failed, was kept or was cancelled, and for a converted file whose original was put back. It does what
   the Retry button of a History row does. It is not offered for a converted file whose original was
   replaced, because the file at that place is then the app's own output.
+- History page: a box to filter by file or folder name, a choice of status (all, converted or checked,
+  kept original, failed, cancelled) and a choice of order (newest first, or by status: failed first, then
+  kept, cancelled and converted). The server narrows and orders the whole list
+  (`GET /api/jobs?view=history` takes `name`, `status` and `sort`), so a match on any page is found, the
+  pages follow the chosen order, and the heading reads "12 of 340 entries". "Show all" removes the
+  filters. The list stays current while the box or a choice holds the cursor.
 - A failed "frame times" check says how many pictures are off and where ("1 of 34,560, at 0:00:00",
   or "between 0:00:00 and 0:23:59"), so one moved picture can be told from a file that is off
   throughout without another run (`detail.frame_times`: `beyond`, `first_at`, `last_at`).

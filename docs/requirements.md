@@ -165,6 +165,8 @@ Decided after a run in which the encoder was idle for a third of the time while 
 - The details window opened from History has a "Retry" button in its fixed header (0.13.2, the owner's
   request; named "Retry" to match the History row). Offered for a file that failed, was kept or was
   cancelled, and for a converted one only when its original was put back.
+- History can be filtered by name and by status and sorted by status (0.13.2, the owner's request), over
+  the whole list and not only the page shown.
 - A file the program judged wrongly must not have to be found again by hand (0.13.2): when a version
   corrects a wrong verdict, the files it hit are queued again by the app at the first start.
 - Exports carry what an analysis of speed needs: processor and thread count, the load per step with its

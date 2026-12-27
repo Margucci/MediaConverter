@@ -4,7 +4,8 @@
 
 const $ = (sel) => document.querySelector(sel);
 const main = $("#main");
-const state = { me: null, view: "queue", status: null, jobs: [], jobsTotal: 0, pageAt: { queue: 0, history: 0 },
+const state = { me: null, view: "queue", status: null, jobs: [], jobsTotal: 0, jobsAll: 0, pageAt: { queue: 0, history: 0 },
+  hist: { name: "", status: "", sort: "" },   // History: text the file's path must contain, one status or all, and the order
   pageSize: [10, 25, 50, 100, 150, 200].includes(Number(localStorage.getItem("vc-page-size"))) ? Number(localStorage.getItem("vc-page-size")) : 50,
   browsePath: "", selected: new Set(), timer: null,
   filter: "", sysRange: localStorage.getItem("vc-range") || "2m", sysHistory: null, sysHover: null, chartW: 0, stats: null, statsDays: 30, statsAt: 0, statsFolder: "", statsBy: "files", statsOpen: {}, tb: { paths: [], count: 50, share: 0, codec: "hevc", plan: null, planFor: "", seed: null } };
@@ -456,12 +457,14 @@ function viewQueue() {
 // sends one page and the total; the 2-second refresh fetches only the page on screen. The page size is remembered
 // in this browser.
 const PAGE_SIZES = [10, 25, 50, 100, 150, 200];
-const jobsUrl = (view) => `/jobs?view=${view}&paged=1&limit=${state.pageSize}&offset=${(state.pageAt[view] || 0) * state.pageSize}`;
+// History is narrowed and ordered by the server, over the whole list and not only the page on screen.
+const histQuery = () => `&name=${encodeURIComponent(state.hist.name.trim())}&status=${state.hist.status}&sort=${state.hist.sort}`;
+const jobsUrl = (view) => `/jobs?view=${view}&paged=1&limit=${state.pageSize}&offset=${(state.pageAt[view] || 0) * state.pageSize}${view === "history" ? histQuery() : ""}`;
 async function loadJobs(view) {
   let found = await api(jobsUrl(view));
   const last = Math.max(0, Math.ceil(found.total / state.pageSize) - 1);
   if ((state.pageAt[view] || 0) > last) { state.pageAt[view] = last; found = await api(jobsUrl(view)); }   // the list got shorter
-  state.jobs = found.items; state.jobsTotal = found.total;
+  state.jobs = found.items; state.jobsTotal = found.total; state.jobsAll = found.all === undefined ? found.total : found.all;
 }
 function pager(view) {
   const total = state.jobsTotal, size = state.pageSize, at = state.pageAt[view] || 0, pages = Math.max(1, Math.ceil(total / size));
@@ -485,12 +488,47 @@ function pager(view) {
 }
 
 // ---------- history ----------
-function viewHistory() {
+const HIST_STATUS = [["", "All statuses"], ["done", "Converted or checked"], ["skipped", "Kept original"], ["failed", "Failed"], ["cancelled", "Cancelled"]];
+const HIST_SORT = [["", "Newest first"], ["status", "By status"]];
+const histFiltered = () => Boolean(state.hist.name.trim() || state.hist.status);
+const histCount = () => (histFiltered() ? `History · ${state.jobsTotal.toLocaleString()} of ${state.jobsAll.toLocaleString()} entries` : `History · ${state.jobsTotal.toLocaleString()} entr${state.jobsTotal === 1 ? "y" : "ies"}`);
+// The list and its pager alone. The name box keeps the cursor while the list under it changes: the page's
+// general redraw leaves a page alone while a box on it holds the cursor (see render()).
+function historyList() {
   const st = state.status;
+  return [!state.jobs.length && histFiltered() ? h("div", { class: "empty" }, "No entry matches. Change the name or the status above.") : jobTable(state.jobs, st ? st.settings : null, true), pager("history")];
+}
+// Draws the list, the count and the "Show all" button in place. False when History is not on screen as a page.
+function histRedraw() {
+  const list = $("#hist-list"), count = $("#hist-count");
+  if (state.view !== "history" || !list || !count || gated() || "gate" in main.dataset) return false;
+  list.replaceChildren(...historyList().filter(Boolean)); count.textContent = histCount();
+  const clear = $("#hist-clear-filter");
+  if (clear) clear.hidden = !histFiltered();
+  return true;
+}
+let histTimer = null, histAsked = 0;
+async function histApply() {
+  const asked = ++histAsked;
+  state.pageAt.history = 0;
+  await loadJobs("history");
+  if (asked !== histAsked || state.view !== "history") return;   // a newer request is on its way, or the page was left
+  if (!histRedraw()) render();
+}
+function viewHistory() {
+  const pick = (key, id, label, options) => h("label", { class: "msg" }, label + " ",
+    h("select", { id, onchange: guard(async (e) => { state.hist[key] = e.target.value; await histApply(); }) },   // the cursor stays, so the arrow keys step on
+      options.map(([value, text]) => h("option", { value, selected: state.hist[key] === value }, text))));
   return [h("section", { class: "panel block" },
-    h("div", { class: "between" }, h("span", { class: "label" }, `History · ${state.jobsTotal.toLocaleString()} entr${state.jobsTotal === 1 ? "y" : "ies"}`),
+    h("div", { class: "between" }, h("span", { class: "label", id: "hist-count" }, histCount()),
       h("button", { need: "operator", class: "quiet", onclick: guard(() => api("/jobs/clear?which=history", "POST").then(refresh)) }, "Clear history")),
-    jobTable(state.jobs, st ? st.settings : null, true), pager("history"))];
+    h("div", { class: "filterbar histbar" },
+      h("input", { id: "histName", type: "text", placeholder: "Filter by file or folder name", "aria-label": "Filter History by file or folder name", value: state.hist.name,
+        oninput: (e) => { state.hist.name = e.target.value; clearTimeout(histTimer); histTimer = setTimeout(guard(histApply), 250); } }),
+      pick("status", "histStatus", "Status", HIST_STATUS), pick("sort", "histSort", "Sort", HIST_SORT),
+      h("button", { type: "button", id: "hist-clear-filter", class: "quiet small", hidden: !histFiltered(),
+        onclick: guard(async () => { state.hist.name = ""; state.hist.status = ""; $("#histName").value = ""; $("#histStatus").value = ""; await histApply(); }) }, "Show all")),
+    h("div", { id: "hist-list" }, historyList()))];
 }
 
 // ---------- test bench ----------
@@ -2693,7 +2731,9 @@ async function refresh() {
       if (changed) render();  // only when something moved, so a tooltip or an open table is not redrawn away
     }
   } catch (e) { /* server unreachable: keep the last state on screen */ }
-  if (["queue", "history", "tests"].includes(state.view) || first) render(); else renderHeader();
+  // History keeps its list current also while its name box or a choice holds the cursor, when render() would leave the page alone.
+  if (state.view === "history" && !first && $("#hist-list") && document.activeElement && ["histName", "histStatus", "histSort"].includes(document.activeElement.id) && histRedraw()) renderHeader();
+  else if (["queue", "history", "tests"].includes(state.view) || first) render(); else renderHeader();
 }
 
 function route() {
