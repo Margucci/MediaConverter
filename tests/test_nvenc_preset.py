@@ -1,4 +1,4 @@
-"""The NVIDIA encoder preset: p5 by default since 0.7.0, with p6 and p7 as choices.
+"""The NVIDIA encoder preset: p5 by default since 0.7.0, with p7 as the other choice (p6 was removed in 0.14.0 and reads as p5).
 
 What is tested: the default is p5 in the settings and in the encoder arguments; a stored choice
 survives and reaches the arguments; only the preset differs between two choices; CPU encoders
@@ -29,7 +29,7 @@ def test_p5_is_the_default_everywhere():
 
 
 def test_a_chosen_preset_changes_the_preset_and_nothing_else():
-    for chosen in ("p6", "p7"):
+    for chosen in ("p7",):
         assert option(arguments(chosen), "-preset") == chosen
         assert [a for a in arguments(chosen) if a != chosen] == [a for a in arguments() if a != "p5"]
     assert option(video_args(candidates("av1_nvenc", "fast", False, "p7")[0], 30, info(1920, 1080, 24)).codec, "-preset") == "p7"
@@ -46,12 +46,18 @@ def test_every_nvidia_search_result_names_its_preset():
     assert "preset" not in SearchResult(candidates("libx265", "fast", False)[0], None, None, 0, []).to_dict()
 
 
-def test_the_setting_is_one_of_three_and_a_stored_choice_is_kept(client):
+def test_the_setting_is_one_of_two_and_a_stored_choice_is_kept(client):
+    """What it tests: p7 is stored and read back, p4 is refused, and p6 (removed in 0.14.0) is taken as p5 whether sent or already stored."""
     c, _ = client
+    from vc import api
     assert c.get("/api/settings").json()["nvenc_preset"] == "p5"
     assert c.put("/api/settings", json={"nvenc_preset": "p7"}).status_code == 200
     assert c.get("/api/settings").json()["nvenc_preset"] == "p7"
     assert c.put("/api/settings", json={"nvenc_preset": "p4"}).status_code == 400
+    assert c.put("/api/settings", json={"nvenc_preset": "p6"}).status_code == 200
+    assert c.get("/api/settings").json()["nvenc_preset"] == "p5"
+    api.db._exec("UPDATE settings SET value='\"p6\"' WHERE key='nvenc_preset'")   # as an earlier version stored it
+    assert c.get("/api/settings").json()["nvenc_preset"] == "p5"
 
 
 def test_an_older_settings_file_with_retired_settings_still_imports(client):
@@ -65,4 +71,4 @@ def test_an_older_settings_file_with_retired_settings_still_imports(client):
     plan = c.post("/api/import/settings", json={"data": exported, "apply": False}).json()
     assert sorted(plan["unknown"]) == sorted(retired)
     assert c.post("/api/import/settings", json={"data": exported, "apply": True}).status_code == 200
-    assert api.db.settings()["nvenc_preset"] == "p6" and not set(retired) & set(api.db.settings())
+    assert api.db.settings()["nvenc_preset"] == "p5" and not set(retired) & set(api.db.settings())   # p6 reads as p5 since 0.14.0

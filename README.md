@@ -15,6 +15,7 @@ before it is kept.
 - Audio, subtitles, fonts, chapters and metadata are carried over untouched by default. An optional automatic mode
   re-encodes a file's lossless audio only when the saving passes a threshold, and never touches Atmos, DTS:X or lossy tracks.
   Re-encoded audio is measured against the source before the video is encoded, and the original track is kept if it fails.
+- Six tabs: Queue, History, Issues, Statistics, Library, Settings. The layout of 0.13.2 stays installed and Settings > General > Layout switches between New and Classic.
 - Manual queue, watch folders and a schedule window. Analysis runs ahead of the encoder: up to five analyzed files wait to encode, one encodes, up to five wait to be verified, one is verified.
 - Every file the app has looked at is remembered ("Files already processed"), so scans never analyze or re-encode the same file twice.
 - Storage locations: every folder mounted into the container is a media library (converted, never deleted from) or storage (browsed, downloaded, deleted; never converted). A new one can only be browsed until an Admin chooses. The Library page switches between them at the top left.
@@ -22,7 +23,9 @@ before it is kept.
 - Optional, off by default: delete backed-up originals a set number of days after their backup, and hold the queue while free space is below a limit.
 - Factory reset under Settings > System: clears what the app has recorded and been told, never a media file, a backup or an output.
 - Replace mode is guarded: another file's name is never taken (the job fails and the Issues page lists it), the backup folder is checked before every file and an existing backup is never overwritten, and replacing with no backup folder needs a confirmation. A folder picker sets the output and the backup folder.
-- The Rundown and the History are shown in pages of 10 to 200 entries.
+- The Rundown and the History are shown in pages of 10 to 200 entries. A waiting file can be moved to the top or the bottom of the queue, and started on its own while the queue is paused.
+- Update notice for Admins when a newer version is published, with what changed and "Prepare for update": no new file starts, the files in work finish, and the page then says it is safe to update. Nothing is installed automatically. See "Outbound requests" below.
+- When the video would not get smaller and the audio alone saves enough, the video is copied unchanged and only the audio is converted; the copy is proven packet for packet.
 - Space saved is tracked per file, per library folder and per day.
 - HDR sources (HDR10, HLG, Dolby Vision, HDR10+) are skipped and left untouched: the quality measure is not proven for HDR. 10-bit 4K video labelled BT.2020 without a transfer label is skipped too, as probable HDR with a label missing.
 - Max CPU usage: a limit in Settings for all video work, as a percentage with the thread count beside it. Work is pinned to whole cores and scoring leaves threads free for the encoder.
@@ -34,17 +37,17 @@ before it is kept.
 - Issues page: files whose result points at something the program should handle better, with a count on the tab and an export without file names.
 - Quality levels in half steps where the encoder acts on them, tested on the GPU at start-up and written to the log.
 - Test bench (shown when Development mode is on in Settings > System): scans the chosen folders, builds a test set that covers every combination of source traits, and measures it without changing anything. A pasted [test profile](docs/test-profiles.md) queues a described run: goal, files, settings, several named runs.
-- Settings in a side menu: a short Common page, then Quality details, Files and audio, Hardware, Storage, Users and System.
+- Settings in a side menu: General, Quality and files, Hardware and storage, Users, System and About.
 - Live system utilization on the dashboard: CPU temperature, a GPU, encoder and CPU timeline over 2 minutes to 24 hours with job stage markers, VRAM, and memory split into this app, ZFS cache and everything else.
 - Source health: every source is read once before it is converted (Quick check, the default), damaged sources are detected during conversion and left untouched; quick and thorough health checks from the Library; container faults repaired by a verified rebuild without re-encoding.
 - Optional queue order by expected saving.
 - A track a Matroska file cannot hold is named; a setting chooses between skipping the file (default), converting an audio track to FLAC, or leaving the track out.
-- NVIDIA encoder preset p5 by default, with p6 and p7 as a choice.
+- NVIDIA encoder preset p5 by default, with p7 as a choice.
 - GPU decoding on NVIDIA, used only after a self-test shows it matches the CPU decoder bit for bit. Frames for verification are picked on the GPU, and encode frames stay on the GPU, where further self-tests pass.
 - Statistics: the whole library as rings (converted, kept, failed or not looked at yet; health checks; codecs, containers, resolutions, dynamic range and audio), for all folders or one, counted by files or by size, with the space saved in total, by folder and per day. The library is scanned once a day and on request. A slice, a legend row or a reason opens the list of its files, with search and filters, and a panel with everything the app holds about a file, from which it can be converted or health-checked. The tables by codec, resolution, dynamic range, content and folder are folded away below, with a reset of the counters.
 - Learns from finished files: the quality search for a new file starts where similar earlier files ended, which saves trial encodes. The result is still measured per file.
-- About page with version, license and changelog; settings export and import; log export, optionally with file and folder names redacted.
-- Log size and age limits, with the current size shown and a purge, on the About page.
+- Settings > About with version, license and changelog. Settings > System with settings export and import, and the log export, optionally with file and folder names redacted.
+- Log size and age limits, with the current size shown and a purge, under Settings > System.
 - Current version: see `VERSION` and [CHANGELOG.md](CHANGELOG.md).
 
 ## Status
@@ -69,6 +72,7 @@ before it is kept.
 | Audio check by sample count (0.13.0) | One whole conversion on an RTX 3050 of a file with three lossless tracks: all three Opus tracks accepted with 0.00 ms offset and time labels within 2.8 ms, and the file came out 82% smaller against 63% with the lossless tracks kept. One file so far |
 | Locked roles explained, settings of the attempt that made the output, dismissable warning, Library redraw (0.13.1) | Covered by automated tests and a browser check in headless Chromium with made-up files; the Library fault was reproduced there on 0.13.0 with a selector that holds the cursor and is gone in 0.13.1. Not yet seen on the owner's server |
 | False "Damaged" verdicts and false "frame times" failures corrected, wrongly judged files queued again, Retry in the details window, History filters (0.13.2) | Both faults were found on a real library (22 of 37 checked files kept as damaged, two right encodes failed) and reproduced on made-up files that fail on 0.13.1 and pass on 0.13.2, with CPU encoders. Not yet run on the real files, on a GPU, or on an installation with a real History |
+| Check "pictures", TrueHD and subtitle bitrates, video copy, Start and Move, update notice and Prepare for update, six-tab layout with the Classic switch (0.14.0) | Covered by automated tests on made-up files and browser checks in headless Chromium, with one real conversion started from the page on a CPU encoder. Not yet run on a GPU, on real files, or against a real published update |
 | Import list, lowest-scoring moments, progress counted in frames (0.9.0) | Covered by automated tests with CPU encoders and a browser check. Not yet run on a GPU or a real library |
 | Audio check before the encode (0.7.0) | Tested with Opus and FLAC from synthetic audio. Not yet run on real tracks |
 | NVENC preset p5 as default (0.7.0) | Measured on one 1080p file on an RTX 3050 and on samples of 11 files. 2160p speed and AV1 not measured |
@@ -99,7 +103,7 @@ before it is kept.
    is less than 2.0 above the floor gets 25 more samples before the encode.
 3. **Encode.** The whole file is encoded with the chosen settings. One file encodes at a time; analyzed
    files wait in a line of at most five.
-4. **Verify.** Structure (duration, resolution, frame rate, frame count, every track, attachments, chapters,
+4. **Verify.** Structure (duration, resolution, frame rate, frame count, every stored picture, every track, attachments, chapters,
    HDR signalling) and whole-file VMAF are checked. Frame count and rate are held against what the source
    decoded to, not against its header. A file under ten minutes is scored on every frame; a longer
    one at the widest of every 12th, 6th or 3rd frame that still scores 5,000 frames, again at every 3rd
@@ -200,6 +204,14 @@ as well. It is a wait, never a lock, and signed-in sessions are not affected. Be
 environment variable `FORWARDED_ALLOW_IPS` to the proxy's address so that the client address it reports is used,
 and list the public host name in `VC_PUBLIC_HOSTS` if the proxy rewrites the Host header. Choose your own
 user name and password right after installing.
+### Outbound requests
+
+The app makes one kind of outbound request: the update check. A few times a day it reads two public
+files of this repository, `VERSION` and `CHANGELOG.md`, from raw.githubusercontent.com, and tells Admins
+when the version there is newer. Nothing about your installation is sent: no identifier, no settings, no
+file names. It installs nothing. Turn it off under Settings > System with
+"Tell me when a newer version is available"; the app then makes no outbound request at all.
+
 The app is meant for a trusted network. Do not expose port 7645 to the internet; use a VPN, or a reverse
 proxy that adds HTTPS, if you need to reach it from outside. The API refuses any path outside `VC_MEDIA_ROOTS`.
 

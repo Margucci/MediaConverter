@@ -3,6 +3,126 @@
 All notable changes are recorded here. Versions follow [Semantic Versioning](https://semver.org/).
 The version number lives in the `VERSION` file and is shown in the web UI under About and Settings.
 
+## [0.14.0] - 2026-12-27
+
+### Highlights
+- **A conversion with pictures missing no longer passes.** A source whose pictures cannot all be decoded
+  lost the same pictures on both sides of the frame count check and was "Verified"; in replace mode with
+  no backup folder its original was then deleted. A new check, "pictures", holds the output's pictures
+  against the source's stored video packets and fails such a conversion. The original is kept.
+- **A new page layout with six tabs**: Queue, History, Issues, Statistics, Library, Settings. Watch
+  folders is a view of the Library, About is a page of Settings, the header is one line, a file in work is
+  a two-line card and the details window opens with the result. The layout of 0.13.2 stays installed:
+  Settings > General > Layout switches between New and Classic.
+- **Start, Move to top and Move to bottom on every waiting file**, conversions and health checks alike.
+  Start runs that one file while the queue stays paused.
+- **An update notice with "Prepare for update".** The app tells Admins when a newer version is published
+  and what changed. "Prepare for update" starts no new file, lets the files in work finish and then says
+  that it is safe to update. Nothing is installed automatically.
+- **Video is copied when only the audio would save.** When the samples predict a video no smaller than
+  the source's and the audio alone saves enough, the video is copied as it is and only the audio is
+  converted. The copy is proven packet for packet.
+- **Bitrates measured where they were guessed**: TrueHD tracks and subtitle tracks are no longer counted
+  as video, so size predictions for such files are right.
+
+### Upgrade notes
+- **The update check is on by default.** A few times a day the app reads two public files of this
+  repository (`VERSION` and `CHANGELOG.md`) from raw.githubusercontent.com. Nothing about your
+  installation is sent: no identifier, no settings, no file names. Turn it off under Settings > System
+  with "Tell me when a newer version is available". With it off the app makes no outbound request.
+- Browsers open in the new layout. Classic is under Settings > General > Layout; the choice is kept per
+  browser. Classic is the 0.13.2 page and will be removed in a later version.
+- Addresses of pages that moved lead to their new place: `#watch` to the Library's view "Watched",
+  `#about` to Settings > About, `#settings/files` and `#settings/storage` to the pages they were merged
+  into.
+- Five settings are gone: "Skip HEVC and AV1 files already transcoded", the same-codec bitrate floor,
+  the "Decode on the GPU" switch (GPU decoding is used wherever its self-test passes), the app-wide
+  content type (still a choice for a single job) and the NVIDIA preset p6 (a stored p6 reads as p5).
+  Nothing needs to be done: stored values are left out, and a settings file of an earlier version
+  imports with the removed names listed.
+- The new "pictures" check can fail a file that an earlier version converted. That is the purpose: its
+  output would have been the file without those pictures. A Thorough health check of the file counts
+  the pictures that cannot be decoded.
+- "Include files that were already processed" is no longer a standing tick box on the Library page. The
+  page asks once, and only when the folder or selection holds such files.
+
+### Fixed
+- Verification: the frame count check holds the output against the pictures decoded from the source,
+  and the frame times check reported "not measured", a pass, when the two packet listings differed in
+  length. A source in which some packets give no picture (a GPU decoder says nothing when it gives
+  none) therefore passed with those pictures missing. The new check "pictures" pairs the source's
+  stored video packets with the output's pictures by their times and names what is missing and where
+  ("9 of the source's 576 pictures are not in the output, between 0:00:07 and 0:00:08", for example). Up to two
+  pictures are allowed, as in the count check; pictures stored before the first one any player can show
+  (a stream cut at an open keyframe) are named and allowed; a source that stores more than one packet
+  per picture is held to its length and frame rate instead. With "Damaged sources: convert" the finding
+  is recorded and the file converted all the same. Reproduced on a made-up file: "Verified" on 0.13.2,
+  failed with the line above now.
+- Thorough health check: packets that give no picture are counted and reported. The check counted only
+  what the decoder said, and a decoder that silently gives nothing said nothing.
+- Samples that give fewer pictures than they have packets were reported as one total. Each short sample
+  is now recorded with its place in the file, the pictures its packets count and the pictures scored
+  (`detail.samples_short`, shown under "Quality search" in the details, one line in the log).
+- Bitrate of TrueHD and MLP tracks: ffprobe states no packet duration for them in Matroska, so the
+  measurement skipped every packet and the track stayed at 0. It counted as video, its saving counted
+  as nothing, and Automatic audio never offered to convert it. The bitrate is now measured from packet
+  times.
+- Subtitle tracks, and audio tracks that state no size, were counted as video when the video bitrate was
+  worked out from the file's size. A film with many picture subtitle tracks had its video read too
+  large, and a "bitrate mismatch" note followed. They are measured from windows of the file, or read
+  from their statistics tag, and taken off.
+- Health check: equal time stamps in a TrueHD or MLP track were reported as a timestamp fault and the
+  file was called "Repairable". They are how these formats are packed in Matroska and are no fault.
+- The one-time re-check of 0.13.2 wrote its line "queued again" through a logger of its own, which
+  reached the container's output and not the log file or the export. Every module now writes through
+  the app's log, and a test holds that.
+- Queue page: a redraw could chase itself when two redraws fell into one frame, because the chart's
+  width was measured on a panel that had already been replaced. The measurement is skipped for a panel
+  that is no longer on the page.
+
+### Added
+- **Start** on a waiting file while the queue is paused (operators and Admins): that file is the only
+  one the paused queue takes, it runs to its end with every check, and the rest of the line stays where
+  it is. Several started files take their turns. `POST /api/jobs/{id}/start`.
+- **Move to top** and **Move to bottom** on a waiting file. The Rundown and the worker read one order,
+  so what the page shows is what runs next, also with the queue order "biggest expected saving first".
+  The button that would change nothing is greyed out. `POST /api/jobs/{id}/move`.
+- **Update notice** (Admins): on the Queue page with the version, what changed and "Prepare for
+  update"; Settings > System has the switch, "Check now" and the same button. `vc/update.py`.
+- **Prepare for update**: no new file starts, not even one Start was pressed on; the files in work
+  finish; the page then shows the install steps and the header says "Safe to update". The next start of
+  the app ends the state and the queue goes on, unless it had been paused before. It can be cancelled at
+  any time. Everyone sees the state, Admins change it.
+- **Video copy**: when the samples predict a video no smaller than the source's and the audio saving
+  alone meets the minimum saving, the output is the source's video stream copied with the audio
+  converted. The output's video packets must be the source's one for one, by size and checksum, at the
+  same times; a copy that cannot be proven is thrown away and the file is encoded as before. History and
+  the details say "video copied"; no score is shown because nothing was encoded.
+- Library page: each file's status (waiting, converted, kept, failed, new), codec and resolution; a
+  "Watched" mark on watched folders; the views Folders, All files and Watched; one bar with Convert,
+  Health check and Watch that act on the ticked rows, or on the open folder when nothing is ticked.
+- Details window: the result first (size, VMAF mean against its target, 1% low against its floor, time),
+  or the reason for a file that failed or was kept; everything else in folded sections with a one-line
+  summary each, "Open all" remembered per browser. A result records the target and floor it was held to.
+- `/classic/`: the 0.13.2 page, served beside the new one.
+
+### Changed
+- Tabs: Queue, History, Issues, Statistics, Library, Test bench (Development mode only), Settings.
+- Header: one line, "N in work" beside the status, one Account menu with Password and Sign out.
+- Queue page: a file in work is a two-line card; the Rundown lists only the waiting files, with #, File,
+  Folder, Size, Status and the row's buttons (one menu per row on a phone).
+- Settings: General, Quality and files, Hardware and storage, Users, System, About. The exports, the
+  settings import and the log tools moved from About to Settings > System. The menu shows how many
+  values of a page differ from the defaults and nothing else.
+- The Issues page opens with one line; the full explanation is behind "More".
+- NVIDIA preset: p5 and p7 are offered. On samples p6 was within half a percent of p7 in size.
+
+### Removed
+- Settings `skip_transcoded`, `same_codec_min_bpp`, `hw_decode`, the app-wide `content_override` and
+  the preset choice p6. A test profile that names one of them is refused with the reason, because
+  dropping it silently would change what the test measures.
+- The "Space recovered" figure in the Queue page's side panel (Statistics has it).
+
 ## [0.13.2] - 2026-12-26
 
 ### Highlights

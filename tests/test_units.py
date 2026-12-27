@@ -584,7 +584,7 @@ def test_every_changelog_version_has_highlights():
 
 def test_gpu_decoding_is_on_by_default_and_silent_without_an_nvidia_encoder(monkeypatch):
     from vc import config, hardware
-    assert config.DEFAULTS["hw_decode"] is True
+    assert "hw_decode" in config.RETIRED and "hw_decode" not in config.DEFAULTS   # no switch since 0.14.0: the self-test alone decides
     monkeypatch.setattr(hardware, "_decode", None)
     monkeypatch.setattr(hardware, "detect", lambda force=False: {"libx265": {"available": True}})
     tested = hardware.gpu_decode()

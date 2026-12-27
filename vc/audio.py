@@ -64,37 +64,88 @@ def plan(info: MediaInfo, mode: str) -> list[dict]:
     return actions
 
 
-def measure_missing_bitrates(info: MediaInfo) -> None:
-    """Fill in the bitrate of lossless tracks the container does not state.
+def _windows(duration: float, count: int = 3) -> tuple[str, float]:
+    """ffprobe read intervals spread over a file, and the seconds they cover."""
+    if duration < 90:
+        return "0%+60", min(60.0, max(duration, 0.0))
+    places = (0.15, 0.5, 0.8) if count == 3 else [(i + 0.5) / count for i in range(count)]
+    return ",".join(f"{duration * f:.0f}%+20" for f in places), 20.0 * len(places)
 
-    Many files carry no per-track bitrate (no stream field, no BPS tag). Packet sizes are
-    read from three 20-second windows, which takes about a second and is close enough to
-    decide whether re-encoding is worthwhile.
+
+def _measured_seconds(packets: list[tuple[float | None, float | None]]) -> float:
+    """The time a track's listed packets cover: their durations, or, where a packet states none, the time from
+    the first to the last packet of each window (TrueHD in Matroska: 1,200 packets a second, none with a duration)."""
+    stated = [d for _, d in packets if d]
+    if len(stated) >= 0.9 * len(packets):
+        return sum(stated)
+    times = sorted(t for t, _ in packets if t is not None)
+    runs, start, last = 0.0, None, None
+    for t in times:
+        if start is None or t - last > 5:   # a new window
+            runs += (last - start) if start is not None else 0.0
+            start = t
+        last = t
+    if start is not None:
+        runs += last - start
+    # the last packet of each window is counted in the bytes and not in the time: a thousandth of the total
+    return runs
+
+
+def measure_missing_bitrates(info: MediaInfo) -> None:
+    """Fill in the bitrate of the audio and subtitle tracks the container does not state.
+
+    Many files carry no per-track bitrate (no stream field, no BPS tag). Packet sizes are read from
+    20-second windows, which takes about a second and is close enough to decide whether re-encoding
+    the audio is worthwhile and how much of the file its video really is. Lossless audio is read on its
+    own, as before. Subtitle tracks and other audio are read only when the video bitrate was worked out
+    from the file's size: everything not known to be something else had been counted as video there
+    (dozens of picture subtitle tracks made a film's video look about a fifth larger than it was).
     """
-    if info.duration < 90:
-        windows = "0%+60"
-    else:
-        windows = ",".join(f"{info.duration * f:.0f}%+20" for f in (0.15, 0.5, 0.8))
+    windows, _ = _windows(info.duration)
     for pos, a in enumerate(info.audio):
-        if a.bitrate or not a.lossless or a.codec.startswith("pcm_"):
+        if a.bitrate or a.codec.startswith("pcm_") or not (a.lossless or info.video_bitrate_derived):
             continue
         try:
             out = run([FFPROBE, "-v", "error", "-select_streams", str(a.index), "-read_intervals", windows,
-                       "-show_entries", "packet=size,duration_time", "-of", "csv=p=0", info.path], timeout=120).stdout
+                       "-show_entries", "packet=pts_time,duration_time,size", "-of", "csv=p=0", info.path], timeout=120).stdout
         except (ToolError, OSError, TimeoutError):
             continue
-        size = seconds = 0.0
+        size, packets = 0.0, []
         for line in out.splitlines():
-            parts = line.split(",")
+            parts = line.split(",")   # pts_time, duration_time, size: ffprobe's own order
             try:
-                seconds += float(parts[0])
-                size += float(parts[1])
+                size += float(parts[2])
             except (IndexError, ValueError):
                 continue
+            number = lambda text: float(text) if text.replace(".", "", 1).replace("-", "", 1).isdigit() else None
+            packets.append((number(parts[0]), number(parts[1])))
+        seconds = _measured_seconds(packets)
         if seconds > 1:
             a.bitrate = int(size * 8 / seconds)
             if info.video_bitrate_derived:  # that estimate had counted this track as video
                 info.video_bitrate = max(0, info.video_bitrate - a.bitrate)
+    if info.video_bitrate_derived and info.subtitles_unsized:
+        # Subtitles come now and then, so more windows are read, all tracks in one pass. A window ends at the
+        # first packet past it, and only these tracks' packets are looked at.
+        windows, seconds = _windows(info.duration, 6)
+        try:
+            out = run([FFPROBE, "-v", "error", "-select_streams", "s", "-read_intervals", windows,
+                       "-show_entries", "packet=stream_index,size", "-of", "csv=p=0", info.path], timeout=300).stdout
+        except (ToolError, OSError, TimeoutError):
+            return
+        size = 0.0
+        for line in out.splitlines():
+            parts = line.split(",")
+            try:
+                if int(parts[0]) in info.subtitles_unsized:
+                    size += float(parts[1])
+            except (IndexError, ValueError):
+                continue
+        if seconds > 1:
+            measured = int(size * 8 / seconds)
+            info.subtitle_bitrate += measured
+            info.subtitles_unsized = []
+            info.video_bitrate = max(0, info.video_bitrate - measured)
 
 
 def resolve(info: MediaInfo, mode: str, threshold_pct: float) -> tuple[list[dict], str]:

@@ -60,6 +60,13 @@ VERBOSITY = ["-v", "level+warning"]
 # numbers the video packets itself instead; sound and subtitle packets keep their stored times.
 NO_DECODE_TIMES = ("matroska", "webm")
 VIDEO_ORDER = ["-bsf:v", "setts=pts=PTS:dts=N-1000000000000"]
+# TrueHD and MLP hold 1,200 packets a second and Matroska stores whole milliseconds, so two packets in a row
+# carry the same time. The discarded output calls every such pair a fault ("non monotonically increasing dts
+# ... 7 >= 7": hundreds of "timestamp faults", over a million lines and several times the run time on a film). The
+# copy doubles these tracks' time unit and puts the second packet of a pair half a step later: equal times
+# pass, a time that really falls back is still reported.
+PACKED_AUDIO = ("truehd", "mlp")
+EQUAL_TIMES_APART = "setts=time_base=1/2000:pts=PTS*2+eq(DTS\\,PREV_INDTS):dts=DTS*2+eq(DTS\\,PREV_INDTS)"
 # What earlier versions (to 0.13.1) counted as damage and is none: the second line of the notice above, and
 # a timing complaint of the copy's own making. A verdict that rests on these alone was wrong.
 NOT_DAMAGE = re.compile(r"Consider increasing the value for the 'analyzeduration'|pts \(\S+\) < dts \(\S+\)", re.I)
@@ -122,6 +129,27 @@ def describe(report: dict) -> str:
     }[report["verdict"]]
 
 
+# Codecs that store pictures which are never shown as packets of their own.
+HIDDEN_PICTURES = ("vp8",)
+
+
+def pictures_short(packets: int, pictures: int, info: MediaInfo) -> int:
+    """How many more video packets a file holds than pictures came of them, 0 when its storage explains the difference.
+
+    One packet is one picture in nearly every file. Field-coded video stores a picture as two packets, and
+    some codecs store pictures that are only built on; such a file is held to twice the count, or to the
+    length and frame rate its header states, instead. A difference of a packet or two is not counted.
+    """
+    short = packets - pictures
+    if short <= 2:
+        return 0
+    if info.interlaced or info.codec in HIDDEN_PICTURES or packets >= 1.5 * pictures:
+        expected = info.duration * info.fps
+        if abs(packets - 2 * pictures) <= max(4, 0.002 * packets) or (expected > 0 and abs(pictures - expected) <= max(2, 0.002 * expected)):
+            return 0
+    return short
+
+
 def check(info: MediaInfo, depth: str = "quick", cancel=None, on_progress=None) -> dict:
     """Read the whole file and report what is wrong with it.
 
@@ -131,21 +159,27 @@ def check(info: MediaInfo, depth: str = "quick", cancel=None, on_progress=None) 
     started = time.time()
     packets = ErrorLines()
     order = VIDEO_ORDER if info.v_index >= 0 and any(name in NO_DECODE_TIMES for name in (info.container or "").split(",")) else []
+    for pos, track in enumerate(info.audio):
+        if track.codec in PACKED_AUDIO:
+            order = [*order, f"-bsf:a:{pos}", EQUAL_TIMES_APART]
     try:
         # Position and progress by the pictures copied: ffmpeg's clock follows the track furthest behind, and
         # a subtitle track whose last line comes early would end the count there (see run_ffmpeg).
-        run_ffmpeg([*VERBOSITY, "-i", info.path, "-map", "0:v?", "-map", "0:a?", "-map", "0:s?", "-c", "copy", *order, "-f", "null", "-"],
-                   duration=info.duration, on_progress=on_progress if depth != "thorough" else None, cancel=cancel, errors=packets,
-                   frames=info.frames or 0, rate=info.fps or 0.0)
+        copied = run_ffmpeg([*VERBOSITY, "-i", info.path, "-map", "0:v?", "-map", "0:a?", "-map", "0:s?", "-c", "copy", *order, "-f", "null", "-"],
+                            duration=info.duration, on_progress=on_progress if depth != "thorough" else None, cancel=cancel, errors=packets,
+                            frames=info.frames or 0, rate=info.fps or 0.0)
     except ToolError as exc:
+        copied = {}
         packets.add(f"[error] The file could not be read to the end ({exc})")   # our own line: it must not take a warning's level
     findings = classify(packets, timed=False)
     if depth == "thorough":
         decoded = ErrorLines()
         video = ["-map", f"0:{info.v_index}"] if info.v_index >= 0 else []
+        shown: dict = {}
         try:
-            run_ffmpeg([*VERBOSITY, "-err_detect", "crccheck", "-i", info.path, *video, "-map", "0:a?", "-f", "null", "-"],
-                       duration=info.duration, on_progress=on_progress, cancel=cancel, errors=decoded)
+            # passthrough: the pictures written are the pictures decoded, none repeated or dropped to fit a frame rate
+            shown = run_ffmpeg([*VERBOSITY, "-err_detect", "crccheck", "-i", info.path, *video, "-map", "0:a?", "-fps_mode", "passthrough",
+                                "-f", "null", "-"], duration=info.duration, on_progress=on_progress, cancel=cancel, errors=decoded)
         except ToolError as exc:
             decoded.add(f"[error] Decoding error: the file could not be decoded to the end ({exc})")
         # Only what the demuxer and the decoders said. The discarded output has timestamp rules of its own.
@@ -155,6 +189,12 @@ def check(info: MediaInfo, depth: str = "quick", cancel=None, on_progress=None) 
         findings["damage"].sort(key=lambda e: (e["near"] is None, e["near"] or 0))
         findings["notes"] += inside["notes"]
         findings["lines"] += inside["lines"]
+        # Counted, not judged: a decoder can give no picture for a packet without a word (seen with pictures
+        # whose data is labelled as something else). A conversion's verification decides by where they are.
+        stored, pictures = int(copied.get("frames") or 0), int(shown.get("frames") or 0)
+        if video and stored and pictures and (lost := pictures_short(stored, pictures, info)):
+            findings["notes"].append({"message": f"{lost:,} of the file's {stored:,} video packets gave no picture when decoded", "count": 1, "near": None})
+            findings["pictures"] = {"packets": stored, "decoded": pictures}
     if info.duration <= 0:
         findings["timestamps"].append({"message": "The file header holds no duration", "count": 1, "near": None})
     elif packets.position and packets.position < info.duration * 0.95 - 2:

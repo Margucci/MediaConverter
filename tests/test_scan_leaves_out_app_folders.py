@@ -30,7 +30,7 @@ def library(tmp_path, monkeypatch):
 def test_adding_the_media_folder_queues_only_the_library_files(library):
     """What it tests: one file is found and queued; the copies in the backup and output folders are passed over."""
     db, media = library
-    assert scanner.enqueue(db, str(media)) == {"found": 1, "added": 1}
+    assert scanner.enqueue(db, str(media)) == {"found": 1, "added": 1, "processed": 0}
     assert [j["path"] for j in db.list_jobs(("queued",))] == [str(media / "Night Train" / "Episode 01.mkv")]
 
 

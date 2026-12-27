@@ -126,6 +126,9 @@ def settings_import_plan(db, data: dict) -> dict:
     current = db.settings()
     for key, value in list(data["settings"].items())[:500]:
         key = str(key)[:80]
+        if key in config.RETIRED or key in config.JOB_ONLY:
+            report.setdefault("retired", []).append(key)   # removed since the export was made: nothing to import
+            continue
         if key not in config.DEFAULTS:
             report["unknown"].append(key)
             continue

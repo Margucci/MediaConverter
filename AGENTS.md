@@ -46,6 +46,7 @@ positions it as a Tdarr alternative fitted to their own needs.
 ```
 vc/            the application (Python 3.12, FastAPI, SQLite); see docs/architecture.md
 web/           the UI: plain HTML, CSS and JavaScript, no build step
+web/classic/   the page of 0.13.2, kept for the layout switch; frozen, to be removed (see Conventions)
 tests/         pytest; each test's docstring or name says what it tests
 docs/          this handoff: requirements, architecture, tuning, testing, backlog, data
 Dockerfile, docker-compose.yml, .github/workflows/build.yml
@@ -80,7 +81,8 @@ Release checklist:
 
 1. Bump `VERSION` (semantic versioning; the project is 0.x).
 2. Add the version to `CHANGELOG.md` with a `### Highlights` section of 2 to 6 bullets (a test enforces
-   it; the About page shows highlights for older versions and the full entry for the newest).
+   it; Settings > About shows highlights for older versions and the full entry for the newest, and the
+   update notice shows the highlights of every version newer than the one running).
 3. Update `README.md` (feature list, status table, anything a user does differently).
 4. Update this file and `docs/`: move shipped items out of the backlog, record new findings and new gaps.
 5. Run the full test suite. Check changed pages in a browser.
@@ -237,3 +239,29 @@ Release checklist:
 - All database access goes through `Database._exec`, which reads every row before it releases the
   connection's lock, or happens inside `with db._lock`. Never hand a live sqlite cursor to code that
   runs outside the lock: all threads share one connection and its statement cache.
+- A setting that is removed goes into `config.RETIRED` (a stored or sent value is left out without an
+  error and an import lists it) or, when it lives on as a choice for one job only, into
+  `config.JOB_ONLY` with its default. A removed choice of a setting that stays is mapped in
+  `config.carried_over`. A test profile that names a removed setting is refused with the reason.
+- The order of the waiting files is one SQL string, `db.QUEUE_ORDER`, read by the list (`db.jobs`) and
+  by the worker (`db.claim_next`). Change the order there and nowhere else, or the Rundown stops
+  showing what runs next. `place` holds a move to the top or bottom, `start_now` a press on Start.
+- Nothing in the app installs anything or changes its own files. `vc/update.py` reads two public files
+  and stores what it read; it is the only code that makes an outbound request, it sends nothing about
+  the installation, and `update_check` turns it off. Keep it that way: a new outbound request needs the
+  owner's word, a setting, and a line in the README's "Outbound requests".
+- "Prepare for update" is a state of its own beside the queue's pause (`update.preparing`). While it is
+  on, the worker claims no file and the Start route answers 409. Any new way to start work must check it.
+- `web/classic/` is the page of 0.13.2 with the smallest changes that keep it working (the way back, the
+  removed settings). Do not add features there. A route the Classic page calls must keep answering
+  until the folder is removed (`tests/test_classic_layout_is_served.py` walks them). When the owner
+  says so: delete the folder, the `/classic` routes in `vc/api.py`, `layoutField()` and the redirect at
+  the top of `web/app.js`, and that test file.
+- Page code: a menu is built with `menuButton(label, items)`; `render()` leaves `main` alone while an
+  input or select there holds the cursor or one of its menus is open, so a handler of such a control
+  redraws its own part. A callback that measures the page later (`requestAnimationFrame`) must return
+  when its element is no longer on the page (`isConnected`), or two redraws in one frame chase each other.
+- Stand-in media that several tests need is built in `tests/standins.py`, with ffmpeg alone.
+- No figure, title or path from a real library goes into code, tests, docs or commit messages. Use
+  made-up ones ("Night Train", "Harbour Lights") or general wording; measured results that the owner
+  agreed to publish are in `docs/tuning.md` and `docs/data/` without names.

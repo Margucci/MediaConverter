@@ -1,0 +1,2766 @@
+"use strict";
+/* Video Converter web UI, the Classic layout: the page as it was in version 0.13.2, served under /classic/.
+   It is kept beside the new layout (web/app.js) for a while and will be removed; new features go into the new
+   layout only. Changed here since 0.13.2: the settings removed in 0.14.0 are gone, a result with a copied video
+   is shown without a score, and the tab bar ends with the way back to the new layout.
+   No build step, no dependencies. All text from the server (file names, messages) is set through textContent. */
+
+// Back to the new layout. The choice is remembered in this browser; the new page sends pages that moved to their new place.
+document.getElementById("to-new").addEventListener("click", (e) => {
+  e.preventDefault();
+  localStorage.setItem("vc-layout", "new");
+  location.href = "/" + location.hash;
+});
+
+const $ = (sel) => document.querySelector(sel);
+const main = $("#main");
+const state = { me: null, view: "queue", status: null, jobs: [], jobsTotal: 0, jobsAll: 0, pageAt: { queue: 0, history: 0 },
+  hist: { name: "", status: "", sort: "" },   // History: text the file's path must contain, one status or all, and the order
+  pageSize: [10, 25, 50, 100, 150, 200].includes(Number(localStorage.getItem("vc-page-size"))) ? Number(localStorage.getItem("vc-page-size")) : 50,
+  browsePath: "", selected: new Set(), timer: null,
+  filter: "", sysRange: localStorage.getItem("vc-range") || "2m", sysHistory: null, sysHover: null, chartW: 0, stats: null, statsDays: 30, statsAt: 0, statsFolder: "", statsBy: "files", statsOpen: {}, tb: { paths: [], count: 50, share: 0, codec: "hevc", plan: null, planFor: "", seed: null } };
+
+// ---------- helpers ----------
+const RANK = { viewer: 0, operator: 1, admin: 2 };
+const ROLE_NAME = { viewer: "Viewer", operator: "Operator", admin: "Admin" };
+// Whether the signed-in user's role reaches `role`. The server enforces the same rules; this only keeps
+// controls a user cannot use off the page.
+const can = (role) => !!state.me && RANK[state.me.role] >= RANK[role];
+
+function h(tag, attrs, ...children) {
+  if (attrs && attrs.need && !can(attrs.need)) return document.createComment("");  // a control this role cannot use
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (v === null || v === undefined || v === false || k === "need") continue;
+    if (k === "class") el.className = v;
+    else if (k.startsWith("on")) el.addEventListener(k.slice(2), v);
+    else if (k === "style") el.style.cssText = v;
+    else el.setAttribute(k, v === true ? "" : v);
+  }
+  for (const c of children.flat()) {
+    if (c === null || c === undefined || c === false) continue;
+    el.append(c.nodeType ? c : document.createTextNode(String(c)));
+  }
+  return el;
+}
+
+async function api(path, method = "GET", body) {
+  const res = await fetch("/api" + path, {
+    method, headers: body ? { "Content-Type": "application/json" } : {}, body: body ? JSON.stringify(body) : undefined,
+  });
+  if (!res.ok) {
+    let detail = res.statusText, code = "";
+    try { const body = await res.json(); detail = body.detail || detail; code = body.code || ""; } catch (e) { /* not JSON */ }
+    if (code === "signed_out" && state.me) { state.me = null; render(); }          // the session ended: back to the sign-in form
+    if (code === "password_change_required" && state.me && !gated()) { state.me.must_change = true; render(); }
+    const error = new Error(detail);
+    error.code = code;
+    throw error;
+  }
+  return res.json();
+}
+
+function toast(text) {
+  const t = $("#toast");
+  t.textContent = text;
+  t.classList.add("show");
+  clearTimeout(toast.timer);
+  toast.timer = setTimeout(() => t.classList.remove("show"), 3500);
+}
+const guard = (fn) => async (...a) => { try { await fn(...a); } catch (e) { toast(e.message); } };
+
+const tile = (label, value, note) => h("div", { class: "stat" }, h("span", { class: "label" }, label), h("b", {}, value), note ? h("span", { class: "msg" }, note) : null);
+
+function bytes(n) {
+  if (!n) return "0 B";
+  const units = ["B", "KB", "MB", "GB", "TB"];
+  const i = Math.min(units.length - 1, Math.floor(Math.log(Math.abs(n)) / Math.log(1024)));
+  return (n / 1024 ** i).toFixed(i < 2 ? 0 : 2) + " " + units[i];
+}
+const mbps = (bps) => (bps ? (bps / 1e6).toFixed(1) + " Mb/s" : "n/a");
+const base = (p) => p.split("/").pop();
+const pad = (n) => String(n).padStart(2, "0");
+/* Where a running step is in the file. Encoding and verifying go through the file from start to
+   end, so their progress is a position in it. Analysis and the search jump between samples, so
+   only the file's length is shown for them. */
+function positionText(job, duration) {
+  if (!duration) return "";
+  const timed = job.status === "encoding" || job.status === "verifying";
+  return timed ? `${clock(duration * job.progress)} / ${clock(duration)}` : `Length ${clock(duration)}`;
+}
+function clock(sec) {
+  sec = Math.max(0, Math.round(sec));
+  return `${pad(Math.floor(sec / 3600))}:${pad(Math.floor((sec % 3600) / 60))}:${pad(sec % 60)}`;
+}
+
+const STAGES = ["analyzing", "sampling", "encoding", "verifying", "finalizing"];
+const STAGE_LABEL = ["Analyze", "Sample", "Encode", "Verify", "Finalize"];
+const CODEC = { hevc: "HEVC", av1: "AV1", h264: "H.264", mpeg2video: "MPEG-2", vc1: "VC-1", mpeg4: "MPEG-4" };
+const codecName = (c) => CODEC[c] || (c || "").toUpperCase();
+
+function statusCell(job) {
+  const s = job.status;
+  if (STAGES.includes(s) && job.detail.waiting) return h("span", { class: "st wait" }, job.detail.waiting === "verify" ? "◌ Waiting to be verified" : job.detail.waiting_attempt > 1 ? "◌ Waiting to encode again" : "◌ Waiting to encode");
+  if (STAGES.includes(s)) return h("span", { class: "st run" }, `● ${STAGE_LABEL[STAGES.indexOf(s)]} ${Math.round(job.progress * 100)}%`);
+  if (s === "queued") return h("span", { class: "st wait" }, "○ Standby");
+  if (s === "done" && job.kind === "test") return h("span", { class: "st ok" }, "✓ Test complete");
+  if (s === "done" && job.kind === "check") {
+    const verdict = (job.detail.health || {}).verdict;
+    const look = { healthy: ["ok", "✓ Healthy"], repaired: ["ok", "✓ Repaired"], repairable: ["skip", "■ Repairable"], damaged: ["bad", "✗ Damaged"], unreadable: ["bad", "✗ Unreadable"] }[verdict] || ["wait", "Checked"];
+    return h("span", { class: "st " + look[0] }, look[1]);
+  }
+  if (s === "done" && job.detail.restored) return h("span", { class: "st wait" }, "↩ Original restored");
+  if (s === "done") return h("span", { class: "st ok" }, `✓ Verified −${Math.round(100 * (1 - job.output_size / job.source_size))}%`);
+  if (s === "skipped") return h("span", { class: "st skip" }, "■ Kept original");
+  if (s === "cancelled") return h("span", { class: "st wait" }, "■ Cancelled");
+  return h("span", { class: "st bad" }, job.detail.needs_program_change ? "✗ Failed: needs a program change" : "✗ Failed");
+}
+// Warnings a job carries (a header that disagrees with the file, a fallback, a ceiling): shown wherever the job is.
+const warningLine = (job) => ((job.detail.warnings || []).length
+  ? h("div", { class: "warnline" }, "⚠ " + job.detail.warnings.map((w) => w.label).join(", ")) : null);
+const warningBox = (d) => {
+  const rows = (d.warnings || []).map((w) => h("div", {}, h("b", {}, w.label + ": "), w.text));
+  if (d.needs_program_change) rows.unshift(h("div", {}, h("b", {}, "This result needs a change to the program. "), "It is on the Issues page, where the list can be exported and taken back to Claude."));
+  return rows.length ? h("div", { class: "warnbox", role: "alert" }, rows) : null;
+};
+
+function conversion(job, settings) {
+  const src = job.detail.source;
+  if (job.kind === "check") return `Health check, ${job.options.check_depth === "thorough" ? "thorough" : "quick"}${job.options.check_repair ? ", repair" : ""}`;
+  const target = codecName(job.options.codec || (settings && settings.codec) || "hevc");
+  return src ? `${codecName(src.codec)} → ${target} 10-bit` : `→ ${target} 10-bit`;
+}
+function qualityText(job) {
+  const d = job.detail;
+  if (job.kind === "check") return "";
+  if (d.result && d.result.video === "copied") return "video copied";
+  if (d.result) return typeof d.result.vmaf_mean === "number" ? `VMAF ${d.result.vmaf_mean.toFixed(1)}` : "";
+  if (d.prediction) return `est. ${d.prediction.sample_vmaf.toFixed(1)}`;
+  return "pending";
+}
+
+// Nothing but the sign-in or setup form is shown until someone is signed in with a name and password of their own.
+const gated = () => !state.me || state.me.must_change || state.me.needs_username;
+
+// ---------- header ----------
+const devMode = () => !!(state.status && state.status.settings.dev_mode);
+
+function renderHeader() {
+  const st = state.status;
+  // Files being worked on. Files that only stand in line for the encoder or for verification are not counted.
+  const running = st ? st.active.filter(Boolean) : [];
+  const active = running.filter((j) => !j.detail.waiting).length || running.length;
+  const paused = st && st.settings.paused;
+  const on = $("#onair");
+  // Files whose work was frozen with their own Pause button. When that is every file at work, nothing is live.
+  const held = st ? running.filter((j) => !j.detail.waiting && (st.paused || []).includes(j.id)).length : 0;
+  const allHeld = active > 0 && held === active;
+  $("#tally").classList.toggle("live", active > 0 && !allHeld);
+  on.classList.toggle("live", active > 0 && !allHeld);
+  on.textContent = allHeld ? `${held} file${held > 1 ? "s" : ""} paused`
+    : active ? `${active} encode${active > 1 ? "s" : ""}${held ? `, ${held} paused` : ""}` : paused ? "Paused" : "Standby";
+  document.querySelectorAll(".nav a").forEach((a) => {
+    const current = a.dataset.view === state.view || (state.view === "files" && a.dataset.view === "stats");   // the file list belongs to Statistics
+    a.classList.toggle("on", current);
+    if (current) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current");
+  });
+  // Development mode (Settings > System) shows the Test bench tab. Off, the tab is hidden; tests and their results are kept.
+  document.querySelector('.nav a[data-view="tests"]').hidden = !devMode();
+  const count = st && state.me && !gated() ? st.issues || 0 : 0;
+  const badge = $("#issue-count");
+  badge.hidden = !count;
+  badge.textContent = count ? ` (${count})` : "";
+  document.body.classList.toggle("signed-out", gated());
+  const account = $("#account");
+  account.hidden = !state.me;
+  if (state.me && account.dataset.who !== `${state.me.username}/${state.me.role}/${gated()}`) {
+    account.dataset.who = `${state.me.username}/${state.me.role}/${gated()}`;
+    account.replaceChildren(...[
+      h("span", { class: "who" }, h("b", {}, state.me.username), h("span", { class: "msg" }, ROLE_NAME[state.me.role] || state.me.role)),
+      gated() ? null : h("button", { class: "quiet small", onclick: () => passwordDialog() }, "Password"),
+      h("button", { class: "quiet small", onclick: guard(signOut) }, "Sign out")].filter(Boolean));
+  }
+  const theme = st ? st.settings.theme : "system";
+  if (theme === "system") document.documentElement.removeAttribute("data-theme");
+  else document.documentElement.setAttribute("data-theme", theme);
+}
+
+// ---------- queue view ----------
+function programPanel(job, n, settings, paused) {
+  const idx = STAGES.indexOf(job.status);
+  const d = job.detail;
+  const pct = Math.round(job.progress * 100);
+  const src = d.source || {};
+  const live = d.live || {};
+  let eta = "";
+  if (paused) eta = "Paused";
+  else if ((job.status === "encoding" || job.status === "verifying") && live.speed > 0 && src.duration) {
+    eta = "ETA " + clock((src.duration * (1 - job.progress)) / live.speed);
+  }
+  const hold = (what) => guard(() => api(`/jobs/${job.id}/${what}`, "POST").then(refresh));
+  const encoder = d.prediction ? d.prediction.encoder.replace("_", " ").toUpperCase() : "";
+  return h("section", { class: "panel program" + (paused ? " held" : "") },
+    h("div", { class: "between label" }, h("span", {}, `${job.kind === "test" ? "Test" : "Program"} · Channel ${n}`, paused ? h("span", { class: "heldtag" }, "Paused") : null),
+      h("span", { class: "accent" }, [codecName(job.options.codec || settings.codec) + " 10-bit", encoder].filter(Boolean).join(" · "))),
+    h("div", { class: "file mono" }, base(job.path)),
+    h("div", { class: "stages" }, STAGE_LABEL.map((name, i) => h("div", { class: "stage" + (i < idx ? " done" : i === idx ? " now" : "") }, name))),
+    h("div", { class: "meter" },
+      h("div", { class: "big mono" }, pct, h("small", {}, "%")),
+      h("div", { class: "bars" },
+        h("div", { class: "seg", role: "progressbar", "aria-valuenow": pct, "aria-valuemin": 0, "aria-valuemax": 100 }, h("i", { style: `width:${pct}%` })),
+        h("div", { class: "between mono", style: "font-size:13px" },
+          h("span", {}, positionText(job, src.duration)),
+          h("span", {}, eta)))),
+    h("div", { class: "msg" }, job.message),
+    paused ? h("div", { class: "msg heldnote" }, "This file is paused: its work is frozen where it stopped and carries on from there when resumed. It keeps its place, so files behind it at the same step wait. Restarting the app ends the pause and the file starts again.") : null,
+    warningLine(job),
+    h("div", { class: "stats" },
+      h("div", { class: "stat" }, h("span", { class: "label" }, "Speed"), h("b", {}, paused ? "paused" : live.fps ? `${Math.round(live.fps)} fps` : "n/a")),
+      h("div", { class: "stat" }, h("span", { class: "label" }, "Source"), h("b", {}, mbps(src.video_bitrate))),
+      h("div", { class: "stat" }, h("span", { class: "label" }, "Predicted saving"), h("b", {}, d.prediction ? `${d.prediction.predicted_saving_pct}%` : "n/a")),
+      h("div", { class: "stat" }, h("span", { class: "label" }, "Target"), h("b", {}, `VMAF ${settings.vmaf_target}`))),
+    h("div", { class: "actions" },
+      paused
+        ? h("button", { need: "operator", class: "small", onclick: hold("resume") }, "Resume")
+        : h("button", { need: "operator", class: "quiet small", onclick: hold("pause"), title: "Freeze this file's work where it is. Other files carry on." }, "Pause"),
+      h("button", { need: "operator", class: "quiet small", onclick: guard(() => api(`/jobs/${job.id}/cancel`, "POST").then(refresh)) }, "Cancel"),
+      h("button", { class: "quiet small", onclick: () => showJob(job.id) }, "Details")));
+}
+
+// Files that have been analyzed and wait for the encoder, and encoded files that wait to be verified.
+function linePanel(jobs) {
+  if (!jobs.length) return null;
+  const group = (what, title, note) => {
+    const rows = jobs.filter((job) => job.detail.waiting === what).sort((a, b) => a.id - b.id);
+    if (!rows.length) return null;
+    return h("div", { class: "linegroup" },
+      h("div", { class: "between" }, h("span", { class: "label", style: "color:var(--text)" }, `${title} · ${rows.length}`), h("span", { class: "msg" }, note)),
+      rows.map((job) => h("div", { class: "linerow" },
+        h("span", { class: "file mono" }, job.kind === "test" ? h("span", { class: "tag" }, "Test") : null, base(job.path)),
+        h("span", { class: "msg" }, job.message),
+        h("span", { class: "actions" },
+          h("button", { need: "operator", class: "quiet small", onclick: guard(() => api(`/jobs/${job.id}/cancel`, "POST").then(refresh)) }, "Cancel"),
+          h("button", { class: "quiet small", onclick: () => showJob(job.id) }, "Details")))));
+  };
+  return h("section", { class: "panel block inline" },
+    h("div", { class: "label" }, "In line"),
+    group("verify", "Encoded, waiting to be verified", "one file is verified at a time, up to 5 wait"),
+    group("encode", "Analyzed, waiting to encode", "one file encodes at a time, up to 5 wait"));
+}
+
+function gauge(label, value, pct) {
+  return h("div", { class: "gauge" },
+    h("div", { class: "between" }, h("span", { class: "label", style: "color:var(--text)" }, label), h("span", { class: "mono", style: "font-size:13px" }, value)),
+    h("div", { class: "track" }, h("i", { style: `width:${Math.max(0, Math.min(100, pct || 0))}%` })));
+}
+
+const CPU_SAVE_AFTER = 900;  // ms the Max CPU usage field waits after its last change before it saves
+
+// ---------- system panel ----------
+// Colours are assigned in this order, which is the order the palette was validated in. The decoder line is
+// also dashed, so it does not depend on telling its yellow from the encoder's orange.
+const SERIES = [["gpu", "GPU", "var(--s1)"], ["enc", "GPU encoder", "var(--s2)"], ["cpu", "CPU", "var(--s3)"], ["dec", "GPU decoder", "var(--s4)", "5 3"]];
+// The order of the hover box and of the bars above the graph: the processor first, then the card as the bars list it.
+const READ_ORDER = ["cpu", "gpu", "dec", "enc"];
+const inReadOrder = (series) => READ_ORDER.map((key) => series.find((s) => s[0] === key)).filter(Boolean);
+const RANGES = [["2m", "2 min"], ["15m", "15 min"], ["1h", "1 h"], ["24h", "24 h"]];
+const AXIS = {  // where the time ruler's ticks sit, in seconds before now
+  "2m": [[120, "-2:00"], [90, "-1:30"], [60, "-1:00"], [30, "-0:30"], [0, "now"]],
+  "15m": [[900, "-15 min"], [600, "-10 min"], [300, "-5 min"], [0, "now"]],
+  "1h": [[3600, "-60 min"], [2700, "-45"], [1800, "-30"], [900, "-15"], [0, "now"]],
+  "24h": [[86400, "-24 h"], [64800, "-18 h"], [43200, "-12 h"], [21600, "-6 h"], [0, "now"]],
+};
+const percent = (v) => (v === null || v === undefined ? "n/a" : `${Math.round(v)}%`);
+const timeOfDay = (t, seconds) => new Date(t * 1000).toLocaleTimeString([], seconds ? {} : { hour: "numeric", minute: "2-digit" });
+
+function setRange(name) {
+  state.sysRange = name;
+  localStorage.setItem("vc-range", name);
+  state.sysHistory = null;
+  refresh();
+}
+
+function timeline(history, shown) {
+  // CPU, GPU, decoder and encoder on one 0 to 100% chart, with a mark wherever a job changed stage.
+  const W = state.chartW || 320, H = 196, left = 34, right = 6, top = 22, bottom = 22;
+  const pw = W - left - right, ph = H - top - bottom, span = history.seconds, now = Date.now() / 1000;
+  const x = (t) => left + pw * Math.max(0, Math.min(1, 1 - (now - t) / span)), y = (v) => top + ph - ph * Math.max(0, Math.min(100, v)) / 100;
+  const chart = svg("svg", { class: "chart timeline", width: W, height: H, viewBox: `0 0 ${W} ${H}`, role: "img",
+    "aria-label": `${inReadOrder(shown).map((s) => s[1]).join(", ")} load over the last ${RANGES.find((r) => r[0] === history.range)[1]}` });
+  for (const p of [0, 25, 50, 75, 100]) {
+    chart.append(svg("line", { x1: left, x2: left + pw, y1: y(p), y2: y(p), class: p ? "grid" : "grid base" }),
+      svg("text", { x: left - 6, y: y(p) + 3.5, "text-anchor": "end", class: "tick" }, `${p}%`));
+  }
+  for (const [ago, label] of AXIS[history.range]) {
+    const tx = left + pw * (1 - ago / span);
+    chart.append(svg("line", { x1: tx, x2: tx, y1: top + ph, y2: top + ph + 4, class: "grid base" }),
+      svg("text", { x: tx, y: H - 5, "text-anchor": ago ? "middle" : "end", class: "tick" }, label));
+  }
+  let lastLabel = -Infinity;
+  for (const e of history.events) {
+    const ex = x(e.t);
+    chart.append(svg("line", { x1: ex, x2: ex, y1: top - 6, y2: top + ph, class: "event" }));
+    if (ex - lastLabel > 66) {  // only where a label has room; near the right edge it sits left of its line
+      const flip = ex > left + pw - 60;
+      chart.append(svg("text", { x: flip ? ex - 3 : ex + 3, y: top - 9, "text-anchor": flip ? "end" : "start", class: "tick event-label" }, e.label));
+      lastLabel = ex;
+    }
+  }
+  for (const [key, , color, dash] of [...shown].reverse()) {  // drawn so the first series ends up on top
+    let run = [];
+    const flush = () => { if (run.length > 1) chart.append(svg("polyline", { points: run.join(" "), fill: "none", stroke: color, "stroke-width": 2, "stroke-linejoin": "round", "stroke-dasharray": dash || null })); run = []; };
+    for (const p of history.points) {
+      if (p[key] === null || p[key] === undefined) flush(); else run.push(`${x(p.t).toFixed(1)},${y(p[key]).toFixed(1)}`);
+    }
+    flush();
+  }
+  const cross = svg("line", { y1: top, y2: top + ph, class: "cross", visibility: "hidden" });
+  const tip = h("div", { class: "tip", hidden: true });
+  const point = (fraction) => {
+    const t = now - span * (1 - fraction);
+    let best = null;
+    for (const p of history.points) if (!best || Math.abs(p.t - t) < Math.abs(best.t - t)) best = p;
+    if (!best) return;
+    const near = history.events.filter((e) => Math.abs(e.t - best.t) <= span / 30);
+    cross.setAttribute("x1", x(best.t)); cross.setAttribute("x2", x(best.t)); cross.setAttribute("visibility", "visible");
+    tip.replaceChildren(h("b", {}, timeOfDay(best.t, span <= 3600)),
+      ...inReadOrder(shown).map(([key, name, color]) => h("div", { class: "tiprow" }, h("i", { style: `background:${color}` }), h("span", {}, name), h("span", { class: "mono" }, percent(best[key])))),
+      ...near.map((e) => h("div", { class: "msg" }, `${e.job ? `Job ${e.job}: ` : ""}${e.label}`)));
+    tip.hidden = false;
+    tip.style.left = `${Math.min(W - 176, Math.max(0, x(best.t) + 10))}px`;
+    tip.style.top = `${top + 4}px`;
+  };
+  chart.append(cross, svg("rect", { x: left, y: top, width: pw, height: ph, fill: "transparent",
+    onmousemove: (e) => { const box = chart.getBoundingClientRect(); state.sysHover = (e.clientX - box.left - left) / pw; point(state.sysHover); },
+    onmouseleave: () => { state.sysHover = null; tip.hidden = true; cross.setAttribute("visibility", "hidden"); } }));
+  if (state.sysHover !== null && state.sysHover !== undefined) point(state.sysHover);  // a redraw keeps the reading under the pointer
+  return [h("div", { class: "chartbox timelinebox" }, chart, tip)];
+}
+
+function memoryPanel(sys) {
+  const m = sys.memory, gb = (b) => `${(b / 1073741824).toFixed(1)} GB`;
+  if (!m || !m.total) return null;
+  const parts = [["This app", m.app, "var(--s1)"], ["ZFS cache", m.zfs_cache, "var(--s3)"], [m.app === null && m.zfs_cache === null ? "In use" : "Everything else", m.other, "var(--s-other)"]]
+    .filter((p) => p[1] !== null && p[1] !== undefined);
+  return h("div", { class: "gauge" },
+    h("div", { class: "between" }, h("span", { class: "label", style: "color:var(--text)" }, "Memory"), h("span", { class: "mono", style: "font-size:13px" }, `${gb(m.total)} installed`)),
+    h("div", { class: "stack", role: "img", "aria-label": `Memory: ${parts.map((p) => `${p[0]} ${gb(p[1])}`).join(", ")}, free ${gb(m.free)}` },
+      parts.map(([, v, color]) => h("i", { style: `width:${Math.max(0.6, 100 * v / m.total).toFixed(2)}%;background:${color}` }))),
+    h("div", { class: "legend" },
+      parts.map(([name, v, color]) => h("div", {}, h("i", { style: `background:${color}` }), h("span", {}, name), h("span", { class: "mono" }, gb(v)))),
+      h("div", {}, h("i", { class: "free" }), h("span", {}, "Free"), h("span", { class: "mono" }, gb(m.free)))));
+}
+
+function sidePanel(st) {
+  const sys = st.system || { gpus: st.gpus, history: [], events: [] };
+  const gpu = sys.gpus[0];
+  const counts = st.stats.counts;
+  const total = Object.values(counts).reduce((a, b) => a + b, 0);
+  const range = state.sysRange || "2m";
+  const history = range !== "2m" && state.sysHistory && state.sysHistory.range === range ? state.sysHistory
+    : { range: "2m", seconds: 120, points: sys.history || [], events: sys.events || [] };
+  const current = { gpu: gpu ? gpu.load : null, enc: gpu ? gpu.encoder_load : null, cpu: sys.cpu, dec: gpu ? gpu.decoder_load : null };
+  const shown = SERIES.filter(([key]) => current[key] !== null && current[key] !== undefined);
+  const bar = (key) => {
+    const found = shown.find((x) => x[0] === key);
+    if (!found) return null;
+    const [, name, color] = found;
+    return h("div", { class: "seriesrow" }, h("i", { style: `background:${color}` }), h("span", { class: "label", style: "color:var(--text)" }, name),
+      h("div", { class: "track" }, h("i", { style: `width:${Math.max(0, Math.min(100, current[key]))}%;background:${color}` })), h("span", { class: "mono" }, percent(current[key])));
+  };
+  const known = (v) => v !== null && v !== undefined;
+  // Top to bottom: the processor, memory, then the graphics card, then the history of the bars above.
+  const kids = [h("div", { class: "label" }, gpu ? `System · ${gpu.name}` : "System"),
+    bar("cpu"),
+    memoryPanel(sys),
+    known(sys.cpu_temp_c) ? gauge("CPU temperature", `${Math.round(sys.cpu_temp_c)} °C`, sys.cpu_temp_c) : null,
+    bar("gpu"), bar("dec"), bar("enc"),
+    gpu && gpu.mem_total_mb ? gauge("VRAM", `${(gpu.mem_used_mb / 1024).toFixed(1)} / ${(gpu.mem_total_mb / 1024).toFixed(0)} GB`, 100 * gpu.mem_used_mb / gpu.mem_total_mb) : null,
+    gpu && known(gpu.temp_c) ? gauge("GPU temperature", `${gpu.temp_c} °C`, gpu.temp_c) : null,
+    gpu ? null : h("div", { class: "msg" }, "No GPU telemetry. Load and VRAM are reported for NVIDIA cards (nvidia-smi) and AMD cards (sysfs). Intel does not expose them here."),
+    shown.length ? h("div", { class: "ranges" }, h("span", { class: "msg" }, "History"),
+      RANGES.map(([name, label]) => h("button", { class: name === range ? "solid small" : "quiet small", "aria-pressed": name === range ? "true" : "false", onclick: () => setRange(name) }, label))) : null,
+    ...(shown.length ? timeline(history, shown) : []),
+    h("div", { class: "recovered" },
+      h("span", { class: "label" }, "Space recovered"), h("b", {}, bytes(st.stats.saved_bytes)),
+      h("span", {}, `${(counts.done || 0).toLocaleString()} converted · ${(counts.skipped || 0).toLocaleString()} kept · ${(counts.failed || 0).toLocaleString()} failed · ${total.toLocaleString()} total`))];
+  const panel = h("aside", { class: "panel side" }, kids);
+  requestAnimationFrame(() => {  // the chart is drawn in real pixels, so it follows the panel's width
+    // A panel that a later redraw has already replaced measures 0 wide: acting on it would redraw again, and two
+    // redraws within one frame would then chase each other without end.
+    if (!panel.isConnected) return;
+    const box = panel.querySelector(".timelinebox");
+    if (box && Math.abs(box.clientWidth - (state.chartW || 320)) > 3) { state.chartW = box.clientWidth; render(); }
+  });
+  return panel;
+}
+
+function jobTable(jobs, settings, history) {
+  if (!jobs.length) return h("div", { class: "empty" }, history ? "Nothing has finished yet." : "The queue is empty. Add files or folders to begin.");
+  const first = (state.pageAt[history ? "history" : "queue"] || 0) * state.pageSize;   // the number is the place in the whole list, not on the page
+  const rows = jobs.map((job, i) => h("tr", { class: "click", onclick: () => showJob(job.id) },
+    h("td", { class: "mono", style: "font-size:13px" }, pad(first + i + 1)),
+    h("td", { class: "name" }, job.kind === "test" ? h("span", { class: "tag" }, "Test") : job.kind === "check" ? h("span", { class: "tag" }, "Check") : null, base(job.path)),
+    h("td", {}, conversion(job, settings)),
+    h("td", { class: "mono", style: "font-size:13px" }, qualityText(job)),
+    h("td", { class: "mono", style: "font-size:13px;white-space:nowrap" }, job.status === "done" && job.output_size ? `${bytes(job.source_size)} → ${bytes(job.output_size)}` : bytes(job.source_size),
+      job.status === "queued" && job.estimate !== null && job.estimate !== undefined && settings && settings.queue_order === "savings"
+        ? h("div", { class: "msg" }, job.facts && job.facts.skip ? "likely left untouched" : `expected saving ${bytes(job.estimate)}`) : null),
+    h("td", {}, statusCell(job), warningLine(job), history && (job.status !== "done" || job.kind === "check") ? h("div", { class: "msg", style: "max-width:340px" }, job.message) : null),
+    h("td", {}, h("div", { class: "actions" },
+      history
+        ? [h("button", { need: "operator", class: "quiet small", onclick: guard((e) => { e.stopPropagation(); return api(`/jobs/${job.id}/retry`, "POST").then(refresh); }) }, "Retry"),
+           h("button", { need: "operator", class: "quiet small", "aria-label": "Remove from history", onclick: guard((e) => { e.stopPropagation(); return api(`/jobs/${job.id}`, "DELETE").then(refresh); }) }, "Remove")]
+        : h("button", { need: "operator", class: "quiet small", onclick: guard((e) => { e.stopPropagation(); return api(`/jobs/${job.id}/cancel`, "POST").then(refresh); }) }, "Cancel")))));
+  return h("div", { class: "scroll" }, h("table", {},
+    h("thead", {}, h("tr", {}, ["#", "File", "Conversion", "Quality", "Size", "Status", ""].map((t) => h("th", { scope: "col" }, t)))),
+    h("tbody", {}, rows)));
+}
+
+// Standing warnings at the top of the Queue page. They stay for as long as their cause does.
+function queueNotices(st) {
+  const s = st.settings, out = [];
+  // Shown until an Admin dismisses it. The dismissal is kept on the server and ends by itself when originals are kept again,
+  // so the warning stands anew the next time deletion is turned on.
+  if (s.output_mode === "replace" && !String(s.backup_dir || "").trim() && !st.no_backup_ack) {
+    out.push(h("div", { class: "st bad notice", role: "alert" },
+      h("b", {}, "Originals are deleted, not kept. "),
+      "Output handling is \"Replace original\" and no backup folder is set, so each original is deleted once its new file has passed all checks. ",
+      h("a", { href: "#settings/common" }, "Set a backup folder in Settings"), " to keep them. ",
+      h("button", { need: "admin", id: "ack-no-backup", class: "quiet small", type: "button", title: "Hides this warning for everyone until a backup folder has been set and removed again, or Replace original has been switched off and on",
+        onclick: guard(async () => { await api("/settings/acknowledge-no-backup", "POST"); await refresh(); toast("Warning dismissed. Originals are still deleted once their new file has passed all checks."); }) },
+        "I understand, dismiss")));
+  }
+  if (st.low_space) {
+    out.push(h("div", { class: "st bad notice", role: "alert" },
+      h("b", {}, "The queue is on hold: low space. "),
+      `${st.low_space.path} has ${bytes(st.low_space.free)} free, below your limit of ${bytes(st.low_space.limit)}. Files in work go on; no new file starts. The queue goes on by itself when there is room again. `,
+      h("a", { href: "#settings/storage" }, "Change the limit in Settings"), "."));
+  }
+  out.push(...locationNotices());
+  return out;
+}
+
+function viewQueue() {
+  const st = state.status;
+  if (!st) return [h("div", { class: "panel empty" }, "Connecting…")];
+  const active = st.active.filter(Boolean);
+  // A file that is being worked on gets a panel. Files standing in line, for the encoder or to be verified, share one list.
+  const working = active.filter((job) => !job.detail.waiting);
+  const programs = working.length
+    ? working.map((job, i) => programPanel(job, i + 1, st.settings, (st.paused || []).includes(job.id)))
+    : [h("section", { class: "panel program" }, h("div", { class: "label" }, "Program"),
+        h("div", { class: "empty" }, st.settings.paused ? "The queue is paused." : "No encode is running."))];
+  const line = linePanel(active.filter((job) => job.detail.waiting));
+  if (line) programs.push(line);
+  return [
+    ...queueNotices(st),
+    h("div", { class: "row" }, h("div", { style: "flex:3 1 560px;min-width:0;display:flex;flex-direction:column;gap:14px" }, programs), sidePanel(st)),
+    h("section", { class: "panel block" },
+      h("div", { class: "between" },
+        h("span", { class: "label" }, `Rundown · ${state.jobsTotal.toLocaleString()} item${state.jobsTotal === 1 ? "" : "s"}`),
+        h("div", { class: "actions" },
+          h("button", { need: "operator", class: "quiet", onclick: guard(() => api("/settings", "PUT", { paused: !st.settings.paused }).then(refresh)) }, st.settings.paused ? "Resume queue" : "Pause queue"),
+          h("button", { need: "operator", class: "quiet", onclick: guard(() => api("/jobs/clear?which=queued", "POST").then(refresh)) }, "Clear waiting"),
+          h("button", { need: "operator", onclick: () => { location.hash = "library"; } }, "+ Add files or folders"))),
+      jobTable(state.jobs, st.settings, false), pager("queue")),
+  ];
+}
+
+// Pages of a job list. The list can hold thousands of files (a watch folder on a whole library), so the server
+// sends one page and the total; the 2-second refresh fetches only the page on screen. The page size is remembered
+// in this browser.
+const PAGE_SIZES = [10, 25, 50, 100, 150, 200];
+// History is narrowed and ordered by the server, over the whole list and not only the page on screen.
+const histQuery = () => `&name=${encodeURIComponent(state.hist.name.trim())}&status=${state.hist.status}&sort=${state.hist.sort}`;
+const jobsUrl = (view) => `/jobs?view=${view}&paged=1&limit=${state.pageSize}&offset=${(state.pageAt[view] || 0) * state.pageSize}${view === "history" ? histQuery() : ""}`;
+async function loadJobs(view) {
+  let found = await api(jobsUrl(view));
+  const last = Math.max(0, Math.ceil(found.total / state.pageSize) - 1);
+  if ((state.pageAt[view] || 0) > last) { state.pageAt[view] = last; found = await api(jobsUrl(view)); }   // the list got shorter
+  state.jobs = found.items; state.jobsTotal = found.total; state.jobsAll = found.all === undefined ? found.total : found.all;
+}
+function pager(view) {
+  const total = state.jobsTotal, size = state.pageSize, at = state.pageAt[view] || 0, pages = Math.max(1, Math.ceil(total / size));
+  if (total <= PAGE_SIZES[0]) return null;   // fits on the smallest page: no controls
+  const go = guard(async (to) => { state.pageAt[view] = Math.max(0, Math.min(pages - 1, to)); await loadJobs(view); render(); });
+  const btn = (label, name, to, off) => h("button", { type: "button", class: "quiet small", "aria-label": name, disabled: off, onclick: () => go(to) }, label);
+  const first = at * size + 1, lastShown = Math.min(total, (at + 1) * size);
+  return h("nav", { class: "pager", "aria-label": "Pages of this list" },
+    h("span", { class: "msg" }, `${first.toLocaleString()} to ${lastShown.toLocaleString()} of ${total.toLocaleString()}`),
+    h("div", { class: "actions" },
+      btn("« First", "First page", 0, at === 0), btn("‹ Previous", "Previous page", at - 1, at === 0),
+      h("span", { class: "mono", "aria-current": "page" }, `Page ${(at + 1).toLocaleString()} of ${pages.toLocaleString()}`),
+      btn("Next ›", "Next page", at + 1, at >= pages - 1), btn("Last »", "Last page", pages - 1, at >= pages - 1)),
+    h("label", { class: "msg persize" }, "Per page ",
+      h("select", { onchange: guard(async (e) => {
+        const firstRow = at * state.pageSize;   // keep the first row on screen in view at the new size
+        state.pageSize = Number(e.target.value); localStorage.setItem("vc-page-size", state.pageSize);
+        state.pageAt[view] = Math.floor(firstRow / state.pageSize);
+        e.target.blur(); await loadJobs(view); render();
+      }) }, PAGE_SIZES.map((n) => h("option", { value: n, selected: n === size }, n)))));
+}
+
+// ---------- history ----------
+const HIST_STATUS = [["", "All statuses"], ["done", "Converted or checked"], ["skipped", "Kept original"], ["failed", "Failed"], ["cancelled", "Cancelled"]];
+const HIST_SORT = [["", "Newest first"], ["status", "By status"]];
+const histFiltered = () => Boolean(state.hist.name.trim() || state.hist.status);
+const histCount = () => (histFiltered() ? `History · ${state.jobsTotal.toLocaleString()} of ${state.jobsAll.toLocaleString()} entries` : `History · ${state.jobsTotal.toLocaleString()} entr${state.jobsTotal === 1 ? "y" : "ies"}`);
+// The list and its pager alone. The name box keeps the cursor while the list under it changes: the page's
+// general redraw leaves a page alone while a box on it holds the cursor (see render()).
+function historyList() {
+  const st = state.status;
+  return [!state.jobs.length && histFiltered() ? h("div", { class: "empty" }, "No entry matches. Change the name or the status above.") : jobTable(state.jobs, st ? st.settings : null, true), pager("history")];
+}
+// Draws the list, the count and the "Show all" button in place. False when History is not on screen as a page.
+function histRedraw() {
+  const list = $("#hist-list"), count = $("#hist-count");
+  if (state.view !== "history" || !list || !count || gated() || "gate" in main.dataset) return false;
+  list.replaceChildren(...historyList().filter(Boolean)); count.textContent = histCount();
+  const clear = $("#hist-clear-filter");
+  if (clear) clear.hidden = !histFiltered();
+  return true;
+}
+let histTimer = null, histAsked = 0;
+async function histApply() {
+  const asked = ++histAsked;
+  state.pageAt.history = 0;
+  await loadJobs("history");
+  if (asked !== histAsked || state.view !== "history") return;   // a newer request is on its way, or the page was left
+  if (!histRedraw()) render();
+}
+function viewHistory() {
+  const pick = (key, id, label, options) => h("label", { class: "msg" }, label + " ",
+    h("select", { id, onchange: guard(async (e) => { state.hist[key] = e.target.value; await histApply(); }) },   // the cursor stays, so the arrow keys step on
+      options.map(([value, text]) => h("option", { value, selected: state.hist[key] === value }, text))));
+  return [h("section", { class: "panel block" },
+    h("div", { class: "between" }, h("span", { class: "label", id: "hist-count" }, histCount()),
+      h("button", { need: "operator", class: "quiet", onclick: guard(() => api("/jobs/clear?which=history", "POST").then(refresh)) }, "Clear history")),
+    h("div", { class: "filterbar histbar" },
+      h("input", { id: "histName", type: "text", placeholder: "Filter by file or folder name", "aria-label": "Filter History by file or folder name", value: state.hist.name,
+        oninput: (e) => { state.hist.name = e.target.value; clearTimeout(histTimer); histTimer = setTimeout(guard(histApply), 250); } }),
+      pick("status", "histStatus", "Status", HIST_STATUS), pick("sort", "histSort", "Sort", HIST_SORT),
+      h("button", { type: "button", id: "hist-clear-filter", class: "quiet small", hidden: !histFiltered(),
+        onclick: guard(async () => { state.hist.name = ""; state.hist.status = ""; $("#histName").value = ""; $("#histStatus").value = ""; await histApply(); }) }, "Show all")),
+    h("div", { id: "hist-list" }, historyList()))];
+}
+
+// ---------- test bench ----------
+const median = (xs) => { const s = [...xs].sort((a, b) => a - b); return s.length ? s[Math.floor(s.length / 2)] : null; };
+
+function viewTests() {
+  const t = state.tests;
+  if (!t) return [h("div", { class: "panel empty" }, "Loading…")];
+  const sel = t.selection;
+  const tb = state.tb;
+  const keep = (key) => (e) => { tb[key] = e.target.value; };
+  const request = () => ({ paths: tb.paths, count: Math.max(1, Math.min(Number(tb.count) || 50, 500)),
+    full_share: Math.max(0, Math.min(Number(tb.share) || 0, 100)), options: { codec: tb.codec } });
+  // The preview belongs to one set of inputs and one scan. Anything else means it is fetched again.
+  const wanted = JSON.stringify([request(), sel.scanned_at, sel.running]);
+  if (can("operator") && !sel.running && tb.planFor !== wanted) {
+    tb.planFor = wanted;
+    api("/tests/plan", "POST", request()).then((found) => { if (tb.planFor === wanted) { tb.plan = found; tb.seed = found.seed; } })
+      .catch((e) => { tb.plan = null; toast(`The preview failed: ${e.message}`); }).then(render);
+  }
+  const plan = sel.running ? null : tb.plan;
+  const scanNow = guard(async () => { await api("/tests/scan", "POST", { paths: tb.paths }); toast("Scanning the folders."); refresh(); });
+  const queueNow = guard(async () => {
+    const done = await api("/tests/select", "POST", { ...request(), seed: tb.seed });
+    tb.planFor = ""; toast(done.message); refresh();
+  });
+  const saving = (j) => (j.detail.result ? j.detail.result.saving_pct : j.detail.prediction ? j.detail.prediction.predicted_saving_pct : null);
+  const vmaf = (j) => (j.detail.result ? j.detail.result.vmaf_mean : j.detail.prediction ? j.detail.prediction.sample_vmaf : null);
+  const groups = {};
+  // Summarized by what decides the conversion most: the first three traits of the combination.
+  const kind = (j) => (j.options.test_group || "other").split(" · ").slice(0, 3).join(" · ");
+  for (const j of t.jobs) if (j.status === "done") (groups[kind(j)] = groups[kind(j)] || []).push(j);
+  const rows = t.jobs.map((j) => {
+    const d = j.detail, p = d.prediction || {}, tm = d.timing || {};
+    return h("tr", { class: "click", onclick: () => showJob(j.id) },
+      h("td", { class: "name" }, base(j.path)),
+      h("td", {}, j.options.test_group || "", j.options.test_extreme ? h("div", { class: "msg" }, j.options.test_extreme) : null,
+        j.options.test_profile ? h("div", { class: "msg" }, `Profile: ${j.options.test_profile}${j.options.test_run ? ` · ${j.options.test_run}` : ""}`) : null),
+      h("td", {}, p.encoder ? `${p.encoder} · ${p.config}` : ""),
+      h("td", { class: "mono" }, p.q !== undefined ? p.q : ""),
+      h("td", { class: "mono" }, vmaf(j) !== null ? vmaf(j).toFixed(1) : ""),
+      h("td", { class: "mono" }, saving(j) !== null ? `${saving(j)}%${d.result ? "" : " est."}` : ""),
+      h("td", { class: "mono" }, tm.encode_fps ? `${tm.encode_fps} fps` : tm.search_seconds ? `${tm.search_seconds}s search` : ""),
+      h("td", {}, statusCell(j), warningLine(j), j.status !== "done" && j.message ? h("div", { class: "msg", style: "max-width:300px" }, j.message) : null));
+  });
+  return [
+    h("section", { class: "panel block" },
+      h("div", { class: "between" }, h("span", { class: "label" }, "Test bench"),
+        h("div", { class: "actions" },
+          h("button", { need: "admin", class: "quiet", onclick: () => profileDialog(false), title: "Paste a described test run: its goal, files and settings" }, "Import profile"),
+          h("button", { need: "operator", onclick: scanNow, disabled: sel.running }, sel.running ? "Scanning…" : "Scan folders"))),
+      h("div", { class: "msg", style: "padding:0 12px 12px" }, "A scan reads the header of every video file in the chosen folders and remembers it, so a later scan only reads files that are new or changed. The test set is then built from combinations of traits: every combination gets one test before any gets a second, and the rest follow how common each combination is. The largest file and the highest-bitrate file of each resolution are always included, so the bitrate the encoder needs can be measured where it is highest; tests encode with no bitrate limit in the way and record the average and peak they reach. Files the current settings would skip, HDR included, are left out. Originals are never modified and test outputs are deleted."),
+      h("div", { class: "form" },
+        h("div", { class: "field" }, h("span", { class: "label" }, "Folders to draw from"),
+          tb.paths.length ? h("div", { class: "chips" }, tb.paths.map((p) => h("span", { class: "chip" }, p,
+            h("button", { class: "quiet small", style: "min-height:0;padding:0 6px;border:0", "aria-label": `Remove ${p}`, onclick: () => { tb.paths = tb.paths.filter((x) => x !== p); render(); } }, "×"))))
+            : h("span", { class: "mono", style: "font-size:13px" }, "Whole library"),
+          h("div", { class: "actions" }, h("button", { class: "quiet small", onclick: () => { location.hash = "library"; } }, "Choose folders in Library"),
+            tb.paths.length ? h("button", { class: "quiet small", onclick: () => { tb.paths = []; render(); } }, "Use whole library") : null),
+          h("span", { class: "help" }, "In Library, tick the folders to sample and press Test selected folders.")),
+        h("div", { class: "field" }, h("label", { class: "label", for: "tb-count" }, "Files to test"), h("input", { id: "tb-count", type: "number", min: 1, max: 500, value: tb.count, onchange: (e) => { tb.count = e.target.value; render(); } })),
+        h("div", { class: "field" }, h("label", { class: "label", for: "tb-share" }, "Share run at full depth (%)"), h("input", { id: "tb-share", type: "number", min: 0, max: 100, step: 5, value: tb.share, onchange: (e) => { tb.share = e.target.value; render(); } }),
+          h("span", { class: "help" }, "Full depth encodes and verifies the whole file, which is slow and needs temp space. The rest run on samples only. Full-depth tests are spread over different combinations.")),
+        h("div", { class: "field" }, h("label", { class: "label", for: "tb-codec" }, "Codec"), h("select", { id: "tb-codec", onchange: (e) => { tb.codec = e.target.value; render(); } }, h("option", { value: "hevc", selected: tb.codec === "hevc" }, "HEVC"), h("option", { value: "av1", selected: tb.codec === "av1" }, "AV1")))),
+      sel.message ? h("div", { class: "msg", style: "padding:0 12px 12px" }, sel.running && sel.pool ? `${sel.message} (${sel.probed.toLocaleString()} read)` : sel.message) : null),
+    plan && !plan.files ? h("section", { class: "panel empty" }, "These folders have not been scanned yet. Press Scan folders to see what they hold.") : null,
+    plan && plan.files ? h("section", { class: "panel block" },
+      h("div", { class: "between" }, h("span", { class: "label" }, "Coverage of this test set"),
+        h("button", { need: "operator", onclick: queueNow, disabled: !plan.picked }, `Queue ${plan.picked} test${plan.picked === 1 ? "" : "s"}`)),
+      h("div", { class: "tiles" }, [
+        ["Files scanned", plan.files.toLocaleString(), `${plan.usable.toLocaleString()} can be tested`],
+        ["Combinations", plan.combinations.length.toLocaleString(), `${plan.covered.toLocaleString()} get a test`],
+        ["Files in tested combinations", plan.usable ? `${Math.round(100 * plan.covered_files / plan.usable)}%` : "0%", `${plan.covered_files.toLocaleString()} of ${plan.usable.toLocaleString()}`],
+        ["Full depth", plan.full.toLocaleString(), `${(plan.picked - plan.full).toLocaleString()} on samples only`],
+        ["Largest and highest bitrate", (plan.extremes || 0).toLocaleString(), "per resolution, always included"],
+      ].map(([k, v, note]) => tile(k, v, note))),
+      Object.keys(plan.left_out).length ? h("div", { class: "msg", style: "padding:0 12px 12px" }, `Left out: ${Object.entries(plan.left_out).map(([why, n]) => `${n.toLocaleString()} ${why}`).join(", ")}.`) : null,
+      h("details", { class: "fold", open: !!tb.showTraits, ontoggle: (e) => { tb.showTraits = e.target.open; } }, h("summary", {}, "By trait"),
+        h("div", { class: "scroll" }, h("table", {}, h("thead", {}, h("tr", {}, ["Trait", "Value", "Files", "Tests"].map((x) => h("th", { scope: "col" }, x)))),
+          h("tbody", {}, plan.traits.flatMap((t) => t.values.map((v, i) => h("tr", {},
+            h("td", {}, i ? "" : `${t.name}${t.in_combination ? "" : " (balanced only)"}`), h("td", {}, v.value), h("td", { class: "mono" }, v.files.toLocaleString()),
+            h("td", { class: "mono" }, v.picked || h("span", { class: "msg" }, "none"))))))))),
+      h("details", { class: "fold", open: !!tb.showCombos, ontoggle: (e) => { tb.showCombos = e.target.open; } }, h("summary", {}, `By combination · ${plan.combinations.length}`),
+        h("div", { class: "scroll", style: "max-height:420px;overflow:auto" }, h("table", {}, h("thead", {}, h("tr", {}, ["Combination", "Files", "Size", "Tests", "Full depth"].map((x) => h("th", { scope: "col" }, x)))),
+          h("tbody", {}, plan.combinations.map((c) => h("tr", {}, h("td", {}, c.combination), h("td", { class: "mono" }, c.files.toLocaleString()), h("td", { class: "mono" }, bytes(c.bytes)),
+            h("td", { class: "mono" }, c.picked || h("span", { class: "msg" }, "none")), h("td", { class: "mono" }, c.full || "")))))))) : null,
+    Object.keys(groups).length ? h("section", { class: "panel block" },
+      h("div", { class: "between" }, h("span", { class: "label" }, "Results by kind of source")),
+      h("div", { class: "scroll" }, h("table", {}, h("thead", {}, h("tr", {}, ["Source", "Tests", "Median saving", "Median VMAF", "Median q"].map((x) => h("th", { scope: "col" }, x)))),
+        h("tbody", {}, Object.entries(groups).sort(([a], [b]) => a.localeCompare(b)).map(([g, js]) => h("tr", {}, h("td", {}, g), h("td", { class: "mono" }, js.length),
+          h("td", { class: "mono" }, `${median(js.map(saving).filter((v) => v !== null))}%`), h("td", { class: "mono" }, median(js.map(vmaf).filter((v) => v !== null))),
+          h("td", { class: "mono" }, median(js.map((j) => (j.detail.prediction || {}).q).filter((v) => v !== undefined))))))))) : null,
+    h("section", { class: "panel block" },
+      h("div", { class: "between" }, h("span", { class: "label" }, `Tests · ${t.jobs.length}`),
+        h("div", { class: "actions" },
+          h("a", { class: "btn-link", href: "/api/tests/export", download: "mediaconverter-tests.json" }, "Export results (JSON)"),
+          h("a", { class: "btn-link", href: "/api/tests/export?redact=true", download: "mediaconverter-tests-redacted.json", title: "File and folder names are replaced with codes and track titles are removed" }, "Export redacted"),
+          h("button", { need: "operator", class: "quiet", onclick: guard(() => api("/tests/clear", "POST").then(refresh)) }, "Clear tests"))),
+      t.jobs.length ? h("div", { class: "scroll" }, h("table", {}, h("thead", {}, h("tr", {}, ["File", "Source", "Chosen configuration", "q", "VMAF", "Saving", "Speed", "Status"].map((x) => h("th", { scope: "col" }, x)))), h("tbody", {}, rows)))
+        : h("div", { class: "empty" }, "No tests yet.")),
+  ];
+}
+
+// ---------- test profile import ----------
+// A profile is text written outside the app (docs/test-profiles.md): a goal, the media to test and the settings to test it with.
+// Pasting it shows what it would do; nothing is queued until Queue is pressed.
+// One dialog for both: a test profile (Test bench) and an import list (Library). An import list is a profile whose
+// verified outputs are kept in the output folder; from the Library they are kept whether or not the text says so.
+function profileDialog(keep) {
+  const what = keep ? "list" : "test profile";
+  const box = h("textarea", { id: "profile-text", class: "mono profilebox", rows: 10, spellcheck: "false", "aria-label": keep ? "Import list" : "Test profile", placeholder: `Paste the ${what} here` });
+  const out = h("div", { id: "profile-preview", "aria-live": "polite" });
+  const preview = async () => {
+    let p;
+    try { p = await api("/tests/profile/preview", "POST", { text: box.value, keep }); }
+    catch (e) { out.replaceChildren(h("div", { class: "st bad", style: "padding:10px 12px;margin-top:12px" }, e.message)); return; }
+    const text = box.value;
+    const queueNow = guard(async () => {
+      const done = await api("/tests/profile/queue", "POST", { text, keep });
+      $("#dialog").close(); toast(done.message); refresh();
+    });
+    out.replaceChildren(...[
+      h("h3", { style: "margin:16px 0 4px" }, p.name),
+      h("p", { class: "msg", style: "margin:0 0 10px" }, p.goal),
+      kv([["Depth", p.depth !== "full" ? "Samples only" : p.keep ? "Full: every file is encoded and verified, and the verified output is kept"
+        : "Full: every file is encoded and verified, then the output is discarded"],
+        ...(p.keep ? [["Outputs kept in", p.keep.folder]] : []),
+        ["Tests", `${p.tests} (${p.files.length} file${p.files.length === 1 ? "" : "s"} × ${p.runs.length} run${p.runs.length === 1 ? "" : "s"})`]]),
+      h("div", { class: "label", style: "margin-top:12px" }, "Settings for these tests only"),
+      h("div", { class: "checks one", style: "margin-top:6px" }, p.runs.map((r) => h("div", {},
+        h("b", {}, r.label || "This run"), ": ", r.differs.length ? r.differs.map((d) => `${settingName(d.key)}: ${settingValue(d.key, d.to)} (yours: ${settingValue(d.key, d.from)})`).join("; ") : "the same as your settings"))),
+      h("div", { class: "msg", style: "margin-top:6px" }, "Your saved settings are not changed. Tests never replace or change a file of the library."),
+      p.keep ? h("div", { class: "msg", style: "margin-top:6px" }, "Each output goes into that folder under the same folders as its file has in the library" + (p.runs.length > 1 ? ", one folder for each run" : "")
+        + ". An output of the same name from an earlier import of this list is replaced. The files are tests: they are not counted in Statistics and the originals stay where they are.") : null,
+      p.keep && p.keep.problem ? h("div", { class: "st bad", style: "padding:10px 12px;margin-top:10px" }, p.keep.problem) : null,
+      p.keep && p.keep.warning ? h("div", { class: "msg handnote" }, p.keep.warning) : null,
+      p.by_hand.length ? h("div", { class: "msg handnote" }, h("b", {}, "Set by hand before you queue. "), "These belong to the whole app, so a profile cannot change them: ",
+        p.by_hand.map((b) => `${b.name}: ${settingValue(b.key, b.to)}${b.differs ? ` (now ${settingValue(b.key, b.from)})` : " (already so)"}`).join("; "), ".") : null,
+      h("div", { class: "label", style: "margin-top:12px" }, `Files found · ${p.files.length}`),
+      p.files.length ? h("div", { class: "scroll", style: "max-height:240px;overflow:auto" }, h("table", {}, h("thead", {}, h("tr", {}, ["File", "Named", "Source", "Minutes"].map((x) => h("th", { scope: "col" }, x)))),
+        h("tbody", {}, p.files.map((f) => h("tr", {}, h("td", { class: "name", title: f.path }, base(f.path)), h("td", {}, f.named), h("td", {}, f.about), h("td", { class: "mono" }, f.minutes))))))
+        : h("div", { class: "empty" }, "None of the profile's media was found."),
+      p.missing.length ? h("div", { style: "margin-top:10px" }, h("div", { class: "label" }, `Not found · ${p.missing.length}`),
+        h("div", { class: "checks one", style: "margin-top:6px" }, p.missing.map((m) => h("div", { class: "no" }, `Entry ${m.entry} (${m.what}): ${m.reason}`)))) : null,
+      p.skipped.length ? h("div", { style: "margin-top:10px" }, h("div", { class: "label" }, `Left out · ${p.skipped.length}`),
+        h("div", { class: "checks one", style: "margin-top:6px" }, p.skipped.map((m) => h("div", { class: "no" }, `${base(m.path)}: ${m.reason}`)))) : null,
+      p.too_many ? h("div", { class: "st bad", style: "padding:10px 12px;margin-top:10px" }, "That is more tests than one profile may queue (500).") : null,
+      h("div", { class: "actions", style: "margin-top:14px" },
+        h("button", { onclick: queueNow, disabled: !p.tests || p.too_many || !!(p.keep && p.keep.problem) }, `Queue ${p.tests} ${keep ? "file" : "test"}${p.tests === 1 ? "" : "s"}`))].filter(Boolean));
+  };
+  openDialog(h("h2", {}, keep ? "Import a list of files" : "Import a test profile"),
+    h("p", { class: "msg" }, keep ? "Paste a list: a test profile that names files and the settings to encode them with. Every file is encoded and verified as a full test, and the verified outputs are kept in the output folder for you to look at. The originals are not changed. Preview shows what it would do. Nothing is queued until you press Queue."
+      : "Paste a test profile: a description of a test run with its goal, the files to test and the settings to test them with. Preview shows what it would do. Nothing is queued until you press Queue."),
+    box,
+    h("div", { class: "actions", style: "margin-top:10px" }, h("button", { onclick: preview }, "Preview")),
+    out);
+  box.focus();
+}
+
+// ---------- job detail dialog ----------
+// A first argument of the form { title, mono, actions, note } gives the window a header that stays in place while
+// the rest scrolls: the title, the given buttons and Close. Without it, Close is at the end as before.
+function openDialog(...children) {
+  const body = $("#dialog-body");
+  const first = children[0];
+  const head = first && !first.nodeType && typeof first === "object" && !Array.isArray(first) && "title" in first ? children.shift() : null;
+  const close = h("button", { type: "button", class: "quiet", onclick: () => $("#dialog").close() }, "Close");
+  const rest = children.flat().filter((c) => c !== null && c !== undefined && c !== false);
+  if (head) body.replaceChildren(
+    h("div", { class: "dhead" },
+      h("h2", { class: head.mono ? "mono" : null, title: head.title }, head.title),
+      h("div", { class: "dacts" }, head.actions || [], close),
+      head.note ? h("div", { class: "msg dnote" }, head.note) : null),
+    ...rest);
+  else body.replaceChildren(...rest, h("div", { class: "actions", style: "margin-top:18px;justify-content:flex-end" }, close));
+  delete body.dataset.job;
+  if (!$("#dialog").open) {
+    $("#dialog").showModal();
+    $("#dialog").scrollTop = 0;   // opening puts the focus on the first control, which can be the Close button at the very end
+  }
+}
+const kv = (pairs) => h("div", { class: "kv" }, pairs.filter((p) => p[1] !== undefined && p[1] !== null && p[1] !== "").map(([k, v]) => h("div", {}, h("span", {}, k), String(v))));
+
+// The setting of the attempt that made a finished job's output, when that was not the search's first choice; otherwise null.
+// A job from 0.13.1 on records it (detail.used). For an older record it is read from the last attempt, its samples and the retry's own prediction.
+function settingsUsed(job) {
+  const d = job.detail || {}, first = d.prediction, tries = d.attempts || [], last = tries[tries.length - 1];
+  if (!first || job.status !== "done" || tries.length < 2 || !last) return null;
+  if (last.config === first.config && String(last.q) === String(first.q)) return null;
+  if (d.used) return d.used;
+  const used = { encoder: last.encoder, config: last.config, q: last.q, attempt: tries.length };
+  const found = (d.search || []).filter((s) => s.config === last.config).flatMap((s) => s.trials || []).find((t) => String(t.q) === String(last.q));
+  if (found) { used.sample_vmaf = found.vmaf; used.sample_p1 = found.p1; }
+  return used;
+}
+
+const showJob = guard(async (id) => {
+  const job = await api(`/jobs/${id}`);
+  const d = job.detail;
+  const src = d.source || {};
+  // Top right: the side-by-side player. Greyed out with the reason where the two files cannot both be played; left out where nothing was converted.
+  const pairing = job.compare || { state: "none" };
+  const sideBySide = pairing.state === "none" ? null :
+    h("button", { need: "operator", class: "small", disabled: pairing.state !== "ready", onclick: () => { $("#dialog").close(); location.hash = `#compare/${job.id}`; } }, "View side by side");
+  // Beside it: the original in the backup folder can be downloaded, put back or deleted. Offered only while it is there.
+  const orig = job.original || { state: "none" };
+  const again = () => showJob(job.id);
+  const deleteOriginal = guard(async () => {
+    if (!confirm(`Delete the original (${bytes(orig.size)}) from the backup folder for good?\n\nThe converted file stays where it is. After this the original cannot be restored, downloaded or played side by side, and the app cannot bring it back.`)) return;
+    await api(`/jobs/${job.id}/original`, "DELETE");
+    toast("Original deleted."); again();
+  });
+  const restoreOriginal = guard(async () => {
+    if (!confirm(`Put the original back?\n\nThe original (${bytes(orig.size)}) is copied from the backup folder to where it was. Then the converted file${job.output_size ? ` (${bytes(job.output_size)})` : ""} is removed, and last the copy in the backup folder. The space this conversion saved is given up.\n\nThe file is not converted again by a watch folder or a plain add; only when you add it with "Include files that were already processed".`)) return;
+    const r = await api(`/jobs/${job.id}/restore`, "POST");
+    toast(r.state === "restored" ? "The original is back in the library." : "The original is being copied back. This window follows it.");
+    again();
+  });
+  const origActions = orig.state !== "backup" ? [] : [
+    h("a", { need: "operator", class: "btn small quiet", href: `/api/jobs/${job.id}/original`, download: base(job.path) }, "Download original"),
+    h("button", { need: "admin", class: "small quiet", onclick: restoreOriginal }, "Restore original"),
+    h("button", { need: "admin", class: "small quiet danger", onclick: deleteOriginal }, "Delete original")];
+  const origNote = orig.restore_error ? orig.restore_error
+    : orig.state === "restoring" ? `The original is being copied back: ${bytes(orig.done)} of ${bytes(orig.size)}. The backup and the converted file stay until the copy is complete.`
+    : orig.state === "deleted" ? `The original was deleted from the backup folder on ${day(orig.when)}. Side by side is off.`
+    : orig.state === "restored" ? `The original was put back in the library on ${day(orig.when)} and the converted file removed.` : null;
+  if (orig.state === "restoring") setTimeout(() => { if ($("#dialog").open && $("#dialog-body").dataset.job === String(job.id)) again(); }, 2000);
+  const pairNote = pairing.state === "unavailable" && can("operator") && !["deleted", "restored"].includes(orig.state) ? pairing.reason : null;
+  // Retry, as on the History row: the file goes back in line although it was already processed. Offered for a file that
+  // failed, was kept or was cancelled, and for a converted one only when its original is back in the library:
+  // otherwise the file at that place is the app's own output.
+  const retryable = ["failed", "skipped", "cancelled"].includes(job.status) || (job.status === "done" && orig.state === "restored");
+  const retry = !retryable ? null : h("button", { need: "operator", id: "retry-job", class: "small quiet", onclick: guard(async () => {
+    await api(`/jobs/${job.id}/retry`, "POST");
+    $("#dialog").close(); toast("Back in line."); refresh();
+  }) }, "Retry");
+  const head = { title: base(job.path), mono: true, actions: [sideBySide, ...origActions, retry], note: [pairNote, origNote].filter(Boolean).join(" ") || null };
+  const parts = [head, h("div", { class: "msg" }, job.path), h("div", { style: "margin-top:8px" }, statusCell(job), " ", h("span", { class: "msg" }, job.message)), warningBox(d)].filter(Boolean);
+  if (d.source) {
+    parts.push(h("h3", {}, "Source"), kv([["Video", `${codecName(src.codec)} ${src.width}×${src.height} ${src.bit_depth}-bit`], ["Frame rate", src.fps], ["Video bitrate", (src.video_bitrate_stated ? `${mbps(src.video_bitrate)}, worked out from the file size (the file states ${mbps(src.video_bitrate_stated)}, more than it can hold)` : mbps(src.video_bitrate))
+        + (src.video_bitrate_measured ? `; measured while the whole file was read: ${mbps(src.video_bitrate_measured)}` : "")],
+      ["Dynamic range", (src.hdr || "").toUpperCase()], ["Content", d.content ? d.content.replace("_", " ") + (d.classification ? ` (${d.classification.rule ? d.classification.rule + "; " : ""}flat ratio ${d.classification.flat_ratio}${d.classification.held_ratio !== undefined ? `, held frames ${d.classification.held_ratio}` : ""})` : "") : ""], ["Size", bytes(job.source_size)],
+      ["Tracks", `${src.audio_tracks} audio, ${src.subtitle_tracks} subtitle, ${src.attachments} attachments, ${src.chapters} chapters`]]));
+  }
+  const stepNote = d.quality_step ? `steps of ${d.quality_step.step}: ${d.quality_step.test}` : "";
+  const limitNote = d.rate_limit ? (d.rate_limit.measuring ? `${d.rate_limit.max_mbps} Mb/s, level chosen by the encoder (Test bench: high enough not to interfere)` : `${d.rate_limit.max_mbps} Mb/s, HEVC level ${d.rate_limit.level}`) : "";
+  if (d.prediction) {
+    // The settings that made the output. When a later attempt made it, these are that attempt's, and the search's first choice is named below them.
+    const first = d.prediction, used = settingsUsed(job) || first;
+    const size = (x) => (x.predicted_size ? bytes(x.predicted_size) : ""), saving = (x) => (x.predicted_saving_pct !== undefined && x.predicted_saving_pct !== null ? x.predicted_saving_pct + "%" : "");
+    parts.push(h("h3", {}, "Chosen settings"), kv([["Encoder", used.encoder || first.encoder], ["Configuration", used.config],
+      ["Quality parameter", used === first ? first.q : `${used.q} (attempt ${used.attempt})`], ["Quality steps", stepNote], ["Stated bitrate maximum", limitNote],
+      ["Sample VMAF", used.sample_vmaf], ["Sample 1% low", used.sample_p1], ["Predicted size", size(used)], ["Predicted saving", saving(used)],
+      ["Bitrate needed", d.bitrate_need ? `average ${d.bitrate_need.avg_mbps} Mb/s, highest second ${d.bitrate_need.peak_mbps} Mb/s (${d.bitrate_need.from})` : ""]]));
+    if (used !== first) parts.push(h("div", { class: "msg", id: "first-choice" },
+      `The search's first choice was ${first.config} at q ${first.q} (sample VMAF ${first.sample_vmaf}, 1% low ${first.sample_p1}, predicted ${size(first)}, ${saving(first)} saving). `
+      + `The whole file missed the quality target at that setting, so the output was made on attempt ${used.attempt} with the settings above. Every attempt is listed under Encode attempts.`));
+  }
+  else if (stepNote || limitNote) parts.push(h("h3", {}, "Encoder"), kv([["Quality steps", stepNote], ["Stated bitrate maximum", limitNote]]));
+  if (d.result) parts.push(h("h3", {}, "Result"), kv([["Output size", bytes(job.output_size)], ["Saving", d.result.saving_pct + "%"], ["VMAF mean", d.result.vmaf_mean], ["VMAF 1% low", d.result.vmaf_p1], ["Output", job.output_path || (job.kind === "test" ? "discarded (a test)" : "")],
+    ...(d.result.a_conversion_would_have ? [["A conversion would have", d.result.a_conversion_would_have]] : [])]));
+  const healthPart = (title, report) => {
+    const list = (name, items) => (items && items.length ? [h("div", { class: "label", style: "margin-top:8px" }, name),
+      h("div", { class: "checks one" }, items.map((e) => h("div", { class: name === "Minor notes" ? "ok" : "no" }, `${e.count > 1 ? `${e.count} × ` : ""}${e.message}${e.near !== null && e.near !== undefined ? ` (first near ${clock(e.near)})` : ""}`)))] : []);
+    parts.push(h("h3", {}, title), h("div", { class: "msg" }, report.summary),
+      ...list("Damaged data", report.damage), ...list("Timestamp faults", report.timestamps), ...list("Minor notes", report.notes));
+  };
+  if (d.decode) parts.push(h("h3", {}, "Decoding"), kv([["Encode", d.decode.encode], ["Quality measurement", d.decode.measure], ["Self-test", d.decode.self_test]]));
+  if (d.health) healthPart(`File health · ${d.health.depth} check`, d.health);
+  if (d.source_health) healthPart("Source health during conversion", d.source_health);
+  if (d.audio_offer) parts.push(h("h3", {}, "Audio"), h("div", { class: "msg" }, `Re-encoding the lossless audio would save about ${bytes(d.audio_estimate.transparent.saved_bytes)} (${d.audio_estimate.transparent.saved_pct}% of the file). Set Audio to Automatic in Settings and retry to apply it.`));
+  if (d.audio_note) parts.push(h("h3", {}, "Audio"), h("div", { class: "msg" }, d.audio_note));
+  if (d.blocked_tracks && d.blocked_tracks.length) parts.push(h("h3", {}, "Tracks an MKV file cannot hold"), h("div", { class: "checks one" },
+    d.blocked_tracks.map((b) => h("div", { class: "no" }, `${b.name}: ${b.reason}`))),
+    h("div", { class: "msg" }, d.dropped_tracks ? "Left out of the output, as chosen in Settings." : d.converted_tracks ? "Decoded and packed as FLAC, as chosen in Settings." : "The file was left as it is. Settings has a choice to convert such audio tracks or to leave such tracks out."));
+  if (d.margin_missed) parts.push(h("h3", {}, "Sample margin"), h("div", { class: "msg" }, `No setting reached the target plus the sample margin of ${d.margin_missed.margin}. ${d.margin_missed.config} at q ${d.margin_missed.q} reached the target itself on the samples (VMAF ${d.margin_missed.sample_vmaf}, 1% low ${d.margin_missed.sample_p1}), so the file was encoded and the whole-file check decided.`));
+  if (d.extra_samples) parts.push(h("h3", {}, "More samples before the encode"), h("div", { class: "msg" }, `A long file and a close call (${d.extra_samples.reason}), so ${d.extra_samples.samples} more samples were scored first.`),
+    h("div", { class: "checks one" }, (d.extra_samples.rounds || []).map((r) => h("div", { class: r.passed ? "ok" : "no" }, `q ${r.q}: VMAF ${r.vmaf}, 1% low ${r.p1}, ${r.passed ? "passed" : "missed"}`))));
+  if (d.checks) parts.push(h("h3", {}, "Verification"), h("div", { class: "checks" }, d.checks.map((c) => h("div", { class: c.ok ? "ok" : "no" }, `${c.name}: ${c.detail}`))));
+  if (d.lowest_moments && d.lowest_moments.moments && d.lowest_moments.moments.length) {
+    const low = d.lowest_moments;
+    parts.push(h("h3", {}, "Lowest-scoring moments"),
+      h("div", { class: "msg" }, `The ${low.moments.length === 1 ? "lowest-scoring frame" : `${low.moments.length} lowest-scoring frames`} of ${low.of === "every frame" ? "the file (every frame was scored)" : low.of}, lowest first and at least ${low.apart_seconds || 10} seconds apart: where to look first when you check the output by eye. Times are from the start of the file.`),
+      h("div", { class: "checks one moments" }, low.moments.map((m) => h("div", {}, h("b", { class: "mono" }, clock(m.seconds)), ` VMAF ${m.vmaf.toFixed(1)} (frame ${m.frame.toLocaleString()})`))));
+  }
+  if (d.search && d.search.length) {
+    parts.push(h("h3", {}, "Quality search"), h("div", { class: "scroll" }, h("table", { style: "min-width:520px" },
+      h("thead", {}, h("tr", {}, ["Configuration", "Trials (q: VMAF mean / 1% low)", "Result"].map((t) => h("th", { scope: "col" }, t)))),
+      h("tbody", {}, d.search.map((s) => h("tr", {},
+        h("td", {}, `${s.encoder} · ${s.config}`),
+        h("td", { class: "mono", style: "font-size:12px" }, s.error ? (Array.isArray(s.error) ? s.error.join("\n") : String(s.error)) : (s.trials || []).map((t) => `${t.q}: ${t.vmaf}/${t.p1}${t.peak_mbps ? ` (peak ${t.peak_mbps} Mb/s)` : ""}`).join("   ")),
+        h("td", {}, s.error ? "encoder error" : s.no_saving ? "stopped: too large to save space" : s.ceiling && !s.reached_target ? "stopped: encoder at its bitrate ceiling" : s.reached_target ? `q ${s.q}, ${bytes(s.sample_bytes)}${s.ceiling ? " (search ended at a bitrate ceiling)" : ""}` : "target not reached")))))));
+    const method = (d.timing || {}).sample_method;
+    if (method) parts.push(h("div", { class: "msg" }, method === "combined" ? "Samples were encoded as one stream and scored while it was produced (one process per trial)." : `Each sample was encoded and scored on its own (one process per sample)${d.sampling_fallback ? `: ${d.sampling_fallback}` : ""}.`));
+  }
+  if (d.timing) {
+    const tm = d.timing, secs = (n) => n >= 90 ? `${(n / 60).toFixed(1)} min` : `${Math.round(n)} s`, rows = [];
+    if (tm.search_seconds) {
+      const enc = tm.search_encode_seconds, mea = tm.search_measure_seconds, known = enc + mea > 0;
+      // With one process per trial the samples are encoded and measured at the same time, so there is no split to show.
+      const split = tm.sample_method === "combined" ? `: ${secs(Math.max(enc, mea))} encoding samples and measuring them at the same time`
+        : `: ${secs(enc)} encoding samples (${Math.round(100 * enc / (enc + mea))}%), ${secs(mea)} measuring them (${Math.round(100 * mea / (enc + mea))}%)`;
+      rows.push(["Quality search", secs(tm.search_seconds) + (known ? split : "")]);
+    }
+    if (tm.wait_seconds) rows.push(["Waiting to encode", secs(tm.wait_seconds)]);
+    if (tm.encode_seconds) rows.push(["Encode", secs(tm.encode_seconds) + (tm.encode_fps ? ` at ${tm.encode_fps} fps` : "")]);
+    if (tm.verify_wait_seconds) rows.push(["Waiting to be verified", secs(tm.verify_wait_seconds)]);
+    if (tm.verify_seconds) rows.push(["Verification", secs(tm.verify_seconds) + (tm.score_seconds ? `, of which ${secs(tm.score_seconds)} scoring the picture` : "")]);
+    if (rows.length) parts.push(h("h3", {}, "Time"), kv(rows));
+    // Every step with when it ran and how busy the whole machine was meanwhile (steps of other files overlap).
+    const steps = tm.steps || [], stepName = { search: "Quality search", audio_check: "Audio check", extra_samples: "More samples", encode: "Encode", score: "Quality scoring" };
+    const pct = (v) => (v === null || v === undefined ? "" : `${Math.round(v)}%`);
+    if (steps.length) parts.push(h("h3", {}, "Steps and machine load"), h("div", { class: "scroll" }, h("table", { style: "min-width:560px" },
+      h("thead", {}, h("tr", {}, ["Step", "Started", "Took", "CPU", "GPU encoder", "GPU decoder"].map((x) => h("th", { scope: "col" }, x)))),
+      h("tbody", {}, steps.map((x) => h("tr", {},
+        h("td", {}, (stepName[x.step] || x.step) + (x.attempt > 1 ? `, attempt ${x.attempt}` : "") + (x.frames ? `, ${x.frames}` : "") + (x.when ? `, ${x.when}` : "")),
+        h("td", { class: "mono" }, timeOfDay(x.start, true)), h("td", { class: "mono" }, secs(x.seconds)),
+        h("td", { class: "mono" }, pct(x.cpu_pct)), h("td", { class: "mono" }, pct(x.gpu_encoder_pct)), h("td", { class: "mono" }, pct(x.gpu_decoder_pct))))))),
+      h("div", { class: "msg" }, "Load is the whole machine's average while the step ran, including other files being worked on at the same time."));
+  }
+  const secs2 = (n) => (n >= 90 ? `${(n / 60).toFixed(1)} min` : `${Math.round(n)} s`);
+  if (d.attempts && d.attempts.length) {
+    const last = d.attempts[d.attempts.length - 1];
+    if (last.bitrate && last.bitrate.avg_mbps) parts.push(h("h3", {}, "Output bitrate"), kv([["Video, average", `${last.bitrate.avg_mbps} Mb/s`], ["Video, highest second", `${last.bitrate.peak_mbps} Mb/s`], ["Stated maximum", limitNote]]));
+  }
+  if (d.attempts && d.attempts.length > 1) parts.push(h("h3", {}, "Encode attempts"), h("div", { class: "checks one" }, d.attempts.map((a, i) => h("div", { class: i === d.attempts.length - 1 && job.status === "done" ? "ok" : "no" },
+    `${a.config}, q ${a.q}: ${bytes(a.size)}${a.vmaf ? `, VMAF ${a.vmaf.mean} / 1% low ${a.vmaf.p1}` : ""}${a.encode_seconds ? `, encode ${secs2(a.encode_seconds)}, verification ${secs2(a.verify_seconds)}` : ""}${a.then ? `. ${a.then}` : ""}`))));
+  if (d.error_output) parts.push(h("h3", {}, "Encoder output"), h("pre", {}, d.error_output));
+  openDialog(...parts);
+  $("#dialog-body").dataset.job = String(job.id);   // which job the window shows, for the follow-up while an original is copied back
+});
+
+// ---------- issues ----------
+function viewIssues() {
+  if (!state.issues) {
+    if (!state.issuesLoading) {
+      state.issuesLoading = true;
+      api("/issues").then((x) => { state.issues = x; }).catch((e) => toast(e.message)).finally(() => { state.issuesLoading = false; render(); });
+    }
+    return [h("div", { class: "panel empty" }, "Loading…")];
+  }
+  const list = state.issues.issues;
+  const reload = async () => { state.issues = await api("/issues"); await refresh(); render(); };
+  const when = (ts) => new Date(ts * 1000).toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
+  const rows = list.map((x) => h("tr", {},
+    h("td", { class: "name" }, base(x.path), h("div", { class: "msg mono", style: "font-size:12px" }, x.path)),
+    h("td", {}, h("span", { class: "tag" }, x.label)),
+    h("td", { style: "max-width:520px" }, x.message),
+    h("td", { class: "mono", style: "font-size:13px;white-space:nowrap" }, when(x.created), h("div", { class: "msg" }, `version ${x.version}`)),
+    h("td", {}, h("div", { class: "actions" },
+      x.job ? h("button", { class: "quiet small", onclick: () => showJob(x.job) }, "Details") : null,
+      h("button", { need: "operator", class: "quiet small", onclick: guard(async () => { await api("/issues/dismiss", "POST", { ids: [x.id] }); await reload(); }) }, "Dismiss")))));
+  return [h("section", { class: "panel block" },
+    h("div", { class: "between" }, h("span", { class: "label" }, `Issues · ${list.length}`),
+      h("div", { class: "actions" },
+        list.length ? h("a", { class: "btn-link", href: "/api/issues/export", download: "", title: "File and folder names are replaced with codes" }, "Export redacted list") : null,
+        list.length ? h("button", { need: "operator", class: "quiet", onclick: guard(async () => {
+          if (!confirm(`Dismiss all ${list.length} entries? They leave this list; the jobs and the log keep their records.`)) return;
+          await api("/issues/dismiss", "POST", {}); await reload();
+        }) }, "Dismiss all") : null)),
+    h("div", { class: "msg", style: "padding:0 12px 12px" }, "Files whose result points at something the program should handle better: an encoder that stopped answering to the quality level, a header that disagrees with what the file decodes to, an encoder or tool error, a stalled step, a whole-file quality miss. A file whose output name already belongs to another file is listed too: that one is yours to settle by renaming one of the two. A damaged file, or a file that simply could not be made smaller, is not listed. An entry leaves the list when it is dismissed or when a later run of the same file finishes. To have these addressed, export the redacted list and take it back to Claude."),
+    list.length ? h("div", { class: "scroll" }, h("table", { style: "min-width:820px" },
+      h("thead", {}, h("tr", {}, ["File", "Kind", "What happened", "Found", ""].map((t) => h("th", { scope: "col" }, t)))),
+      h("tbody", {}, rows))) : h("div", { class: "empty" }, "Nothing is listed. No file has met a problem that needs a program change."))];
+}
+
+// ---------- library ----------
+const analyze = guard(async (path) => {
+  const r = await api("/analyze", "POST", { path });
+  const i = r.info;
+  openDialog({ title: base(path), mono: true },
+    h("h3", {}, "Video"), kv([["Codec", `${codecName(i.codec)} ${i.profile}`], ["Resolution", `${i.width}×${i.height}`], ["Bit depth", i.bit_depth], ["Frame rate", i.fps.toFixed(3)], ["Bitrate", mbps(i.video_bitrate)], ["Dynamic range", i.hdr.toUpperCase()], ["Duration", clock(i.duration)], ["Size", bytes(i.size)],
+      ["Content", `${r.classification.content.replace("_", " ")} (flat ratio ${r.classification.flat_ratio}, held frames ${r.classification.held_ratio}: ${r.classification.rule})`]]),
+    h("h3", {}, "Audio"), h("div", { class: "scroll" }, h("table", { style: "min-width:520px" },
+      h("thead", {}, h("tr", {}, ["Track", "Format", "Plan"].map((t) => h("th", { scope: "col" }, t)))),
+      h("tbody", {}, r.audio_plan.map((a) => h("tr", {}, h("td", {}, `${a.position + 1} ${a.title || a.language || ""}`), h("td", {}, `${a.codec} ${a.channels}ch`), h("td", {}, `${a.action}: ${a.reason}`)))))),
+    r.audio_note ? h("div", { class: "msg", style: "margin-top:8px" }, r.audio_note) : null,
+    h("div", { class: "msg", style: "margin-top:8px" }, `Possible audio saving: lossless repack ${bytes(r.audio_estimate.lossless.saved_bytes)} (${r.audio_estimate.lossless.saved_pct}%), transparent Opus ${bytes(r.audio_estimate.transparent.saved_bytes)} (${r.audio_estimate.transparent.saved_pct}%).`),
+    h("h3", {}, "Other"), kv([["Subtitles", i.subtitles.length], ["Attachments", i.attachments], ["Chapters", i.chapters], ["Already converted", i.converted_by || "no"]]));
+});
+
+// The Library page shows one storage location at a time (GET /api/locations, in every status answer). What a
+// location is for decides what the page offers: converting in a media library, deleting and downloading in storage,
+// and only browsing where no role has been chosen yet.
+const ROLE_LABEL = { library: "Media library", storage: "Storage", "": "No role chosen yet" };
+const places = () => (state.status && state.status.locations) || [];
+const leftOut = (r) => (r.missing ? ` ${r.missing} left out: no longer there (renamed, moved or deleted since the list was shown).` : "");
+const browseUrl = (path) => "/browse?path=" + encodeURIComponent(path);
+
+async function loadBrowse(path) {
+  state.browsePath = path;
+  state.filter = "";
+  state.selected.clear();
+  state.browse = await api(browseUrl(path));   // read from the storage every time a folder is opened, never from a kept copy
+  state.browseAt = Date.now();
+  // A folder was opened on purpose, so the page is drawn again even while the location selector or the name filter holds the
+  // cursor: render() leaves a page alone under the cursor, and the selector has just been used when a location is chosen.
+  if (state.view === "library" && !gated() && !("gate" in main.dataset)) { renderHeader(); redrawLibrary(); } else render();
+}
+// Draw the Library page again and put the cursor back where it was (the selector, the name filter, a tick box).
+function redrawLibrary() {
+  const id = document.activeElement && document.activeElement.id;
+  main.replaceChildren(...viewLibrary().filter(Boolean));
+  const again = id && document.getElementById(id);
+  if (again) again.focus();
+}
+// The open folder is read again every few seconds while the Library page is on screen, so a file that was converted,
+// renamed or deleted elsewhere shows as it is. Ticks, the name filter and the scroll position stay; a ticked file that is gone is unticked.
+const BROWSE_EVERY = 5000;
+async function refreshBrowse() {
+  const path = state.browsePath, was = state.browse;
+  state.browseAt = Date.now();
+  let fresh;
+  try { fresh = await api(browseUrl(path)); }
+  catch (e) {
+    if (state.view === "library" && state.browsePath === path && was && was.root && path !== was.root) { toast("This folder is no longer there."); await loadBrowse(was.root); }
+    return;
+  }
+  if (state.view !== "library" || state.browsePath !== path || state.browse !== was) return;   // another folder was opened meanwhile
+  if (JSON.stringify(fresh) === JSON.stringify(was)) return;
+  state.browse = fresh;
+  const there = new Set(fresh.entries.map((e) => e.path));
+  for (const p of [...state.selected]) if (!there.has(p)) state.selected.delete(p);
+  const body = $("#libRows");
+  if (!body || !fresh.entries.length || !was.entries.length) {   // the list appears or goes: draw the page again and keep the cursor
+    redrawLibrary();
+    return;
+  }
+  body.replaceChildren(...libRows(fresh));
+  libSync();
+}
+
+const addPaths = guard(async (paths) => {
+  if (!paths.length) return toast("Select at least one file or folder.");
+  const force = $("#force") ? $("#force").checked : false;
+  const r = await api("/jobs", "POST", { paths, force });
+  toast(`${r.added} of ${r.found} video files added. ${r.found - r.added} already queued or processed before.${leftOut(r)}`);
+  state.selected.clear();
+  await refreshBrowse();
+  render();
+});
+const checkPaths = guard(async (paths) => {
+  if (!paths.length) return toast("Select at least one file or folder.");
+  const r = await api("/checks", "POST", { paths, depth: $("#checkDepth").value, repair: $("#checkRepair").checked });
+  toast(`${r.added} of ${r.found} files queued for a health check. Results appear under History.${leftOut(r)}`);
+  state.selected.clear();
+  await refreshBrowse();
+  render();
+});
+// Deleting in storage: the server first says how much it would be and what it refuses; nothing goes before the second button.
+const deletePaths = guard(async (paths) => {
+  if (!paths.length) return toast("Tick at least one file or folder.");
+  const plan = await api("/storage/delete", "POST", { paths });
+  const refused = (list) => (list.length ? h("div", { class: "checks one", style: "margin-top:10px" }, list.slice(0, 20).map((r) => h("div", { class: "no" }, `${base(r.path)}: ${r.reason}`)),
+    list.length > 20 ? h("div", {}, `and ${list.length - 20} more`) : null) : null);
+  if (!plan.files) return openDialog({ title: "Nothing can be deleted" }, h("p", { class: "msg" }, "None of the ticked items can be deleted:"), refused(plan.refused));
+  const go = guard(async () => {
+    $("#dialog").close();
+    const done = await api("/storage/delete", "POST", { paths, confirm: true });
+    toast(`${done.files.toLocaleString()} file${done.files === 1 ? "" : "s"} deleted (${bytes(done.bytes)}).${done.refused.length ? ` ${done.refused.length} left: see the log.` : ""}`);
+    state.selected.clear();
+    await loadBrowse(state.browsePath).catch(() => loadBrowse(state.browse.root));
+  });
+  openDialog({ title: `Delete ${plan.files.toLocaleString()} file${plan.files === 1 ? "" : "s"} (${bytes(plan.bytes)}) for good?`,
+    actions: [h("button", { type: "button", class: "solid small danger", id: "del-go", onclick: go }, "Delete for good")] },
+    h("p", { class: "msg" }, "The files are removed from your storage, not moved anywhere. The app cannot bring them back. Folders left empty are removed too."),
+    h("p", { class: "msg" }, "An original deleted here can no longer be restored, downloaded or played side by side."),
+    plan.refused.length ? h("p", { class: "msg", style: "margin-bottom:0" }, `${plan.refused.length} ticked item${plan.refused.length === 1 ? "" : "s"} will be left as ${plan.refused.length === 1 ? "it is" : "they are"}:`) : null,
+    refused(plan.refused));
+});
+const chooseRole = guard(async (path, role) => {
+  const what = role === "library"
+    ? `Use ${path} as a media library?\n\nIts video files can then be converted, watched, health checked and counted in Statistics. Nothing in it can be deleted from the app.`
+    : `Use ${path} as storage?\n\nIts files can then be browsed, downloaded and deleted by an Admin. Nothing in it is scanned or converted.`;
+  if (!confirm(what)) return;
+  await api("/locations", "PUT", { path, role });
+  await refresh();
+  toast(`${path} is now ${role === "library" ? "a media library" : "storage"}.`);
+  if (state.view === "library") await loadBrowse(state.browsePath || path);
+  else render();
+});
+// Shown to Admins on the Queue and Library pages until each new location has a role. The app does not guess one.
+function locationNotices() {
+  return places().filter((p) => !p.role).map((p) => h("div", { need: "admin", class: "st skip notice", role: "status" },
+    h("b", {}, `New location found: ${p.path}. `), "Choose what it is for. Until then it can only be browsed. ",
+    h("span", { class: "actions", style: "display:inline-flex;margin-left:8px" },
+      h("button", { class: "small", onclick: () => chooseRole(p.path, "library") }, "Media library"),
+      h("button", { class: "small", onclick: () => chooseRole(p.path, "storage") }, "Storage"))));
+}
+
+const libHit = (name) => !state.filter || name.toLowerCase().includes(state.filter.toLowerCase());
+const libShown = (b) => { const n = b.entries.filter((e) => libHit(e.name)).length; return state.filter ? `${n} of ${b.entries.length} shown` : `${b.entries.length} items`; };
+// After a tick changed: the counts on the buttons and the box in the header that stands for every row shown.
+function libSync() {
+  const b = state.browse;
+  if (!b) return;
+  for (const [id, word] of [["addsel", "Add"], ["checksel", "Check"], ["delsel", "Delete"]]) { const el = document.getElementById(id); if (el) el.textContent = `${word} selected (${state.selected.size})`; }
+  const all = $("#libAll"), shown = b.entries.filter((e) => libHit(e.name)), ticked = shown.filter((e) => state.selected.has(e.path)).length;
+  if (all) { all.checked = shown.length > 0 && ticked === shown.length; all.indeterminate = ticked > 0 && ticked < shown.length; }
+  const count = $("#libCount");
+  if (count) count.textContent = libShown(b);
+  const total = $("#libTotal");
+  if (total && b.total) total.textContent = `In this folder: ${b.total.files.toLocaleString()} file${b.total.files === 1 ? "" : "s"}, ${bytes(b.total.bytes)}${b.total.complete ? "" : " and more (some folders are still being added up)"}`;
+}
+function libRows(b) {
+  const library = b.role === "library";
+  return b.entries.map((e) => h("tr", { "data-name": e.name, hidden: libHit(e.name) ? null : "" },
+    h("td", { style: "width:44px" }, h("input", { type: "checkbox", "aria-label": `Select ${e.name}`, checked: state.selected.has(e.path),
+      onchange: (ev) => { if (ev.target.checked) state.selected.add(e.path); else state.selected.delete(e.path); libSync(); } })),
+    h("td", { class: "name" }, e.dir ? h("button", { class: "small quiet", style: "text-transform:none;letter-spacing:0;font:13px 'IBM Plex Mono',monospace;border:0;padding:0;color:var(--accent)", onclick: guard(() => loadBrowse(e.path)) }, e.name + "/") : e.name),
+    h("td", { class: "mono", style: "font-size:13px;white-space:nowrap" }, library ? (e.dir ? "folder" : bytes(e.size))
+      : e.size === null ? "folder" : e.dir ? `${bytes(e.size)} · ${e.files.toLocaleString()} file${e.files === 1 ? "" : "s"}` : bytes(e.size)),
+    h("td", {}, e.dir ? null : library ? h("button", { need: "operator", class: "quiet small", onclick: () => analyze(e.path) }, "Analyze")
+      : b.role === "storage" ? h("a", { need: "operator", class: "btn quiet small", href: "/api/storage/download?path=" + encodeURIComponent(e.path), download: e.name }, "Download") : null)));
+}
+
+function viewLibrary() {
+  if (!state.status) return [h("div", { class: "panel empty" }, "Loading…")];
+  const all = places();
+  if (!all.length) return [h("div", { class: "panel empty" }, "No media folders are mounted. Mount your library under /media in the container.")];
+  const b = state.browse;
+  if (!b || !b.root) {   // first visit: the first media library, or the first location of any kind
+    loadBrowse((all.find((p) => p.role === "library") || all[0]).path).catch((e) => toast(e.message));
+    return [h("div", { class: "panel empty" }, "Loading…")];
+  }
+  const place = all.find((p) => p.path === b.root) || { path: b.root, role: b.role, fixed: true, why: "" };
+  const library = b.role === "library", storage = b.role === "storage";
+  const crumbs = [h("button", { onclick: guard(() => loadBrowse(b.root)) }, b.root)];
+  let acc = b.root.replace(/\/$/, "");
+  for (const part of b.path.slice(b.root.length).split("/").filter(Boolean)) {
+    acc += "/" + part;
+    const target = acc;
+    crumbs.push("/", h("button", { onclick: guard(() => loadBrowse(target)) }, part));
+  }
+  // The list is filtered in place: a redraw is skipped while an input has focus, so typing must not depend on one.
+  const applyFilter = (ev) => {
+    state.filter = ev.target.value;
+    document.querySelectorAll("#libRows tr").forEach((tr) => { tr.hidden = !libHit(tr.dataset.name); });
+    libSync();
+  };
+  const tickAll = (ev) => {   // every row shown: with a name filter on, only the rows that match it
+    for (const e of b.entries) if (libHit(e.name)) { if (ev.target.checked) state.selected.add(e.path); else state.selected.delete(e.path); }
+    document.querySelectorAll("#libRows tr").forEach((tr) => { if (!tr.hidden) tr.querySelector("input").checked = ev.target.checked; });
+    libSync();
+  };
+  const dirs = () => [...state.selected].filter((p) => b.entries.some((e) => e.dir && e.path === p));
+  const deep = b.path !== b.root;
+  const picker = h("div", { class: "locbar" },
+    h("label", { for: "libLocation", class: "label" }, "Location"),
+    h("select", { id: "libLocation", onchange: guard((ev) => loadBrowse(ev.target.value)) },
+      all.map((p) => h("option", { value: p.path, selected: p.path === b.root }, `${p.path} · ${ROLE_LABEL[p.role]}`))),
+    h("span", { class: "msg" }, [ROLE_LABEL[place.role], place.free !== null && place.free !== undefined ? `${bytes(place.free)} free of ${bytes(place.total)}` : null].filter(Boolean).join(" · ")));
+  const table = b.entries.length ? h("div", { class: "scroll" }, h("table", {},
+    h("thead", {}, h("tr", {},
+      h("th", { scope: "col", style: "width:44px" }, h("input", { id: "libAll", type: "checkbox", "aria-label": "Select everything shown", title: "Select everything shown", onchange: tickAll })),
+      ["Name", "Size", ""].map((t) => h("th", { scope: "col" }, t)))),
+    h("tbody", { id: "libRows" }, libRows(b))))
+    : h("div", { class: "empty" }, library ? "No folders or video files here." : "Nothing here.");
+  const out = [...locationNotices(), h("section", { class: "panel block" },
+    h("div", { class: "between" }, picker,
+      h("div", { class: "actions" },
+        library && devMode() ? h("button", { need: "admin", class: "quiet", onclick: () => profileDialog(true), title: "Paste a list of files to encode into the output folder, to check by hand" }, "Import list") : null,
+        library ? h("button", { need: "admin", class: "quiet", onclick: guard(async () => { await api("/watch", "POST", { path: b.path, interval_minutes: 60 }); toast("Folder is now watched."); }) }, "Watch this folder") : null,
+        library ? h("button", { need: "operator", class: "quiet", onclick: () => addPaths([b.path]) }, "Add entire folder") : null,
+        !library || !devMode() ? null : h("button", { need: "operator", class: "quiet", onclick: () => { const d = dirs(); if (!d.length) return toast("Tick at least one folder first.");
+          state.tb.paths = [...new Set([...state.tb.paths, ...d])]; state.selected.clear(); location.hash = "tests"; } }, "Test selected folders"),
+        library ? h("button", { need: "operator", id: "addsel", onclick: () => addPaths([...state.selected]) }, `Add selected (${state.selected.size})`) : null,
+        storage ? h("button", { need: "admin", id: "delsel", class: "danger", onclick: () => deletePaths([...state.selected]) }, `Delete selected (${state.selected.size})`) : null)),
+    h("div", { class: "crumbs" }, crumbs),
+    !place.role ? h("div", { class: "msg", style: "padding:0 12px 10px" }, "No role has been chosen for this location yet, so it can only be browsed: nothing here is converted, scanned or deleted.",
+      can("admin") ? " Choose its role in the notice above, or under Settings > Storage." : " An Admin chooses its role.") : null,
+    storage ? h("div", { class: "msg", style: "padding:0 12px 10px" }, "Storage: files here are never scanned or converted. ", can("admin") ? "Deleting is for good." : "Only an Admin can delete here.",
+      deep || b.entries.length ? "" : " It is empty.") : null,
+    b.entries.length ? h("div", { class: "filterbar" }, h("input", { id: "libFilter", type: "text", placeholder: "Filter this folder by name", "aria-label": "Filter this folder by name", value: state.filter, oninput: applyFilter }),
+      h("span", { id: "libCount", class: "msg" }, libShown(b)), b.total ? h("span", { id: "libTotal", class: "msg" }) : null) : null,
+    library ? h("div", { class: "field check", style: "padding:0 12px 10px" }, h("input", { id: "force", type: "checkbox" }),
+      h("label", { for: "force" }, "Include files that were already processed (by default each file is looked at once, then remembered)")) : null,
+    library ? h("div", { class: "healthbar" }, h("span", { class: "label" }, "Health check"),
+      h("select", { id: "checkDepth", "aria-label": "Health check depth" }, h("option", { value: "quick" }, "Quick: read every packet"), h("option", { value: "thorough" }, "Thorough: decode everything")),
+      h("span", { class: "field check" }, h("input", { id: "checkRepair", type: "checkbox" }), h("label", { for: "checkRepair" }, "Repair timestamp faults by rewriting the file (no re-encode)")),
+      h("button", { need: "operator", id: "checksel", class: "quiet small", onclick: () => checkPaths([...state.selected]) }, `Check selected (${state.selected.size})`),
+      h("button", { need: "operator", class: "quiet small", onclick: () => checkPaths([b.path]) }, "Check entire folder")) : null,
+    table)];
+  // The header box and the totals are set from the rows once they are on the page.
+  setTimeout(libSync, 0);
+  return out;
+}
+
+// ---------- watch folders ----------
+function viewWatch() {
+  if (!state.watches) { api("/watch").then((w) => { state.watches = w; render(); }).catch((e) => toast(e.message)); return [h("div", { class: "panel empty" }, "Loading…")]; }
+  const reload = async () => { state.watches = await api("/watch"); render(); };
+  const rows = state.watches.map((w) => h("tr", {},
+    h("td", { class: "name" }, w.path),
+    h("td", {}, h("input", { type: "number", min: 1, value: w.interval_minutes, style: "width:90px", "aria-label": "Scan interval in minutes", disabled: !can("admin"),
+      onchange: guard((e) => api(`/watch/${w.id}`, "PUT", { interval_minutes: Number(e.target.value) || 60 })) }), " min"),
+    h("td", {}, h("input", { type: "checkbox", checked: w.enabled, "aria-label": "Enabled", disabled: !can("admin"), onchange: guard((e) => api(`/watch/${w.id}`, "PUT", { enabled: e.target.checked })) })),
+    h("td", { class: "mono", style: "font-size:13px" }, w.last_scan ? new Date(w.last_scan * 1000).toLocaleString() : "never"),
+    h("td", {}, h("div", { class: "actions" },
+      h("button", { need: "operator", class: "quiet small", onclick: guard(async () => { const r = await api(`/watch/${w.id}/scan`, "POST"); toast(`${r.added} of ${r.found} video files added.`); reload(); }) }, "Scan now"),
+      h("button", { need: "admin", class: "quiet small", onclick: guard(() => api(`/watch/${w.id}`, "DELETE").then(reload)) }, "Remove")))));
+  return [h("section", { class: "panel block" },
+    h("div", { class: "between" }, h("span", { class: "label" }, "Watch folders"), h("button", { need: "admin", onclick: () => { location.hash = "library"; } }, "+ Add from library")),
+    state.watches.length ? h("div", { class: "scroll" }, h("table", {}, h("thead", {}, h("tr", {}, ["Folder", "Scan every", "Enabled", "Last scan", ""].map((t) => h("th", { scope: "col" }, t)))), h("tbody", {}, rows)))
+      : h("div", { class: "empty" }, "No watch folders. Open a folder in Library and choose Watch this folder."),
+    h("div", { class: "msg", style: "padding:10px 12px" }, "Watched folders are rescanned on their interval. Files modified in the last 5 minutes are left for the next scan so that downloads in progress are not picked up."))];
+}
+
+// ---------- sign-in and accounts ----------
+async function signOut() {
+  try { await api("/auth/logout", "POST"); } catch (e) { /* already signed out */ }
+  state.me = null; state.status = null; state.users = null; state.usersAsked = false;
+  if ($("#dialog").open) $("#dialog").close();
+  render();
+}
+
+function viewSignIn() {
+  const note = h("div", { class: "st bad", id: "signin-note", role: "alert", hidden: "" });
+  const submit = async (e) => {
+    e.preventDefault();
+    note.hidden = true;
+    try {
+      state.me = await api("/auth/login", "POST", { username: $("#si-user").value, password: $("#si-pass").value });
+      state.status = null;
+      route();
+    } catch (err) { note.textContent = err.message; note.hidden = false; $("#si-pass").value = ""; $("#si-pass").focus(); }
+  };
+  return [h("section", { class: "panel block signin" },
+    h("div", { class: "between" }, h("span", { class: "label" }, "Sign in")),
+    h("form", { class: "form", onsubmit: submit },
+      h("div", { class: "field" }, h("label", { for: "si-user", class: "label" }, "User name"),
+        h("input", { id: "si-user", type: "text", autocomplete: "username", autocapitalize: "none", spellcheck: "false", required: "", maxlength: 64 })),
+      h("div", { class: "field" }, h("label", { for: "si-pass", class: "label" }, "Password"),
+        h("input", { id: "si-pass", type: "password", autocomplete: "current-password", required: "", maxlength: 256 })),
+      note,
+      h("div", { class: "actions" }, h("button", { type: "submit" }, "Sign in"))))];
+}
+
+// The password form, used on the forced first step (as a page) and from the header (in the dialog). On the
+// forced step the default account also chooses its user name; an account that already has its own password
+// and only still needs a name (an installation from before 0.6.0) is asked for the name alone.
+function passwordForm(onDone, forced) {
+  const note = h("div", { class: "st bad", role: "alert", hidden: "" });
+  const naming = forced && state.me.needs_username;
+  const newPassword = !forced || state.me.must_change;
+  const input = (id, label, complete) => h("div", { class: "field" }, h("label", { for: id, class: "label" }, label),
+    h("input", { id, type: "password", autocomplete: complete, required: "", maxlength: 256 }));
+  const submit = async (e) => {
+    e.preventDefault();
+    note.hidden = true;
+    try {
+      const body = { current: $("#pw-current").value };
+      if (newPassword) {
+        body.new = $("#pw-new").value;
+        if (body.new !== $("#pw-again").value) throw new Error("The two new passwords are not the same.");
+      }
+      if (naming) body.username = $("#pw-name").value.trim();
+      const done = await api("/auth/password", "POST", body);
+      onDone(done.user);
+    } catch (err) { note.textContent = err.message; note.hidden = false; }
+  };
+  const intro = naming
+    ? (newPassword ? "This is the built-in account, with a name and password that anyone can look up. Choose your own user name and password before continuing. The password needs at least 8 characters. If you were locked out and reset the account, enter your existing admin user name to get that account back with the new password."
+      : "This account is still called \"username\", the built-in name. Choose your own user name to continue; your password stays as it is.")
+    : "This account still has a password that someone else knows. Set your own before continuing. It needs at least 8 characters.";
+  return h("form", { class: "form", onsubmit: submit },
+    forced ? h("p", { class: "msg", style: "margin:0" }, intro) : null,
+    naming ? h("div", { class: "field" }, h("label", { for: "pw-name", class: "label" }, "Your user name"),
+      h("input", { id: "pw-name", type: "text", autocomplete: "username", autocapitalize: "none", spellcheck: "false", required: "", maxlength: 64 })) : null,
+    input("pw-current", "Current password", "current-password"),
+    newPassword ? input("pw-new", "New password", "new-password") : null, newPassword ? input("pw-again", "New password again", "new-password") : null,
+    note,
+    h("div", { class: "actions" }, h("button", { type: "submit" }, naming ? (newPassword ? "Set user name and password" : "Set user name") : "Set password"),
+      forced ? null : h("button", { type: "button", class: "quiet", onclick: () => $("#dialog").close() }, "Cancel")));
+}
+
+function viewFirstPassword() {
+  const naming = state.me.needs_username;
+  return [h("section", { class: "panel block signin" },
+    h("div", { class: "between" }, h("span", { class: "label" }, naming ? "Set up your account" : "Set a new password")),
+    passwordForm((user) => { state.me = user || { ...state.me, must_change: false }; toast(naming ? `Signed in as ${state.me.username}.` : "Password set."); route(); }, true))];
+}
+
+function passwordDialog() {
+  $("#dialog-body").replaceChildren(h("div", { class: "between" }, h("span", { class: "label" }, "Change password")),
+    passwordForm(() => { $("#dialog").close(); toast("Password changed. Other sessions of this account were signed out."); }, false));
+  if (!$("#dialog").open) $("#dialog").showModal();
+}
+
+function usersPanel() {
+  if (!can("admin")) return null;
+  if (!state.users) { api("/users").then((u) => { state.users = u; render(); }).catch((e) => toast(e.message)); return null; }
+  const reload = async () => { state.users = await api("/users"); render(); };
+  const ROLE_HELP = { admin: "everything, including settings and users", operator: "queue, run and cancel work", viewer: "read only" };
+  const roleSelect = (id, value, onchange) => h("select", { id, "aria-label": "Role", onchange },
+    state.users.roles.slice().reverse().map((r) => h("option", { value: r, selected: r === value }, `${ROLE_NAME[r]}: ${ROLE_HELP[r]}`)));
+  const when = (ts) => (ts ? new Date(ts * 1000).toLocaleString([], { dateStyle: "medium", timeStyle: "short" }) : "never");
+  const rows = state.users.users.map((u) => h("tr", {},
+    h("td", { class: "name" }, u.username, u.id === state.me.id ? h("span", { class: "msg" }, " (you)") : null),
+    h("td", {}, roleSelect(null, u.role, guard(async (e) => {
+      try { await api(`/users/${u.id}`, "PUT", { role: e.target.value }); toast(`${u.username} is now ${ROLE_NAME[e.target.value]}. Their open sessions were ended.`); } finally { e.target.blur(); await reload(); }
+    }))),
+    h("td", { class: "mono", style: "font-size:13px" }, when(u.last_login)),
+    h("td", {}, u.must_change ? h("span", { class: "st skip" }, "Must set a new password") : null),
+    h("td", {}, h("div", { class: "actions" },
+      u.id === state.me.id ? null : h("button", { class: "quiet small", onclick: guard(async () => {
+        const temporary = prompt(`New temporary password for ${u.username} (at least ${state.users.min_password} characters). They are signed out and must replace it at their next sign-in.`);
+        if (temporary === null) return;
+        await api(`/users/${u.id}`, "PUT", { password: temporary }); toast(`Password set for ${u.username}.`); await reload();
+      }) }, "Set password"),
+      u.id === state.me.id ? null : h("button", { class: "quiet small", onclick: guard(async () => {
+        if (!confirm(`Delete the user ${u.username}? They are signed out at once.`)) return;
+        await api(`/users/${u.id}`, "DELETE"); toast(`${u.username} deleted.`); await reload();
+      }) }, "Delete")))));
+  const add = guard(async (e) => {
+    e.preventDefault();
+    const name = $("#nu-name").value;
+    await api("/users", "POST", { username: name, password: $("#nu-pass").value, role: $("#nu-role").value });
+    $("#nu-name").value = ""; $("#nu-pass").value = "";
+    document.activeElement.blur();
+    toast(`${name} created. They set their own password at first sign-in.`); await reload();
+  });
+  return h("section", { class: "panel block" },
+    h("div", { class: "between" }, h("span", { class: "label" }, `Users · ${state.users.users.length}`)),
+    h("div", { class: "scroll" }, h("table", { style: "min-width:640px" },
+      h("thead", {}, h("tr", {}, ["User name", "Role", "Last sign-in", "", ""].map((t) => h("th", { scope: "col" }, t)))),
+      h("tbody", {}, rows))),
+    h("form", { class: "adduser", onsubmit: add },
+      h("div", { class: "field" }, h("label", { for: "nu-name", class: "label" }, "New user"), h("input", { id: "nu-name", type: "text", required: "", maxlength: 64, autocomplete: "off", autocapitalize: "none", spellcheck: "false" })),
+      h("div", { class: "field" }, h("label", { for: "nu-pass", class: "label" }, "Temporary password"), h("input", { id: "nu-pass", type: "password", required: "", minlength: state.users.min_password, maxlength: 256, autocomplete: "new-password" })),
+      h("div", { class: "field" }, h("label", { for: "nu-role", class: "label" }, "Role"), roleSelect("nu-role", "viewer", null)),
+      h("button", { type: "submit" }, "Add user")),
+    h("p", { class: "msg", style: "padding:0 12px 4px;margin:0" }, "A forgotten admin password is reset from outside this page: run \"python -m vc.auth reset-admin\" inside the container, or set VC_RESET_ADMIN to a new value (such as today's date) and restart it. Either puts the \"username\" account back to its default password."));
+}
+
+// ---------- settings ----------
+// Every setting once: [key, label, input, choices, full help]. Which page shows it is in SETTINGS_PAGES below.
+const SETTING_FIELDS = [
+  ["Output", [
+    ["codec", "Codec", "select", [["hevc", "HEVC (H.265)"], ["av1", "AV1"]], "AV1 needs an RTX 40-series, Intel Arc or Radeon RX 7000 or newer; otherwise the CPU encoder is used."],
+    ["output_mode", "Output handling", "select", [["directory", "Write to output folder"], ["replace", "Replace original"]], "Replace swaps the original only after every verification check passes. The new file takes the original's name with .mkv; when another file already has that name the job fails, nothing is overwritten and the file is listed under Issues. After a switch from the output folder to Replace, files that were already converted into the output folder count as done and are skipped: Settings > System has a button that clears those marks."],
+    ["output_dir", "Output folder", "text", null, "Used when output handling is Write to output folder. Files keep their folders as they lie below the media folder. The folder must exist on mounted storage and must not be a media folder; it may lie inside one, and scans pass over it. New folders take the owner and permissions of the matching media folder."],
+    ["backup_dir", "Backup folder for originals", "text", null, "Replace mode only. Leave empty to delete originals after verification. Originals keep their folders as they lie below the media folder, and a backup that is already there is never overwritten: the next one gets a number. The folder must exist on mounted storage; when it is missing, the file fails and its original stays where it is. It may be the same folder as the output folder."],
+  ]],
+  ["Storage", [
+    ["backup_days", "Delete backed-up originals after (days)", "number", null, "0 = never, which is the default. With a number of days, an original is deleted from the backup folder that many days after the app moved it there. Only originals this app backed up itself are deleted, only while the converted file is still in its place, and never a file that was changed or put there by something else. Each deletion is written to the log. The clean-up runs once an hour. A deleted original cannot be restored, downloaded or played side by side."],
+    ["min_free_gb", "Hold the queue below this much free space (GB)", "number", null, "0 = no limit. With a limit, no new file starts while a place the app writes to has less free space than this: the work folder, and in Replace original mode the media folders and the backup folder, otherwise the output folder. Files already in work go on. The Queue page shows a warning, and the queue goes on by itself when there is room again."],
+  ]],
+  ["Development", [
+    ["dev_mode", "Development mode", "checkbox", null, "Shows the Test bench tab and the Import list button on the Library page. Off by default. Turning it off only hides them: tests that are running go on, and tests and their results are kept."],
+  ]],
+  ["Quality", [
+    ["vmaf_target", "VMAF target (mean)", "number", null, "Average quality the output must reach. 96 is visually transparent for most viewers."],
+    ["vmaf_floor", "VMAF floor (worst 1% of frames)", "number", null, "Protects difficult scenes that an average would hide."],
+    ["search_depth", "Search depth", "select", [["fast", "Fast"], ["balanced", "Balanced"], ["extended", "Extended"], ["thorough", "Thorough"]], "More configurations (B-frames, AQ) and samples take longer and usually find a smaller file. Counts are for the encoder in use."],
+    ["learned_start", "Start the quality search where similar earlier files ended", "checkbox", null, ""],
+    ["nvenc_preset", "NVIDIA encoder preset", "select", [["p5", "p5: fastest (default)"], ["p7", "p7: smallest files"]], "Speed against size on NVIDIA cards; quality is held to the same target and the same checks either way. Measured on an RTX 3050: p5 encoded a 1080p episode 1.7 times as fast as p7 at practically the same size and quality; across samples of 11 files p5 came out about 2% larger and p6 about 0.5%. Not used by other encoders."],
+    ["min_savings_pct", "Minimum saving (%)", "number", null, "Files predicted to save less than this are left untouched."],
+    ["verify_subsample", "Verification coverage", "select", [[0, "Automatic: by the file's length"], [1, "Full: every frame"]], "Automatic scores every frame of a file under 10 minutes. A longer file is first scored at the widest spacing (every 12th, 6th or 3rd frame) that still scores 10,000 frames; a result within 0.3 of a limit is scored again at every 3rd frame, and one within 0.2 of a limit at every frame. Full scores every frame of every file, which takes several times as long on a film. Frame count and structural checks always cover the whole file."],
+    ["max_attempts", "Encode attempts per file", "number", null, "After a whole file misses the target, the next attempt is sized to the miss: a setting already measured on the samples that covers it, or a step worked out from the file's own samples. A retry is skipped when it is predicted to save less than the minimum."],
+    ["damaged_sources", "Sources with damaged data", "select", [["keep", "Keep the original and report it"], ["convert", "Convert anyway"]], "While a file is encoded the decoder reports damaged picture or sound data. Converting such a file encodes the damage into the new file for good, so by default the original is kept and listed for replacement. GPU decoding does not report damage; use a thorough health check from the Library for that."],
+    ["unsupported_tracks", "Tracks an MKV file cannot hold", "select", [["skip", "Skip the file and name the track"], ["convert", "Convert the audio track to FLAC"], ["drop", "Leave the track out"]], "Some audio, subtitle or attachment tracks cannot be copied into a Matroska (MKV) file as they are. The file is skipped by default and the track is named in the reason. Convert decodes such an audio track and packs it as FLAC, which loses nothing but is larger, and measures it like any converted track; a subtitle or attachment cannot be converted. Leave out removes the track from the output: that is a loss, so it only happens when chosen here, and the job says which track was left out."],
+    ["skip_same_codec", "Skip every file already in the target codec", "checkbox", null, ""],
+  ]],
+  ["Hardware and audio", [
+    ["hardware", "Encoder hardware", "select", [["auto", "Automatic"], ["nvidia", "NVIDIA"], ["intel", "Intel"], ["vaapi", "AMD / VAAPI"], ["cpu", "CPU only"]], ""],
+    ["cpu_fallback", "Fall back to the CPU encoder when the GPU cannot reach the target", "checkbox", null, ""],
+    ["source_check", "Health check before converting", "select", [["off", "Off"], ["quick", "Quick: read every packet"], ["thorough", "Thorough: decode everything on the CPU"]], "Runs before the quality search. A damaged file is handled as set under Sources with damaged data."],
+    ["cpu_limit_pct", "Max CPU usage (%)", "cpu", null, "The share of the server's CPU threads that video work may use: decoding, encoding on the CPU, quality scoring and audio checks. The web pages are not limited. Whole cores are used with both their threads, split evenly over the processors, and a few of them are kept free of scoring so the encoder is not held up. If the container itself has a CPU limit (Docker's --cpus), remove it or set it no lower than this: work that uses up the container's limit stalls everything in it."],
+    ["concurrency", "Files analyzed at once", "number", null, "How many files have their settings searched at the same time. Analysis runs ahead of the encoder: one file encodes and one is verified at a time, up to 5 analyzed files wait to encode and up to 5 encoded files wait to be verified. Encoding also waits when the output folder is short of space for the next file while others are still to be verified."],
+    ["queue_order", "Queue order", "select", [["added", "In the order added"], ["savings", "Biggest expected saving first"]], "Expected saving is the file's size times the share that similar earlier files saved (same codec, resolution, dynamic range and bitrate range). Before any file has finished, the largest files go first. Files the settings would leave untouched go last. It only ranks the queue; every file is still measured."],
+    ["audio_mode", "Audio", "select", [["copy", "Copy untouched"], ["auto", "Automatic: decide per file by saving"], ["lossless", "Repack PCM as FLAC (bit-exact)"], ["transparent", "Lossless tracks to high-bitrate Opus"]], "Automatic re-encodes a file's lossless tracks to high-bitrate Opus only when that saves at least the threshold, and copies them otherwise. Every re-encoded track is measured against the source (FLAC bit for bit; Opus by perceptual score, level and sync) and the original track is kept if it fails. Atmos, DTS:X and already-lossy tracks are always copied, and channel count, language, title and flags are kept."],
+    ["audio_offer_pct", "Audio saving threshold (% of file)", "number", null, "Automatic applies the audio change at or above this saving. Copy mode only reports it in the job details."],
+  ]],
+  ["Schedule and appearance", [
+    ["schedule_enabled", "Only run between these times", "checkbox", null, "New files start only in these hours. A file in progress finishes."],
+    ["schedule_start", "Start", "time", null, ""],
+    ["schedule_end", "End", "time", null, ""],
+    ["theme", "Theme", "select", [["system", "Follow system"], ["dark", "Dark"], ["light", "Light"]], ""],
+  ]],
+];
+const FIELD = Object.fromEntries(SETTING_FIELDS.flatMap(([, fields]) => fields).map((f) => [f[0], f]));
+// Settings without a field on the page (a test profile can still set them).
+const UNLISTED = { cpu_scoring_reserve: "CPU threads kept free of scoring", sample_margin: "Sample margin (VMAF)", sample_seconds: "Sample length (seconds)" };
+const settingName = (key) => (FIELD[key] ? (SHORT[key] && SHORT[key][1]) || FIELD[key][1] : UNLISTED[key] || key).replace(/ \(%\)$/, "");
+// A setting's value as the page words it: the choice's label, on or off, "no limit".
+function settingValue(key, v) {
+  if (v === true) return "on";
+  if (v === false) return "off";
+  if (v === "") return "empty";
+  if (key === "cpu_limit_pct") return v > 0 && v < 100 ? `${v}%` : "no limit";
+  const options = FIELD[key] && FIELD[key][2] === "select" ? FIELD[key][3] : null;
+  const found = options && options.find(([value]) => String(value) === String(v));
+  return found ? found[1].split(":")[0] : String(v);
+}
+
+// One short line of help per setting; the full text above is then behind "More". [short help, shorter label].
+const SHORT = {
+  codec: ["AV1 needs an RTX 40-series, Intel Arc, or Radeon RX 7000 or newer."],
+  output_mode: ["Replace swaps the original only after every check passes. Another file's name is never taken."],
+  backup_days: ["0 = never. Only originals this app backed up; each deletion is logged.", "Delete backed-up originals after (days)"],
+  min_free_gb: ["0 = no limit. No new file starts below it; the queue goes on by itself.", "Hold the queue below free space (GB)"],
+  output_dir: ["Folders are kept as below the media folder. Must be on mounted storage."],
+  backup_dir: ["Leave empty to delete originals after verification. Must be on mounted storage."],
+  vmaf_target: ["Average quality to reach. 96 looks the same as the source to most viewers."],
+  search_depth: ["Deeper takes longer and usually finds a smaller file."],
+  verify_subsample: ["How many frames of the finished file are scored."],
+  min_savings_pct: ["Files predicted to save less are left untouched."],
+  audio_mode: ["Automatic re-encodes lossless tracks only when it saves enough."],
+  cpu_limit_pct: ["Share of the server's threads for video work. 100 means no limit."],
+  concurrency: ["Searches run ahead of the one encode and one verification."],
+  queue_order: ["Ranks the queue only. Every file is still measured."],
+  vmaf_floor: ["Protects difficult scenes that an average would hide.", "VMAF floor (worst 1%)"],
+  max_attempts: ["Retries after a whole file misses the target."],
+  learned_start: ["Saves search time on files like ones already done.", "Start from similar earlier files"],
+  source_check: ["Runs before the quality search.", "Health check"],
+  damaged_sources: ["What to do when the source's own data is damaged.", "Damaged sources"],
+  unsupported_tracks: ["For tracks that cannot be copied into MKV.", "Tracks MKV cannot hold"],
+  skip_same_codec: ["Leaves every such file unanalyzed.", "Skip files already in the target codec"],
+  audio_offer_pct: ["Automatic changes the audio at or above this saving.", "Audio saving threshold (%)"],
+  nvenc_preset: ["p5 encodes faster. p7 makes slightly smaller files.", "NVIDIA preset"],
+  cpu_fallback: ["Used when the GPU cannot reach the target.", "Fall back to the CPU encoder"],
+  dev_mode: ["Shows the Test bench tab and the Library's Import list button."],
+};
+
+// The pages of the side menu. A setting is on one page only. `when` hides a field that does nothing under the current settings.
+const SETTINGS_PAGES = [
+  { id: "common", title: "Common", groups: [
+    ["Output", ["codec", "output_mode", "output_dir", "backup_dir"]],
+    ["Quality", ["vmaf_target", "search_depth", "verify_subsample"]],
+    ["Files and audio", ["min_savings_pct", "audio_mode"]],
+    ["Speed and hardware", ["cpu_limit_pct", "concurrency", "queue_order"]],
+    ["Schedule and appearance", ["schedule_enabled", "schedule_start", "schedule_end", "theme"]]] },
+  { id: "quality", title: "Quality details", groups: [["Quality details", ["vmaf_floor", "max_attempts", "learned_start"]]] },
+  { id: "files", title: "Files and audio", groups: [["Files and audio", ["source_check", "damaged_sources", "unsupported_tracks", "skip_same_codec", "audio_offer_pct"]]],
+    note: ["HDR sources", "HDR files (HDR10, HDR10+, HLG and Dolby Vision) are left untouched, because the quality measure is not proven for HDR. 10-bit 4K video labelled BT.2020 without a transfer label is left untouched as well: it may be HDR that is not labelled. Each such file says so in its result."] },
+  { id: "hardware", title: "Hardware", groups: [["Hardware", ["hardware", "nvenc_preset", "cpu_fallback"]]] },
+  { id: "storage", title: "Storage", groups: [["Storage", ["backup_days", "min_free_gb"]]] },
+  { id: "users", title: "Users", rule: true, admin: true },
+  { id: "system", title: "System", groups: [["Development", ["dev_mode"]]] },
+];
+const SHOWN_WHEN = {
+  output_dir: (s) => s.output_mode === "directory", backup_dir: (s) => s.output_mode === "replace",
+  schedule_start: (s) => s.schedule_enabled, schedule_end: (s) => s.schedule_enabled,
+};
+const pageKeys = (page) => (page.groups || []).flatMap(([, keys]) => keys);
+
+// The log's size on disk, its limits and the purge, on the About page beside the log exports. Admin only.
+function logPanel() {
+  if (!can("admin") || !state.status) return null;
+  if (!state.logUsage) { api("/logs").then((u) => { state.logUsage = u; render(); }).catch(() => {}); return null; }
+  const u = state.logUsage, s = state.status.settings;
+  const reload = async () => { state.logUsage = await api("/logs"); render(); };
+  const saveLimits = guard(async (e) => {
+    e.preventDefault();
+    await api("/settings", "PUT", { log_max_mb: Number($("#log-mb").value), log_max_days: Number($("#log-days").value) });
+    document.activeElement.blur();
+    await refresh(); await reload(); toast("Log limits saved.");
+  });
+  return [
+    h("div", { class: "export-row" },
+      h("span", { class: "msg" }, `Log on disk: ${bytes(u.bytes)} in ${u.files} file${u.files === 1 ? "" : "s"}`
+        + (u.oldest ? `, oldest entry ${new Date(u.oldest * 1000).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })}.` : ".")),
+      h("div", { class: "actions pair" },
+        h("button", { class: "quiet", onclick: guard(reload) }, "Refresh"),
+        h("button", { class: "quiet", onclick: guard(async () => {
+          if (!confirm(`Purge the log? ${u.files === 1 ? "The log file" : `All ${u.files} log files`} (${bytes(u.bytes)}) will be deleted. This cannot be undone. Export the logs first if you may need them.`)) return;
+          const r = await api("/logs/purge", "POST"); toast(`Log purged: ${bytes(r.bytes)} removed.`); await reload();
+        }) }, "Purge log"))),
+    // Labels above, boxes and the button on one line, help below: the button is level with the boxes and as tall.
+    h("form", { class: "loglimits", onsubmit: saveLimits },
+      h("label", { for: "log-mb", class: "label", style: "grid-area:l1" }, "Largest log size (MB)"),
+      h("input", { id: "log-mb", type: "number", min: 0, max: 100000, step: 1, required: "", value: s.log_max_mb, style: "grid-area:i1" }),
+      h("span", { class: "help", style: "grid-area:h1" }, "The oldest log files are deleted once the log passes this size. 0 means no size limit."),
+      h("label", { for: "log-days", class: "label", style: "grid-area:l2" }, "Keep log entries for (days)"),
+      h("input", { id: "log-days", type: "number", min: 0, max: 3650, step: 1, required: "", value: s.log_max_days, style: "grid-area:i2" }),
+      h("span", { class: "help", style: "grid-area:h2" }, "Older log files are deleted. 0 means no age limit. Whichever limit is reached first applies."),
+      h("button", { type: "submit", class: "quiet", style: "grid-area:b" }, "Save log limits"))];
+}
+
+const systemNotices = (s, sys) => [
+  sys && sys.cpu && sys.cpu.notice ? h("div", { class: "st bad", style: "padding:10px 12px" }, sys.cpu.notice) : null,
+  sys && !sys.libvmaf ? h("div", { class: "st bad", style: "padding:10px 12px" }, "ffmpeg was built without libvmaf. Quality measurement will fail.") : null,
+  sys && sys.gpu_decode && sys.gpu_decode.applicable && !(sys.gpu_decode.available && sys.gpu_decode.measure) ? h("div", { class: "st bad", style: "padding:10px 12px" }, `The GPU decoder did not pass its self-test, so ${sys.gpu_decode.available ? "only encodes use it" : "the CPU decoder is in use"}: ${sys.gpu_decode.detail}.`) : null,
+  sys && sys.audio_metric === false ? h("div", { class: "st bad", style: "padding:10px 12px" }, "The audio quality metric (Zimtohrli) is not installed. Audio is copied instead of re-encoded to Opus.") : null].filter(Boolean);
+
+// Draw the settings page again although a field of it has the cursor, and put the cursor back.
+function redrawSettings() {
+  const id = document.activeElement && document.activeElement.id;
+  main.replaceChildren(...viewSettings().filter(Boolean));
+  const again = id && document.getElementById(id);
+  if (again) again.focus();
+}
+
+function cpuThreads(pct, total) { return pct > 0 && pct < 100 ? Math.max(1, Math.round(total * pct / 100)) : total; }
+
+function systemPanel(st, sys) {
+  const s = st.settings;
+  return h("section", { class: "panel block" },
+    h("div", { class: "between" }, h("span", { class: "label" }, sys ? `System · version ${sys.version}` : "System"),
+      h("button", { class: "quiet", onclick: guard(async () => { state.system = await api("/system?refresh=true"); render(); toast("Encoders re-tested."); }) }, "Re-test encoders")),
+    sys ? h("div", { class: "scroll" }, h("table", { style: "min-width:520px" },
+      h("thead", {}, h("tr", {}, ["Encoder", "Hardware", "Status"].map((t) => h("th", { scope: "col" }, t)))),
+      h("tbody", {}, Object.entries(sys.encoders).map(([name, e]) => h("tr", {}, h("td", { class: "name" }, name), h("td", {}, e.label),
+        h("td", {}, e.available ? h("span", { class: "st ok" }, "✓ Available") : h("span", { class: "msg" }, "Not available"))))))) : h("div", { class: "empty" }, "Testing encoders…"),
+    h("div", { class: "between", style: "padding:14px 12px 10px" },
+      h("span", { class: "msg" }, `Files already processed: ${Object.entries(st.ledger || {}).map(([k, v]) => `${v.toLocaleString()} ${k}`).join(", ") || "none"}. The app remembers every file it has looked at, so none is looked at twice unless the file changes.`),
+      h("div", { class: "actions" },
+        h("button", { need: "admin", class: "quiet small", onclick: guard(async () => { const r = await api("/ledger/clear?outcome=failed", "POST"); toast(`${r.deleted} failed files forgotten.`); refresh(); }) }, "Forget failed"),
+        st.ledger_copies ? h("button", { need: "admin", class: "quiet small", title: "Files that were converted into the output folder while their original stayed in place. They count as done and are skipped. Clearing the marks lets them be converted again, for example after a switch to Replace original.",
+          onclick: guard(async () => { if (!confirm(`Clear the "already converted" mark of ${st.ledger_copies.toLocaleString()} file(s) whose output went to the output folder? Their originals are still in place and become eligible for conversion again. Nothing is deleted.`)) return; const r = await api("/ledger/clear?outcome=copies", "POST"); toast(`${r.deleted} marks cleared.`); refresh(); }) }, `Clear ${st.ledger_copies.toLocaleString()} output-folder marks`) : null,
+        h("button", { need: "admin", class: "quiet small", onclick: guard(async () => { if (!confirm("Forget every file already processed? The app then looks at all files again when they are added or watched. Converted files are still recognized by their tag and are not converted twice.")) return; const r = await api("/ledger/clear", "POST"); toast(`${r.deleted} processed files forgotten.`); refresh(); }) }, "Forget all"))),
+    sys && sys.half_steps && Object.keys(sys.half_steps).length ? h("div", { style: "padding:10px 12px" }, h("div", { class: "label" }, "Half steps of the quality level"),
+      h("div", { class: "checks one", style: "margin-top:6px" }, Object.entries(sys.half_steps).map(([name, t]) => h("div", { class: t.usable ? "ok" : "no" }, `${name}: ${t.detail}`)))) : null,
+    sys && sys.gpu_decode && sys.gpu_decode.applicable ? h("div", { style: "padding:10px 12px" }, h("div", { class: "label" }, "GPU decoding self-test"),
+      h("div", { class: "checks one", style: "margin-top:6px" }, [
+        ["Decoding for encodes", sys.gpu_decode.available], ["Decoding for quality measurement", sys.gpu_decode.measure],
+        ["Selecting frames on the GPU for long files", sys.gpu_decode.select],
+        ["Encode frames kept on the GPU, 8-bit sources", (sys.gpu_decode.frames || {})[8]], ["Encode frames kept on the GPU, 10-bit sources", (sys.gpu_decode.frames || {})[10]],
+      ].map(([name, ok]) => h("div", { class: ok ? "ok" : "no" }, `${name}: ${ok ? "in use" : "not in use"}`))),
+      h("div", { class: "msg", style: "margin-top:6px" }, sys.gpu_decode.detail)) : null,
+    sys && sys.cpu ? h("div", { style: "padding:10px 12px" }, h("div", { class: "label" }, "CPU threads for video work"),
+      h("div", { class: "msg", style: "margin-top:6px" }, `${sys.cpu.threads} of ${sys.cpu.total} threads (${sys.cpu.percent ? `limit ${sys.cpu.percent}%` : "no limit"}); quality scoring uses ${sys.cpu.scoring_threads} of them`
+        + (sys.cpu.quota ? `. The container's own limit is ${sys.cpu.quota} CPUs.` : ". The container has no CPU limit of its own."))) : null);
+}
+
+/* Asks twice before something that cannot be taken back. Each step is the app's own window, so a browser
+   that offers to stop a page's prompts cannot swallow the second question. */
+function askTwice(first, second, go) {
+  const step = (s, next) => {
+    $("#dialog-body").replaceChildren(h("h2", {}, s.title), ...s.text.map((x) => h("p", { class: "msg" }, x)),
+      h("div", { class: "actions", style: "margin-top:18px;justify-content:flex-end" },
+        h("button", { class: "quiet", onclick: () => $("#dialog").close() }, "Cancel"),
+        h("button", { class: s.last ? "solid" : "", id: s.last ? "ask-second" : "ask-first", onclick: next }, s.button)));
+    if (!$("#dialog").open) $("#dialog").showModal();
+    $("#dialog-body").querySelector("button.quiet").focus();   // Enter on a window that just opened cancels
+  };
+  step(first, () => step({ ...second, last: true }, () => { $("#dialog").close(); go(); }));
+}
+
+// What quality searches have learned from earlier files. On Settings > System and closed until opened: it is
+// read rarely, and its reset is not something to pass by on the way to the statistics.
+function learnedPanel() {
+  const st = state.stats;
+  if (!st) return h("section", { class: "panel block" }, h("div", { class: "empty" }, "Loading what has been learned…"));
+  const L = st.learned;
+  const files = `${L.files.toLocaleString()} file${L.files === 1 ? "" : "s"}`;
+  const reset = () => askTwice(
+    { title: "Reset learned quality settings?", button: "Continue",
+      text: [`The app has learned from ${files} in ${L.groups.length} group${L.groups.length === 1 ? "" : "s"}. A reset forgets all of it.`,
+        "Quality searches then start from the fixed default again, so they take more trials until new files build the history back up. The results of searches do not change, and counters, the files already processed and converted files are not touched."] },
+    { title: "Are you sure?", button: "Reset learned quality settings",
+      text: [`Learning starts from scratch: nothing learned from the ${files} so far is used again.`, "This cannot be undone from the app."] },
+    guard(async () => {
+      await api("/statistics/reset?what=learning", "POST");
+      state.stats = await api(statsUrl());
+      redrawSettings(); toast("Learned quality settings reset.");
+    }));
+  return h("section", { class: "panel block" },
+    h("details", { class: "fold learned", id: "learned", open: !!state.learnedOpen, ontoggle: (e) => { state.learnedOpen = e.target.open; } },
+      h("summary", {}, `Learned quality settings · ${files}`),
+      h("div", { class: "msg", style: "padding:0 0 12px" },
+        `A new file's quality search starts at the level that similar earlier files needed. The search still measures the file and settles on the smallest setting that passes, so this changes how many trials it takes, not the result. ${files} in the history${L.from_tests ? `, ${L.from_tests.toLocaleString()} from the Test bench` : ""}, counted ${L.since ? `since ${new Date(L.since * 1000).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })}` : "since the first job"}. A group is used once it has ${L.min_files} files.`,
+        L.trials_fixed_start !== null || L.trials_learned_start !== null ? ` Trials per file: ${L.trials_fixed_start !== null ? `${L.trials_fixed_start} from the fixed start (${L.trials_fixed_files} files)` : ""}${L.trials_fixed_start !== null && L.trials_learned_start !== null ? ", " : ""}${L.trials_learned_start !== null ? `${L.trials_learned_start} from a learned start (${L.trials_learned_files} files)` : ""}.` : ""),
+      L.groups.length ? h("div", { class: "scroll" }, h("table", { style: "min-width:760px" },
+        h("thead", {}, h("tr", {}, ["Encoder", "Source", "Content", "Files", "Typical q", "Range of q", "Sample minus full file, worst 1%", "In use"].map((x) => h("th", { scope: "col" }, x)))),
+        h("tbody", {}, L.groups.map((g) => h("tr", {}, h("td", { class: "name" }, g.encoder), h("td", {}, `${CODEC_NAMES[g.codec] || g.codec} · ${g.resolution} · ${g.range}`), h("td", {}, CONTENT_NAMES[g.content] || g.content),
+          h("td", { class: "mono" }, g.files), h("td", { class: "mono" }, g.median_q), h("td", { class: "mono" }, `${g.lowest_q} to ${g.highest_q}`),
+          h("td", { class: "mono" }, g.p1_gap !== null ? `${g.p1_gap > 0 ? "+" : ""}${g.p1_gap} (${g.p1_gap_files} files)` : ""),
+          h("td", {}, g.usable ? h("span", { class: "st ok" }, "✓ Yes") : h("span", { class: "msg" }, "Not yet"))))))) : h("div", { class: "empty" }, "No history yet. It builds up as files are converted or tested."),
+      h("div", { class: "actions", style: "margin-top:12px;justify-content:flex-end" },
+        h("button", { need: "admin", class: "quiet", onclick: reset }, "Reset learned quality settings"))));
+}
+
+// Settings > Storage: every location mounted into the container and what it is for. An Admin chooses the role of a
+// location that has none, and can change a chosen one; the two roles that are set by themselves are only shown.
+function locationsPanel() {
+  const rows = places().map((p) => h("tr", {},
+    h("td", { class: "name" }, p.path),
+    h("td", {}, p.fixed ? h("span", { title: p.why }, `${ROLE_LABEL[p.role]} · locked`) : !can("admin") ? ROLE_LABEL[p.role]
+      : h("select", { "aria-label": `Role of ${p.path}`, onchange: (e) => { const v = e.target.value; e.target.value = p.role; if (v) chooseRole(p.path, v).then(() => state.view === "settings" && redrawSettings()); } },
+        p.role ? null : h("option", { value: "", selected: true }, "Choose a role…"),
+        h("option", { value: "library", selected: p.role === "library" }, "Media library"), h("option", { value: "storage", selected: p.role === "storage" }, "Storage"))),
+    h("td", { class: "mono", style: "white-space:nowrap" }, p.free !== null && p.free !== undefined ? `${bytes(p.free)} free of ${bytes(p.total)}` : ""),
+    h("td", { class: "msg" }, p.why || (p.role === "library"
+      ? "Chosen here. Converted, watched, health checked and counted in Statistics; nothing is deleted on request." + (p.held ? ` Can't be switched to Storage right now: ${p.held}` : "")
+      : "Chosen here. Browsed, downloaded and deleted by an Admin; never scanned or converted."))));
+  return h("section", { class: "panel block" },
+    h("h2", { class: "label", style: "margin:0" }, "Locations"),
+    h("div", { class: "msg", style: "padding:8px 0 10px" }, "Every folder mounted into the container, except the app's own data folder. A media library is converted and never deleted from; storage can be browsed, downloaded and deleted, and is never scanned or converted. The app does not guess the role of a new location: until one is chosen it can only be browsed. A role marked \"locked\" follows from how the container is set up: the last column says why it cannot be changed and what would unlock it. To add a location, add one more line under \"volumes:\" in the container's configuration and redeploy; it then appears here."),
+    rows.length ? h("div", { class: "scroll" }, h("table", { style: "min-width:640px" },
+      h("thead", {}, h("tr", {}, ["Location", "Role", "Space", "Why this role"].map((t) => h("th", { scope: "col" }, t)))), h("tbody", {}, rows)))
+      : h("div", { class: "empty" }, "No storage is mounted into the container."));
+}
+
+// Settings > System, last of all: the factory reset. The word has to be typed, and the server refuses it while a file is in work.
+function resetPanel() {
+  if (!can("admin")) return null;
+  const open = () => {
+    const word = h("input", { id: "fr-word", type: "text", autocomplete: "off", "aria-label": "Type RESET to confirm", placeholder: "RESET" });
+    const accounts = h("input", { id: "fr-accounts", type: "checkbox", checked: true }), learned = h("input", { id: "fr-learned", type: "checkbox", checked: true });
+    const go = h("button", { type: "button", class: "solid small danger", id: "fr-go", disabled: true, onclick: guard(async () => {
+      const r = await api("/factory-reset", "POST", { confirm: word.value.trim(), keep_accounts: accounts.checked, keep_learned: learned.checked });
+      $("#dialog").close();
+      if (r.signed_out) { state.me = null; state.status = null; state.users = null; toast("Factory reset done. Sign in with the built-in account."); render(); return; }
+      state.browse = null; state.stats = null; state.system = null; state.users = null;
+      await refresh(); toast("Factory reset done."); location.hash = "queue";
+    }) }, "Reset to factory settings");
+    word.addEventListener("input", () => { go.disabled = word.value.trim() !== "RESET"; });
+    openDialog({ title: "Reset to factory settings?", actions: [go] },
+      h("p", { class: "msg" }, h("b", {}, "Cleared: "), "all settings, watch folders, the queue, the history, Test bench results, issues, statistics, the files already processed, the library scan, the roles of storage locations and the logs."),
+      h("p", { class: "msg" }, h("b", {}, "Never touched: "), "your media files, the originals in the backup folder and every output. Files this app converted are still recognized by the tag inside them, so none is converted a second time. Files that were looked at and kept will be looked at again."),
+      h("p", { class: "msg" }, "Afterwards output handling is \"Write to output folder\" again and no backup folder is set: set both up before you convert. The library scan reads every file again."),
+      h("div", { class: "field check" }, accounts, h("label", { for: "fr-accounts" }, "Keep user accounts (unticked: every account is removed, everyone is signed out and the built-in account comes back with its default password)")),
+      h("div", { class: "field check" }, learned, h("label", { for: "fr-learned" }, "Keep learned quality settings (where the quality search starts for similar files; unticked: learning starts from scratch)")),
+      h("p", { class: "msg" }, h("a", { href: "/api/export/settings", download: "" }, "Download a settings export first"), " if you may want the present settings and watch folders back: it can be imported on the About page."),
+      h("div", { class: "field" }, h("label", { for: "fr-word", class: "label" }, "Type RESET to confirm"), word));
+  };
+  return h("section", { class: "panel block" },
+    h("div", { class: "between" },
+      h("div", {}, h("h2", { class: "label", style: "margin:0" }, "Factory reset"),
+        h("div", { class: "msg", style: "margin-top:6px" }, "Brings the app back to how it was installed. Media files, backups and outputs are never touched. Refused while a file is in work.")),
+      h("button", { class: "quiet danger", id: "fr-open", onclick: open }, "Factory reset…")));
+}
+
+// The folder picker beside the two settings that take a folder. It lists folder names on the storage mounted into
+// the container (GET /api/folders, Admins only), and "Use this folder" is offered only for a folder the save would accept.
+const FOLDER_SETTINGS = { output_dir: ["output", "output folder"], backup_dir: ["backup", "backup folder"] };
+async function pickFolder(key, current, choose) {
+  const [use, what] = FOLDER_SETTINGS[key];
+  const show = async (path) => {
+    let found;
+    try { found = await api(`/folders?use=${use}&path=${encodeURIComponent(path)}`); }
+    catch (e) {
+      if (!path) { toast(e.message); return; }
+      return show("");   // the stored folder is not on mounted storage (or is gone): start from the top
+    }
+    const row = (label, to, cls) => h("li", {}, h("button", { type: "button", class: "pickrow " + (cls || ""), onclick: () => show(to) }, label));
+    const rows = [
+      found.parent !== null ? row(found.parent ? "↑ Up one folder" : "↑ All storage", found.parent, "up") : null,
+      ...found.entries.map((e) => row(found.path ? e.name : e.path, e.path)),
+    ];
+    const usable = found.path && !found.problem;
+    openDialog({ title: `Choose the ${what}`, actions: [
+      h("button", { type: "button", class: "solid small", disabled: !usable, onclick: () => { $("#dialog").close(); choose(found.path); } }, "Use this folder")] },
+      h("div", { class: "mono pickpath", "aria-live": "polite" }, found.path || "Storage mounted into the container"),
+      found.path && found.problem ? h("p", { class: "msg", role: "status", style: "margin:8px 0 0" }, found.problem) : null,
+      h("ul", { class: "picklist" }, rows),
+      found.entries.length ? null : h("p", { class: "msg", style: "margin:10px 0 0" }, found.path ? "No folders inside this one." : "No storage is mounted into the container."),
+      h("p", { class: "msg", style: "margin:12px 0 0" }, use === "backup"
+        ? "The backup folder has to exist already. Create it on your storage first if it is not listed."
+        : "A folder that does not exist yet can be typed into the field instead; it is created with the first output."));
+  };
+  await show(current || "");
+}
+
+function viewSettings() {
+  const st = state.status;
+  if (!st) return [h("div", { class: "panel empty" }, "Connecting…")];
+  if (!state.system) api("/system").then((s) => { state.system = s; if (state.view === "settings") redrawSettings(); }).catch((e) => toast(e.message));
+  const s = st.settings, sys = state.system;
+  const defaults = sys ? sys.defaults : null;
+  const locked = !can("admin");
+  if (!locked && !state.users && !state.usersAsked) {   // for the number beside "Users" in the menu
+    state.usersAsked = true;
+    api("/users").then((u) => { state.users = u; if (state.view === "settings") redrawSettings(); }).catch(() => {});
+  }
+  const pages = SETTINGS_PAGES.filter((p) => !p.admin || !locked);
+  const page = pages.find((p) => p.id === state.settingsPage) || pages[0];
+  const changed = (key) => !!defaults && key in defaults && JSON.stringify(s[key]) !== JSON.stringify(defaults[key]);
+  const save = guard(async (key, value) => {
+    const body = { [key]: value };
+    // Replace mode with no backup folder deletes originals: asked once, when either setting leads there.
+    const after = { ...s, ...body };
+    const deleting = (x) => x.output_mode === "replace" && !String(x.backup_dir || "").trim();
+    if (deleting(after) && !deleting(s)) {
+      if (!confirm(`${key === "backup_dir" ? "Clear the backup folder while Replace original is on" : "Replace originals with no backup folder"}?\n\nEvery original is then deleted once its new file has passed all checks. The app cannot bring a deleted original back.\n\nPress Cancel to keep the setting as it is, then set a backup folder to keep the originals.`)) {
+        redrawSettings(); return;
+      }
+      body.confirm_no_backup = true;
+    }
+    // The backup clean-up deletes originals for good: asked when it is turned on or made to delete earlier, with what would go now.
+    if (key === "backup_days" && value > 0 && (!(s.backup_days > 0) || value < s.backup_days)) {
+      let now = "";
+      try { const plan = await api(`/storage/cleanup?days=${encodeURIComponent(value)}`); now = plan.files ? `\n\n${plan.files.toLocaleString()} original${plan.files === 1 ? " is" : "s are"} older than that now (${bytes(plan.bytes)}) and will be deleted at the next clean-up, within the hour.` : "\n\nNo original is older than that now."; } catch (e) { /* the question is still asked */ }
+      if (!confirm(`Delete backed-up originals ${value} day${value === 1 ? "" : "s"} after their backup?${now}\n\nOnly originals this app backed up itself are deleted, and only while the converted file is still in its place. A deleted original cannot be brought back by the app.`)) { redrawSettings(); return; }
+      body.confirm_cleanup = true;
+    }
+    try { await api("/settings", "PUT", body); } catch (e) { redrawSettings(); throw e; }   // the field goes back to what is stored
+    if (key === "cpu_limit_pct") state.system = await api("/system");   // the thread counts follow the limit
+    await refresh(); toast("Saved.");
+    if (state.view === "settings") redrawSettings();   // fields that depend on another, the Changed marks and the menu's counts
+  });
+  const depthFallback = { fast: [1, 4], balanced: [2, 6], extended: [3, 8], thorough: [null, 10] };
+  const depthLabel = (level, name) => {
+    const d = sys && sys.search_depths && sys.search_depths.levels ? sys.search_depths.levels[level] : null;
+    const [n, samples] = d ? [d.configurations, d.samples] : depthFallback[level];
+    return `${name}: ${n === null ? "all configurations" : n === 1 ? "1 configuration" : `${n} configurations`}, ${samples} samples`;
+  };
+  const helpFor = (key, full) => {
+    const short = SHORT[key] && SHORT[key][0];
+    if (!short) return full ? [h("span", { class: "help" }, full)] : [];
+    // "More" only where the full text says more than the short line does.
+    return [h("span", { class: "help" }, short), full && full.length > short.length + 40 ? h("details", { class: "more" }, h("summary", {}, "More"), h("p", {}, full)) : null];
+  };
+  const field = (key) => {
+    if (SHOWN_WHEN[key] && !SHOWN_WHEN[key](s)) return null;
+    let [, label, type, options, full] = FIELD[key];
+    label = (SHORT[key] && SHORT[key][1]) || label;
+    const id = "set-" + key;
+    const mark = changed(key) ? h("span", { class: "chg", title: `Differs from the default (${defaults[key] === "" ? "empty" : key === "cpu_limit_pct" ? "no limit" : defaults[key]})` }, "Changed") : null;
+    if (key === "search_depth") options = options.map(([v, t]) => [v, depthLabel(v, t)]);
+    if (type === "checkbox") return h("div", { class: "field check" }, h("input", { id, type, checked: s[key], disabled: locked, onchange: (e) => save(key, e.target.checked) }),
+      h("div", { class: "checktext" }, h("div", { class: "lab" }, h("label", { for: id }, label), mark), helpFor(key, full)));
+    let input, beside = null;
+    if (type === "cpu") {
+      // Stored as 0 for "no limit"; shown as 100, which says the same and reads as a percentage.
+      const total = sys && sys.cpu ? sys.cpu.total : 0;
+      const said = (pct) => (total ? `${cpuThreads(pct, total)} of ${total} threads` : "");
+      beside = h("span", { class: "mono beside", id: id + "-threads" }, said(s[key]));
+      input = h("input", { id, type: "number", min: 1, max: 100, step: 1, value: s[key] || 100, disabled: locked,
+        oninput: (e) => { beside.textContent = said(Math.max(0, Math.min(100, Number(e.target.value) || 0))); },
+        // The arrows of a number field report every step, so the value is saved once it has stood still for a moment.
+        onchange: (e) => {
+          const v = Math.round(Number(e.target.value)), wanted = v >= 100 || v <= 0 ? 0 : v;
+          clearTimeout(state.cpuSave);
+          state.cpuSave = setTimeout(() => { state.cpuSave = null; if (wanted !== (s[key] || 0)) save(key, wanted); }, CPU_SAVE_AFTER);
+        } });
+      input = h("div", { class: "withnote" }, input, beside);
+    } else if (type === "select") {
+      const numeric = typeof options[0][0] === "number";
+      let opts = options;
+      // A value saved by an earlier version that is not on the list stays visible instead of being silently changed.
+      if (!opts.some(([v]) => String(v) === String(s[key]))) opts = [...opts, [s[key], `Custom: ${s[key]}`]];
+      input = h("select", { id, disabled: locked, onchange: (e) => save(key, numeric ? Number(e.target.value) : e.target.value) },
+        opts.map(([v, t]) => h("option", { value: v, selected: String(s[key]) === String(v) }, t)));
+    }
+    else input = h("input", { id, type, value: s[key], disabled: locked, step: type === "number" ? "any" : null, onchange: (e) => save(key, type === "number" ? Number(e.target.value) : e.target.value) });
+    if (FOLDER_SETTINGS[key] && !locked) input = h("div", { class: "withbrowse" }, input,
+      h("button", { type: "button", class: "quiet", "aria-label": `Browse for the ${FOLDER_SETTINGS[key][1]}`, onclick: () => pickFolder(key, s[key], (path) => save(key, path)) }, "Browse…"));
+    return h("div", { class: "field" }, h("div", { class: "lab" }, h("label", { for: id, class: "label" }, label), mark), input, helpFor(key, full));
+  };
+  const menu = h("nav", { class: "panel setmenu", "aria-label": "Settings sections" }, pages.flatMap((p) => {
+    const keys = pageKeys(p), differ = keys.filter(changed).length;
+    const count = p.id === "users" ? (state.users ? state.users.users.length : "") : keys.length || "";
+    return [p.rule ? h("hr", {}) : null,
+      h("a", { href: `#settings/${p.id}`, "aria-current": p.id === page.id ? "page" : null },
+        h("span", {}, p.title),
+        h("span", { class: "end" }, differ ? h("span", { class: "mk" }, `${differ} changed`) : null, h("span", { class: "cnt" }, count)))];
+  }));
+  let body;
+  if (page.id === "users") body = [usersPanel()];
+  else if (page.id === "system") {
+    // The figures move slowly: fetched when the page is opened and again after 15 seconds away from it.
+    if (!state.stats || Date.now() - state.statsAt > 15000) {
+      state.statsAt = Date.now();
+      api(statsUrl()).then((x) => { state.stats = x; if (state.view === "settings" && state.settingsPage === "system") redrawSettings(); }).catch((e) => toast(e.message));
+    }
+    body = [...page.groups.map(([title, keys]) => h("section", { class: "panel block" }, h("h2", { class: "label", style: "margin:0" }, title), h("div", { class: "form" }, keys.map(field)))),
+      systemPanel(st, sys), learnedPanel(), resetPanel()];
+  }
+  else if (page.id === "storage") body = [locationsPanel(),
+    ...page.groups.map(([title, keys]) => h("section", { class: "panel block" }, h("h2", { class: "label", style: "margin:0" }, "Backups and free space"), h("div", { class: "form" }, keys.map(field))))];
+  else {
+    body = page.groups.map(([title, keys]) => h("section", { class: "panel block" }, h("h2", { class: "label", style: "margin:0" }, title), h("div", { class: "form" }, keys.map(field))));
+    if (page.note) body.push(h("section", { class: "panel block" }, h("h2", { class: "label", style: "margin:0" }, page.note[0]), h("div", { class: "msg" }, page.note[1])));
+  }
+  return [
+    locked ? h("div", { class: "panel st skip", style: "padding:12px 16px" }, "Settings can be read here. Only an admin can change them.") : null,
+    h("div", { class: "split" }, menu, h("div", { class: "setbody" }, h("div", { id: "sysnotices" }, systemNotices(s, sys)), body))];
+}
+
+// ---------- statistics ----------
+const SVG_NS = "http://www.w3.org/2000/svg";
+function svg(tag, attrs, ...children) {
+  const el = document.createElementNS(SVG_NS, tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (v === null || v === undefined || v === false) continue;
+    if (k.startsWith("on")) el.addEventListener(k.slice(2), v); else el.setAttribute(k, v);
+  }
+  for (const c of children.flat()) if (c !== null && c !== undefined && c !== false) el.append(c.nodeType ? c : document.createTextNode(String(c)));
+  return el;
+}
+function span(sec) {
+  if (!sec) return "0 min";
+  const hours = sec / 3600;
+  return hours >= 48 ? `${(hours / 24).toFixed(1)} days` : hours >= 1 ? `${hours.toFixed(1)} h` : `${Math.max(1, Math.round(sec / 60))} min`;
+}
+const RANGE_NAMES = { sdr: "SDR", hdr10: "HDR10", hdr10plus: "HDR10+", hlg: "HLG", dv: "Dolby Vision" };
+const CODEC_NAMES = { h264: "H.264", hevc: "HEVC", av1: "AV1", mpeg4: "MPEG-4", mpeg2video: "MPEG-2", vc1: "VC-1", vp9: "VP9" };
+const CONTENT_NAMES = { animation: "Animation", live_action: "Live action" };
+
+/* Space saved per day: one series, so one colour and no legend. Columns grow from a single
+   baseline, are capped at 24px wide and have a rounded top. Hover shows the day's figures. */
+function dayChart(days) {
+  const W = 900, H = 220, left = 64, right = 12, top = 12, bottom = 28;
+  const max = Math.max(...days.map((d) => d.saved_bytes), 1);
+  const unit = 1024 ** Math.min(4, Math.floor(Math.log(max) / Math.log(1024)));
+  const step = [1, 2, 5, 10, 20, 50, 100, 200, 500, 1000].find((s) => max / unit / s <= 4) * unit;
+  const peak = Math.ceil(max / step) * step;
+  const y = (v) => top + (H - top - bottom) * (1 - v / peak);
+  const band = (W - left - right) / days.length, bar = Math.min(24, Math.max(2, band - 2));
+  const tip = h("div", { class: "tip", hidden: true });
+  const show = (d, e) => {
+    tip.replaceChildren(h("b", {}, d.day), h("div", {}, `Saved ${bytes(d.saved_bytes)}`),
+      h("div", {}, `${d.converted} converted, ${d.kept} kept, ${d.failed} failed`));
+    tip.hidden = false;
+    const box = tip.parentElement.getBoundingClientRect();
+    tip.style.left = `${Math.min(box.width - 190, Math.max(0, e.clientX - box.left + 12))}px`;
+    tip.style.top = `${Math.max(0, e.clientY - box.top - 70)}px`;
+  };
+  const ticks = [];
+  for (let v = 0; v <= peak; v += step) ticks.push(v);
+  const every = Math.ceil(days.length / 10);
+  const chart = svg("svg", { viewBox: `0 0 ${W} ${H}`, class: "chart", role: "img", "aria-label": "Space saved per day. The same figures are in the table below." },
+    ticks.map((v) => svg("g", {}, svg("line", { x1: left, x2: W - right, y1: y(v), y2: y(v), class: "grid" }),
+      svg("text", { x: left - 8, y: y(v) + 4, "text-anchor": "end", class: "tick" }, v ? bytes(v).replace(".00", "") : "0"))),
+    days.map((d, i) => {
+      const x = left + band * i + (band - bar) / 2, yy = y(d.saved_bytes), hgt = Math.max(0, H - bottom - yy), r = Math.min(4, bar / 2, hgt);
+      return svg("g", {},
+        hgt > 0 ? svg("path", { class: "col", d: `M${x},${H - bottom}V${yy + r}Q${x},${yy} ${x + r},${yy}H${x + bar - r}Q${x + bar},${yy} ${x + bar},${yy + r}V${H - bottom}Z` }) : null,
+        i % every === 0 ? svg("text", { x: x + bar / 2, y: H - 8, "text-anchor": "middle", class: "tick" }, d.day.slice(5)) : null,
+        svg("rect", { x: left + band * i, y: top, width: band, height: H - top - bottom, class: "hit", onmousemove: (e) => show(d, e), onmouseleave: () => { tip.hidden = true; } }));
+    }));
+  return h("div", { class: "chartbox" }, chart, tip);
+}
+
+/* A ring: parts of a whole. parts: [{ name, value, color }], middle: [big text, small text],
+   say: (part) => the hover and screen-reader text. Parts at zero draw nothing. A very small part is
+   drawn a little wider than its share so it can be seen; the legend beside the ring has the exact shares. */
+function ring(title, parts, middle, say) {
+  const size = 124, r = 50, thick = 11, gap = 2.4 / r, least = gap + 0.035;
+  const shown = parts.filter((p) => p.value > 0), total = shown.reduce((a, p) => a + p.value, 0), c = size / 2;
+  const raw = shown.map((p) => Math.max((p.value / total) * 2 * Math.PI, least));
+  const scale = (2 * Math.PI) / (raw.reduce((a, b) => a + b, 0) || 1);
+  const at = (angle) => `${(c + r * Math.cos(angle)).toFixed(2)},${(c + r * Math.sin(angle)).toFixed(2)}`;
+  let angle = -Math.PI / 2;
+  const arcs = shown.map((p, i) => {
+    const sweep = raw[i] * scale, from = angle + gap / 2, to = angle + sweep - gap / 2;
+    angle += sweep;
+    const click = p.open ? { class: "slice", onclick: () => openFiles(p.open) } : {};   // the legend row beside it does the same, also by keyboard
+    if (shown.length === 1) return svg("circle", { cx: c, cy: c, r, fill: "none", stroke: p.color, "stroke-width": thick, ...click }, svg("title", {}, say(p)));
+    return svg("path", { d: `M${at(from)}A${r},${r} 0 ${to - from > Math.PI ? 1 : 0} 1 ${at(to)}`, fill: "none", stroke: p.color, "stroke-width": thick, ...click }, svg("title", {}, say(p)));
+  });
+  if (!shown.length) arcs.push(svg("circle", { cx: c, cy: c, r, fill: "none", stroke: "var(--line)", "stroke-width": thick }));
+  return svg("svg", { viewBox: `0 0 ${size} ${size}`, width: size, height: size, class: "ring", role: "img", "aria-label": `${title}: ${shown.map(say).join("; ") || "nothing yet"}` },
+    arcs, svg("text", { x: c, y: c + 4, "text-anchor": "middle", class: "rc" }, middle[0]), svg("text", { x: c, y: c + 20, "text-anchor": "middle", class: "rv" }, middle[1]));
+}
+// A part that is not the whole never reads "100%", and a part that is not nothing never reads "0%".
+const share = (value, total) => { const pct = total ? (100 * value) / total : 0; return pct > 0 && pct < 1 ? "<1%" : pct >= 99.5 && value < total ? ">99%" : `${Math.round(pct)}%`; };
+const statsUrl = () => `/statistics?days=${state.statsDays}&folder=${encodeURIComponent(state.statsFolder || "")}`;
+const ago = (ts) => {
+  const sec = Math.max(0, Date.now() / 1000 - ts);
+  if (sec < 90) return "a minute ago";
+  if (sec < 3600) return `${Math.round(sec / 60)} minutes ago`;
+  if (sec < 36 * 3600) return `${Math.round(sec / 3600)} hour${Math.round(sec / 3600) === 1 ? "" : "s"} ago`;
+  return `${Math.round(sec / 86400)} days ago`;
+};
+const SLOT_COLOR = (slot) => (slot === "other" ? "var(--s-other)" : `var(--s${slot + 1})`);
+const LIBRARY_STATE = { new: ["Not looked at yet", "var(--border)"], kept: ["Kept as is", "var(--accent)"], converted: ["Converted", "var(--ok)"],
+  waiting: ["Waiting", "var(--s-other)"], failed: ["Failed", "var(--bad)"] };
+const HEALTH_LOOK = { healthy: ["Healthy", "var(--ok)"], repaired: ["Repaired", "var(--accent)"], repairable: ["Repairable", "var(--warn)"],
+  damaged: ["Damaged", "var(--bad)"], unreadable: ["Unreadable", "var(--bad)"] };
+
+// One card of the wall: a ring on the left and its legend on the right. parts: [{ name, files, bytes, color }];
+// parts without bytes (health checks) are always counted in files.
+function ringCard(title, parts, bySize, extra) {
+  const sized = bySize && parts.every((p) => p.bytes !== undefined);
+  const value = (p) => (sized ? p.bytes : p.files);
+  const total = parts.reduce((a, p) => a + value(p), 0), files = parts.reduce((a, p) => a + p.files, 0);
+  const say = (p) => `${p.name}: ${p.files.toLocaleString()} file${p.files === 1 ? "" : "s"}${p.bytes !== undefined ? `, ${bytes(p.bytes)}` : ""}, ${share(value(p), total)}`;
+  const big = sized ? bytes(total).split(" ") : [files.toLocaleString(), files === 1 ? "file" : "files"];
+  return h("section", { class: "panel card" }, h("span", { class: "label" }, title),
+    h("div", { class: "cb" },
+      ring(title, parts.map((p) => ({ ...p, value: value(p) })), big, say),
+      h("div", { class: "legend" }, parts.filter((p) => p.files > 0 || parts.length <= 5).map((p) => {
+        const inside = [h("i", { style: `background:${p.color}` }), h("span", {}, p.name), h("span", { class: "mono" }, `${share(value(p), total)} (${p.files.toLocaleString()})`)];
+        // The legend row is the real control: a slice under 1% is hard to hit, and a slice cannot be reached by keyboard.
+        return p.open && p.files > 0 ? h("button", { type: "button", class: "lrow", title: `${say(p)}. Show these files.`, onclick: () => openFiles(p.open) }, inside) : h("div", { title: say(p) }, inside);
+      }))),
+    extra || null);
+}
+// One card of bars: [{ name, value, text, title, color, open }]. A row with `open` shows its files when clicked. `wide` fills the row of cards.
+function barCard(title, rows, empty, wide) {
+  const top = Math.max(...rows.map((r) => r.value), 1);
+  return h("section", { class: "panel card" + (wide ? " wide" : "") }, h("span", { class: "label" }, title),
+    rows.length ? h("div", { class: "hb" }, rows.map((r) => {
+      const inside = [h("div", { class: "between" }, h("span", { class: "hbname" }, r.name), h("span", { class: "mono" }, r.text)),
+        h("div", { class: "hbar" }, h("i", { style: `width:${Math.max(0, (100 * r.value) / top).toFixed(1)}%${r.color ? `;background:${r.color}` : ""}` }))];
+      return r.open ? h("button", { type: "button", class: "hbrow", title: `${r.title || r.name}. Show these files.`, onclick: () => openFiles(r.open) }, inside)
+        : h("div", { class: "hbrow", title: r.title || r.name }, inside);
+    })) : h("div", { class: "empty" }, empty));
+}
+
+function viewStats() {
+  const st = state.stats;
+  if (!st || !st.library) return [h("div", { class: "panel empty" }, "Loading…")];
+  const t = st.totals, lib = st.library, bySize = state.statsBy === "size";
+  const since = (ts) => (ts ? `since ${new Date(ts * 1000).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })}` : "since the first job");
+  const reload = async () => { state.stats = await api(statsUrl()); state.statsAt = Date.now(); render(); };
+  const reset = (what, question, done) => guard(async () => {
+    if (!confirm(question)) return;
+    await api(`/statistics/reset?what=${what}`, "POST");
+    await reload(); toast(done);
+  });
+  const scan = guard(async () => { await api("/statistics/scan", "POST"); await reload(); toast("The library scan has started."); setTimeout(guard(reload), 3000); });
+  const scanButton = () => h("button", { need: "operator", class: "quiet", disabled: lib.scan.running, onclick: scan }, lib.scan.running ? "Scanning…" : "Scan now");
+  const top = (rows) => Math.max(...rows.map((r) => r.saved_bytes), 1);
+  const breakdown = (title, first, rows, name) => h("div", { class: "behind" },
+    h("div", { class: "label" }, title),
+    rows.length ? h("div", { class: "scroll" }, h("table", { style: "min-width:640px" },
+      h("thead", {}, h("tr", {}, [first, "Files", "Converted", "Kept", "Failed", "Space saved"].map((x) => h("th", { scope: "col" }, x)))),
+      h("tbody", {}, rows.map((r) => h("tr", {}, h("td", { class: "name" }, name(r.name)), h("td", { class: "mono" }, r.files.toLocaleString()),
+        h("td", { class: "mono" }, r.converted.toLocaleString()), h("td", { class: "mono" }, r.kept.toLocaleString()), h("td", { class: "mono" }, r.failed.toLocaleString()),
+        h("td", { class: "mono" }, h("span", { class: "mag" }, h("i", { style: `width:${Math.max(0, 100 * r.saved_bytes / top(rows)).toFixed(1)}%` })),
+          r.converted ? `${bytes(r.saved_bytes)} (${(100 * r.saved_bytes / (r.source_bytes || 1)).toFixed(0)}%)` : "")))))) : h("div", { class: "empty" }, "Nothing yet."));
+  const plain = (map) => (v) => map[v] || v;
+  const days = [];
+  if (st.by_day.length) {  // every day in the window gets a column, also the days nothing ran
+    const known = Object.fromEntries(st.by_day.map((d) => [d.day, d]));
+    const end = new Date(), first = new Date(st.by_day[0].day + "T12:00:00");
+    for (const d = new Date(first); d <= end; d.setDate(d.getDate() + 1)) {
+      const key = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+      days.push(known[key] || { day: key, converted: 0, kept: 0, failed: 0, saved_bytes: 0 });
+    }
+  }
+  const fold = (key, title, ...inside) => h("details", { class: "fold", open: !!(state.statsOpen || {})[key], ontoggle: (e) => { state.statsOpen = { ...(state.statsOpen || {}), [key]: e.target.open }; } },
+    h("summary", {}, title), inside);
+  const short = (path) => path.replace(/\/+$/, "").split("/").pop() || path;
+
+  // The bar: which folder, counted how, and the state of the library scan.
+  const scanned = lib.scan.running ? (lib.scan.pool ? `Scanning: ${lib.scan.probed.toLocaleString()} of ${lib.scan.pool.toLocaleString()} new or changed files read.` : "Scanning: listing files.")
+    : lib.scanned_at ? `Last library scan ${ago(lib.scanned_at)}${lib.scan_seconds ? `, took ${span(Math.max(1, Math.round(lib.scan_seconds)))}` : ""}.${lib.left_out ? ` ${lib.left_out} media folder${lib.left_out === 1 ? " was" : "s were"} missing or empty and left out; the files known there stay listed.` : ""}` : lib.files ? "Last library scan: before this update." : "The library has not been scanned yet.";
+  const bar = h("section", { class: "panel libbar" },
+    h("label", { class: "label", for: "stats-folder" }, "Library"),
+    h("select", { id: "stats-folder", onchange: guard(async (e) => { state.statsFolder = e.target.value; e.target.blur(); await reload(); }) },
+      h("option", { value: "", selected: !state.statsFolder }, "All folders"),
+      lib.folders.map((f) => h("option", { value: f, selected: state.statsFolder === f, title: f }, short(f)))),
+    h("span", { class: "label" }, "Count by"),
+    h("div", { class: "sw", role: "group", "aria-label": "Count by" }, [["files", "Files"], ["size", "Size"]].map(([key, name]) =>
+      h("button", { class: `quiet small${(state.statsBy || "files") === key ? " on" : ""}`, "aria-pressed": String((state.statsBy || "files") === key), onclick: () => { state.statsBy = key; render(); } }, name))),
+    h("span", { class: "msg", style: "flex:1 1 260px" }, `${lib.files.toLocaleString()} video file${lib.files === 1 ? "" : "s"}, ${bytes(lib.bytes)}. ${scanned}`,
+      lib.unread ? [" ", h("button", { type: "button", class: "inlink", title: "Show these files", onclick: () => openFiles({ unread: 1 }) }, `${lib.unread.toLocaleString()} could not be read`),
+        ` and ${lib.unread === 1 ? "is" : "are"} left out of the rings below the first.`] : null),
+    scanButton());
+
+  const unscanned = !lib.files;
+  const libraryRing = (title, key) => (unscanned
+    ? h("section", { class: "panel card" }, h("span", { class: "label" }, title), h("div", { class: "empty" }, "Scan the library to fill this."))
+    : ringCard(title, lib.rings[key].map((p) => ({ ...p, open: { [key]: p.name }, color: key === "resolution" && p.slot !== "other" ? `var(--r${p.slot + 1})` : SLOT_COLOR(p.slot) })), bySize));
+  const health = st.health.verdicts.map((v) => ({ name: (HEALTH_LOOK[v.verdict] || [v.verdict])[0], files: v.files, open: { health: v.verdict }, color: (HEALTH_LOOK[v.verdict] || [0, "var(--s-other)"])[1] }));
+  const damaged = [st.health.damaged_in_conversion ? h("div", { class: "msg" }, `${st.health.damaged_in_conversion.toLocaleString()} found damaged while converting, original kept.`) : null,
+    st.health.without_name ? h("div", { class: "msg" }, `${st.health.without_name.toLocaleString()} result${st.health.without_name === 1 ? "" : "s"} from before 0.11.0 ${st.health.without_name === 1 ? "has" : "have"} no file name on record and cannot be listed.`) : null];
+  // A reason opens the files whose latest record says so, decided since the counters were reset. "Other reasons" is not one reason: no click.
+  const reasons = st.reasons.slice(0, 5).map((r) => ({ name: r.status === "failed" ? `Failed: ${r.category}` : r.category, value: r.files, text: r.files.toLocaleString(), color: r.status === "failed" ? "var(--bad)" : "",
+    open: { status: r.status === "failed" ? "failed" : "kept", reason: r.category, since: st.since || "" } }));
+  const rest = st.reasons.slice(5).reduce((a, r) => a + r.files, 0);
+  if (rest) reasons.push({ name: "Other reasons", value: rest, text: rest.toLocaleString(), color: "var(--s-other)" });
+  const folders = st.by_folder.filter((r) => r.converted).slice(0, 6).map((r) => ({ name: r.name === "unknown" ? "(single files)" : short(r.name), title: r.name, value: r.saved_bytes, text: bytes(r.saved_bytes) }));
+
+  return [
+    bar,
+    h("div", { class: "wall" },
+      unscanned
+        ? h("section", { class: "panel card" }, h("span", { class: "label" }, "Conversions"), h("div", { class: "empty" }, "Scan the library to fill this.", h("div", { style: "margin-top:10px" }, scanButton())))
+        : ringCard("Conversions", lib.status.map((s) => ({ name: LIBRARY_STATE[s.name][0], files: s.files, bytes: s.bytes, open: { status: s.name }, color: LIBRARY_STATE[s.name][1] })), bySize,
+          h("div", { class: "msg" }, "Every library file by what the list of files already processed says about it. Reset counters does not change this ring.")),
+      health.length ? ringCard("Health checks", health, false, damaged)
+        : h("section", { class: "panel card" }, h("span", { class: "label" }, "Health checks"), h("div", { class: "empty" }, "No health checks have run. Start one from the Library."), damaged),
+      h("section", { class: "panel card" },
+        h("div", { class: "between" }, h("span", { class: "label" }, "Space saved"),
+          h("button", { need: "admin", class: "quiet small", onclick: reset("counters", "Reset the statistics counters? Totals, breakdowns and the space-saved figure start again from zero. The files already processed and the learned quality settings are kept, so no file is looked at again.", "Statistics counters reset.") }, "Reset counters")),
+        h("div", { class: "saved" }, h("b", {}, bytes(t.saved_bytes)),
+          h("span", {}, t.converted ? `${t.saved_pct}% of ${bytes(t.source_bytes)} converted` : "Nothing converted yet"),
+          h("span", {}, `${t.processed.toLocaleString()} processed: ${t.converted.toLocaleString()} converted${t.retried ? ` (${t.retried} needed a second encode)` : ""}, ${t.kept.toLocaleString()} kept, ${t.failed.toLocaleString()} failed`),
+          h("span", {}, `${span(t.processing_seconds)} of processing${t.video_seconds ? ` for ${span(t.video_seconds)} of video` : ""}`),
+          t.vmaf_mean !== null ? h("span", {}, `Average VMAF ${t.vmaf_mean.toFixed(1)}${t.vmaf_p1 !== null ? `, worst 1% of frames ${t.vmaf_p1.toFixed(1)}` : ""}`) : null,
+          h("span", { class: "msg" }, `Counted ${since(st.since)}`))),
+      libraryRing("Codecs", "codec"), libraryRing("Containers", "container"), libraryRing("Resolutions", "resolution"),
+      libraryRing("Dynamic range", "range"), libraryRing("Audio", "audio"),
+      barCard("Space saved by folder", folders, "Nothing converted yet.", true)),
+    h("div", { class: "row" },
+      h("section", { class: "panel block", style: "flex:2 1 520px;min-width:0" },
+        h("div", { class: "between" }, h("span", { class: "label" }, "Space saved per day"),
+          h("select", { "aria-label": "Period", onchange: guard(async (e) => { state.statsDays = Number(e.target.value); e.target.blur(); await reload(); }) },
+            [[30, "Last 30 days"], [90, "Last 90 days"], [365, "Last year"]].map(([v, x]) => h("option", { value: v, selected: state.statsDays === v }, x)))),
+        days.length ? dayChart(days) : h("div", { class: "empty" }, "No jobs have finished in this period."),
+        days.length ? h("details", { class: "tableview" }, h("summary", {}, "Show as a table"),
+          h("div", { class: "scroll" }, h("table", { style: "min-width:520px" }, h("thead", {}, h("tr", {}, ["Day", "Converted", "Kept", "Failed", "Space saved"].map((x) => h("th", { scope: "col" }, x)))),
+            h("tbody", {}, [...st.by_day].reverse().map((d) => h("tr", {}, h("td", { class: "mono" }, d.day), h("td", { class: "mono" }, d.converted), h("td", { class: "mono" }, d.kept), h("td", { class: "mono" }, d.failed), h("td", { class: "mono" }, bytes(d.saved_bytes)))))))) : null),
+      h("div", { style: "flex:1 1 340px;min-width:0;display:flex" }, barCard("Why files were kept or failed", reasons, "Nothing was kept or failed yet."))),
+    h("section", { class: "panel folds" },
+      fold("tables", "Tables behind the rings: files, converted, kept, failed and space saved",
+        breakdown("By source codec", "Codec", st.by_codec, plain(CODEC_NAMES)),
+        breakdown("By resolution", "Resolution", st.by_resolution, (v) => v),
+        breakdown("By dynamic range", "Range", st.by_range, plain(RANGE_NAMES)),
+        breakdown("By content type", "Content", st.by_content.filter((r) => r.name !== "unknown"), plain(CONTENT_NAMES)),
+        breakdown("By queued folder", "Folder", st.by_root, (v) => (v === "unknown" ? "(single files)" : v)),
+        h("div", { class: "behind" }, h("div", { class: "label" }, "Why files were kept or failed"),
+          st.reasons.length ? h("div", { class: "scroll" }, h("table", { style: "min-width:520px" },
+            h("thead", {}, h("tr", {}, ["Outcome", "Reason", "Files"].map((x) => h("th", { scope: "col" }, x)))),
+            h("tbody", {}, st.reasons.map((r) => h("tr", {}, h("td", {}, r.status === "failed" ? h("span", { class: "st bad" }, "Failed") : "Kept"), h("td", {}, r.category), h("td", { class: "mono" }, r.files.toLocaleString())))))) : h("div", { class: "empty" }, "Nothing yet.")),
+        h("div", { class: "behind" }, h("div", { class: "label" }, "File health"),
+          st.health.checked || st.health.damaged_in_conversion ? h("div", { class: "scroll" }, h("table", { style: "min-width:420px" },
+            h("thead", {}, h("tr", {}, ["Finding", "Files"].map((x) => h("th", { scope: "col" }, x)))),
+            h("tbody", {}, st.health.verdicts.map((v) => h("tr", {}, h("td", {}, `Health check: ${v.verdict}`), h("td", { class: "mono" }, v.files.toLocaleString()))),
+              st.health.damaged_in_conversion ? h("tr", {}, h("td", {}, "Found damaged while converting, original kept"), h("td", { class: "mono" }, st.health.damaged_in_conversion.toLocaleString())) : null)))
+            : h("div", { class: "empty" }, "No health checks have run. Start one from the Library."))),
+      fold("encoders", "Encoders used",
+        st.encoders.length ? h("div", { class: "scroll" }, h("table", { style: "min-width:640px" },
+          h("thead", {}, h("tr", {}, ["Encoder and configuration", "Files", "Median q", "Average speed", "Space saved"].map((x) => h("th", { scope: "col" }, x)))),
+          h("tbody", {}, st.encoders.map((e) => h("tr", {}, h("td", { class: "name" }, e.name), h("td", { class: "mono" }, e.files.toLocaleString()), h("td", { class: "mono" }, e.median_q ?? ""),
+            h("td", { class: "mono" }, e.fps ? `${e.fps} fps` : ""), h("td", { class: "mono" }, bytes(e.saved_bytes))))))) : h("div", { class: "empty" }, "Nothing yet."))),
+  ];
+}
+
+// ---------- side-by-side player ----------
+/* The original beside the optimized file at #compare/<job id>, opened from a job's details.
+   Playing: one video from the server holds the original in its upper half and the optimized file in its
+   lower half; it is never shown itself, each new picture is drawn on the canvas, the lower half over the
+   whole width and the upper half left of the divider. Paused: the exact picture of each file at full
+   resolution is drawn the same way. The page is built once and left out of the regular redraw. */
+let cmp = null;
+const CMP_KEEP = "#05080c";   // the stage stays dark in both themes
+
+function closeCompare() {
+  const c = cmp;
+  if (!c) return;
+  cmp = null;
+  c.token++;
+  cmpRelease(c);
+  c.video.remove();
+  if (c.sized) c.sized.disconnect();
+  document.removeEventListener("keydown", c.onKey);
+  for (const b of c.still || []) if (b && b.close) b.close();
+  if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+}
+// Let go of the stream: the server stops its ffmpeg when the connection closes.
+function cmpRelease(c) {
+  c.playing = false;
+  try { c.video.pause(); } catch (e) { /* not started */ }
+  if (c.video.getAttribute("src")) { c.video.removeAttribute("src"); c.video.load(); }
+}
+const cmpQuery = (c, more) => new URLSearchParams({ session: c.facts.session, ...more }).toString();
+const cmpTime = (sec) => { const s = clock(sec); return s.startsWith("00:") ? s.slice(1) : s.replace(/^0/, ""); };
+
+function cmpDraw() {
+  const c = cmp;
+  if (!c || !c.facts) return;
+  const cv = c.canvas, ctx = c.ctx, W = cv.width, H = cv.height, f = c.facts;
+  const pw = f.original.width, ph = f.original.height;
+  let top = null, bottom = null;
+  if (c.exact && c.still) {
+    top = [c.still[0], 0, 0, c.still[0].width, c.still[0].height];
+    bottom = [c.still[1], 0, 0, c.still[1].width, c.still[1].height];
+  } else if (c.video.videoWidth && c.video.readyState >= 2) {
+    const vw = c.video.videoWidth, vh = c.video.videoHeight / 2;
+    top = [c.video, 0, 0, vw, vh];
+    bottom = [c.video, 0, vh, vw, vh];
+  } else if (c.drawn) return;   // nothing new to show: what is on the canvas stays
+  ctx.fillStyle = CMP_KEEP;
+  ctx.fillRect(0, 0, W, H);
+  if (!top) return;
+  const one = c.zoom === "one", scale = one ? 1 : Math.min(W / pw, H / ph), dw = pw * scale, dh = ph * scale;
+  // 1:1 can be moved about; the picture never leaves the stage by more than it has to.
+  const room = (size, space) => (size > space ? [space - size, 0] : [(space - size) / 2, (space - size) / 2]);
+  const [x0, x1] = room(dw, W), [y0, y1] = room(dh, H);
+  c.pan.x = one ? Math.min(x1, Math.max(x0, c.pan.x)) : x0;
+  c.pan.y = one ? Math.min(y1, Math.max(y0, c.pan.y)) : y0;
+  if (!one) { c.pan.x = (W - dw) / 2; c.pan.y = (H - dh) / 2; }
+  ctx.imageSmoothingEnabled = !(one && c.exact);
+  ctx.imageSmoothingQuality = "high";
+  const line = Math.round(c.split * W);
+  ctx.drawImage(...bottom, c.pan.x, c.pan.y, dw, dh);
+  ctx.save();
+  ctx.beginPath(); ctx.rect(0, 0, line, H); ctx.clip();
+  ctx.fillRect(0, 0, line, H);
+  ctx.drawImage(...top, c.pan.x, c.pan.y, dw, dh);
+  ctx.restore();
+  c.drawn = true;
+}
+
+function cmpStatus() {
+  const c = cmp;
+  if (!c || !c.facts) return;
+  const f = c.facts, at = Math.min(f.duration, Math.max(0, c.pos));
+  c.el.clock.textContent = cmpTime(at);
+  c.el.frame.textContent = `${f.variable ? "about frame" : "frame"} ${Math.round(at * f.fps).toLocaleString()}`;
+  if (!c.scrub) c.el.seek.value = at;
+  c.el.seek.style.setProperty("--at", `${f.duration ? (100 * at) / f.duration : 0}%`);
+  c.el.seek.setAttribute("aria-valuetext", cmpTime(at));
+  c.el.play.textContent = c.playing ? "❚❚ Pause" : "▶ Play";
+  c.el.view.classList.toggle("exact", !!c.exact && !c.loading);
+  c.el.wait.hidden = !c.loading;
+  c.el.back.disabled = c.playing || c.previous === null || c.previous === undefined;
+  c.el.fwd.disabled = c.playing || c.next === null || c.next === undefined;
+  c.el.apart.hidden = !c.apart;
+  for (const [i, b] of c.el.moments.entries()) b.classList.toggle("on", !c.playing && Math.abs(f.moments[i].t - at) < 0.75 / f.fps);
+  for (const [k, b] of Object.entries(c.el.sound)) { b.classList.toggle("on", String(c.sound) === k); b.setAttribute("aria-pressed", String(c.sound) === k); }
+  for (const [k, b] of Object.entries(c.el.zoom)) { b.classList.toggle("on", c.zoom === k); b.setAttribute("aria-pressed", c.zoom === k); }
+  c.el.divider.style.left = `${c.split * 100}%`;
+  c.el.divider.setAttribute("aria-valuenow", Math.round(c.split * 100));
+  c.el.view.classList.toggle("pannable", c.zoom === "one");
+}
+
+// What went wrong, in place of the picture or under it. A player taken over elsewhere offers to take it back.
+function cmpTrouble(error) {
+  const c = cmp;
+  if (!c) return;
+  cmpRelease(c);
+  c.loading = false;
+  const again = error.code === "taken_over" ? h("button", { class: "small", onclick: () => { const id = c.id, from = c.from; closeCompare(); main.replaceChildren(...viewCompare(id, from)); } }, "Play here again") : null;
+  c.el.trouble.replaceChildren(...[h("span", {}, error.message), again].filter(Boolean));
+  c.el.trouble.hidden = false;
+  cmpStatus();
+}
+
+async function cmpPlay() {
+  const c = cmp;
+  if (!c || !c.facts) return;
+  const my = ++c.token;
+  c.el.trouble.hidden = true;
+  try {
+    const from = c.pos >= c.facts.duration - 0.05 ? 0 : c.pos;   // Play at the end starts over
+    const at = await api(`/compare/${c.id}/start?${cmpQuery(c, { t: from })}`);
+    if (cmp !== c || my !== c.token) return;
+    Object.assign(c, { pos: at.t, t0: at.t, apart: at.apart, previous: at.previous, next: at.next, playing: true, loading: false });
+    c.video.muted = c.sound === "off";
+    c.video.src = `/api/compare/${c.id}/stream?${cmpQuery(c, { t: at.t, back: at.back, audio: c.sound === "off" ? -1 : c.sound, n: my })}`;
+    const each = (now, meta) => {
+      if (cmp !== c || my !== c.token || !c.playing) return;
+      c.exact = false;
+      if (!c.scrub) c.pos = c.t0 + (meta ? meta.mediaTime : c.video.currentTime);   // a held seeker thumb decides the position
+      cmpDraw(); cmpStatus();
+      c.video.requestVideoFrameCallback ? c.video.requestVideoFrameCallback(each) : requestAnimationFrame(() => each());
+    };
+    c.video.requestVideoFrameCallback ? c.video.requestVideoFrameCallback(each) : requestAnimationFrame(() => each());
+    cmpStatus();
+    await c.video.play();
+  } catch (e) {
+    if (cmp === c && my === c.token && e.name !== "AbortError") cmpTrouble(e);
+  }
+}
+
+// Pause on the picture at or before `t` and fetch that exact picture of both files.
+async function cmpShow(t) {
+  const c = cmp;
+  if (!c || !c.facts) return;
+  const my = ++c.token;
+  c.playing = false;
+  c.video.pause();
+  c.pos = Math.min(c.facts.duration, Math.max(0, t));
+  c.loading = true;
+  c.el.trouble.hidden = true;
+  cmpStatus();
+  try {
+    const at = await api(`/compare/${c.id}/start?${cmpQuery(c, { t: c.pos })}`);
+    if (cmp !== c || my !== c.token) return;
+    Object.assign(c, { pos: at.t, apart: at.apart, previous: at.previous, next: at.next });
+    cmpStatus();
+    const picture = async (side) => {
+      const res = await fetch(`/api/compare/${c.id}/still?${cmpQuery(c, { side, t: at.t, back: at.back })}`);
+      if (!res.ok) {
+        const said = await res.json().catch(() => ({}));
+        throw Object.assign(new Error(said.detail || res.statusText), { code: said.code || "" });
+      }
+      return createImageBitmap(await res.blob());
+    };
+    const both = await Promise.all([picture(0), picture(1)]);
+    if (cmp !== c || my !== c.token) { both.forEach((b) => b.close && b.close()); return; }   // overtaken by a newer request
+    for (const b of c.still || []) if (b && b.close) b.close();
+    Object.assign(c, { still: both, exact: true, loading: false });
+    cmpRelease(c);
+    cmpDraw(); cmpStatus();
+  } catch (e) {
+    if (cmp === c && my === c.token && e.code !== "overtaken") cmpTrouble(e);
+  }
+}
+
+const cmpGo = (t) => { const c = cmp; if (c) { c.pos = t; c.playing ? cmpPlay() : cmpShow(t); } };
+
+function viewCompare(id = state.compareId, from = state.compareFrom) {
+  if (cmp && cmp.id === id) return [cmp.root];
+  closeCompare();
+  const c = cmp = { id, from, token: 0, pos: 0, t0: 0, split: 0.5, zoom: "fit", pan: { x: 0, y: 0 }, sound: 0, playing: false, exact: false, loading: true, el: {} };
+  c.video = h("video", { class: "cmpvideo", playsinline: true, preload: "auto", "aria-hidden": "true", tabindex: "-1" });
+  document.body.append(c.video);   // outside the page's own area, so no redraw of the page can touch it
+  c.canvas = h("canvas", { class: "cmpcanvas", role: "img", "aria-label": "Original on the left of the divider, optimized on the right" });
+  c.ctx = c.canvas.getContext("2d");
+  const E = c.el;
+  E.title = h("span", { class: "mono cmpname" }, `Job ${id}`);
+  E.figures = h("span", { class: "msg" });
+  E.backTo = h("button", { class: "quiet", onclick: () => { location.hash = c.from || "#history"; } }, "Back");
+  E.divider = h("div", { class: "cmpdivider", role: "slider", tabindex: "0", "aria-label": "Divider: original on its left, optimized on its right", "aria-valuemin": "0", "aria-valuemax": "100", "aria-orientation": "horizontal" }, h("span", { class: "grip", "aria-hidden": "true" }, "◀▶"));
+  E.wait = h("div", { class: "cmpwait", hidden: true }, "Loading exact frame…");
+  E.view = h("div", { class: "cmpview" }, c.canvas,
+    h("span", { class: "cmptag tl" }, "Original"), h("span", { class: "cmptag tr" }, "Optimized"),
+    h("span", { class: "cmptag bl ex" }, "Exact frame"), h("span", { class: "cmptag br ex" }, "Exact frame"), E.divider, E.wait);
+  E.trouble = h("div", { class: "cmptrouble st skip", hidden: true, role: "alert" });
+  E.apart = h("div", { class: "cmptrouble st skip", hidden: true }, "Frames may be one apart in this file: it was converted before version 0.10.0 from a source with a variable frame rate, so its picture times are rounded.");
+  E.seek = h("input", { type: "range", class: "cmpseek", min: 0, max: 1, step: 0.001, value: 0, "aria-label": "Position" });
+  E.marks = h("div", { class: "cmpmarks" });
+  E.play = h("button", { class: "solid cmpplay", onclick: () => (c.playing ? cmpShow(c.pos) : cmpPlay()) }, "▶ Play");
+  const icon = (d) => svg("svg", { viewBox: "0 0 16 16", width: 16, height: 16, "aria-hidden": "true" }, svg("path", { d, fill: "currentColor" }));
+  E.back = h("button", { class: "quiet icon", "aria-label": "One frame back", title: "One frame back ( , )", onclick: () => cmpShow(c.previous) }, icon("M3 3h2v10H3zM13 3v10L6 8z"));
+  E.fwd = h("button", { class: "quiet icon", "aria-label": "One frame forward", title: "One frame forward ( . )", onclick: () => cmpShow(c.next) }, icon("M11 3h2v10h-2zM3 3v10l7-5z"));
+  E.clock = h("span", { class: "mono cmpclock" }, "0:00:00");
+  E.total = h("span", { class: "mono msg" });
+  E.frame = h("span", { class: "mono msg" });
+  const pick = (group, key, text, act) => (E[group][key] = h("button", { class: "quiet seg2", onclick: act }, text));
+  E.sound = {}; E.zoom = {}; E.moments = [];
+  const sound = (k) => () => { c.sound = k; c.video.muted = k === "off"; if (c.playing && k !== "off") cmpPlay(); else cmpStatus(); };
+  E.full = h("button", { class: "quiet icon", "aria-label": "Full screen", title: "Full screen", onclick: () => (document.fullscreenElement ? document.exitFullscreen() : c.root.requestFullscreen().catch((e) => toast(e.message))) },
+    icon("M2 2h4v2H4v2H2zM10 2h4v4h-2V4h-2zM2 10h2v2h2v2H2zM12 10h2v4h-4v-2h2z"));
+  E.momentRow = h("div", { class: "cmpmoments", hidden: true });
+  c.root = h("div", { class: "compare" },
+    h("div", { class: "cmptop" }, E.backTo, E.title, E.figures),
+    h("section", { class: "panel cmpstage" }, E.view),
+    E.trouble, E.apart,
+    h("section", { class: "panel cmpcontrols" },
+      h("div", { class: "cmptrack" }, E.marks, E.seek),
+      h("div", { class: "cmprow" },
+        h("div", { class: "actions" }, E.play, h("button", { class: "quiet", onclick: () => cmpGo(Math.max(0, c.pos - 10)) }, "−10 s"), E.back, E.fwd,
+          h("button", { class: "quiet", onclick: () => cmpGo(Math.min(c.facts ? c.facts.duration : 0, c.pos + 10)) }, "+10 s")),
+        h("div", { class: "cmpwhere" }, E.clock, E.total, E.frame),
+        h("div", { class: "actions", role: "group", "aria-label": "Sound" }, h("span", { class: "label" }, "Sound"), pick("sound", "0", "Original", sound(0)), pick("sound", "1", "Optimized", sound(1)), pick("sound", "off", "Off", sound("off"))),
+        h("div", { class: "actions", role: "group", "aria-label": "Size" }, pick("zoom", "fit", "Fit", () => { c.zoom = "fit"; cmpDraw(); cmpStatus(); }),
+          pick("zoom", "one", "1:1", () => { c.zoom = "one"; const f = c.facts; c.pan = { x: (c.canvas.width - f.original.width) / 2, y: (c.canvas.height - f.original.height) / 2 }; cmpDraw(); cmpStatus(); }), E.full)),
+      E.momentRow));
+
+  // The divider: dragged, or moved with the arrow keys when it has the focus.
+  const moveTo = (clientX) => { const box = E.view.getBoundingClientRect(); c.split = Math.min(1, Math.max(0, (clientX - box.left) / box.width)); cmpDraw(); cmpStatus(); };
+  const drag = (el, start, move) => el.addEventListener("pointerdown", (e) => {
+    if (e.button) return;
+    const begun = start(e);
+    if (begun === false) return;
+    el.setPointerCapture(e.pointerId);
+    const on = (m) => move(m, begun), off = () => { el.removeEventListener("pointermove", on); el.removeEventListener("pointerup", off); el.removeEventListener("pointercancel", off); };
+    el.addEventListener("pointermove", on); el.addEventListener("pointerup", off); el.addEventListener("pointercancel", off);
+    e.preventDefault();
+  });
+  drag(E.divider, (e) => { E.divider.focus(); moveTo(e.clientX); }, (m) => moveTo(m.clientX));
+  // On the picture: Fit moves the divider to the pointer; 1:1 moves the picture about.
+  drag(c.canvas, (e) => { if (c.zoom !== "one") { moveTo(e.clientX); return null; } return { x: e.clientX, y: e.clientY, px: c.pan.x, py: c.pan.y }; },
+    (m, b) => { if (!b) { moveTo(m.clientX); return; } const r = c.canvas.width / c.canvas.clientWidth; c.pan = { x: b.px + (m.clientX - b.x) * r, y: b.py + (m.clientY - b.y) * r }; cmpDraw(); });
+  E.divider.addEventListener("keydown", (e) => {
+    const step = { ArrowLeft: -0.02, ArrowRight: 0.02, PageDown: -0.1, PageUp: 0.1 }[e.key];
+    if (step) c.split = Math.min(1, Math.max(0, c.split + (e.shiftKey ? 5 : 1) * step));
+    else if (e.key === "Home") c.split = 0;
+    else if (e.key === "End") c.split = 1;
+    else return;
+    e.preventDefault(); e.stopPropagation(); cmpDraw(); cmpStatus();
+  });
+  c.onKey = (e) => {
+    if (cmp !== c || !c.facts || e.ctrlKey || e.metaKey || e.altKey || ["INPUT", "SELECT", "TEXTAREA", "BUTTON"].includes(e.target.tagName) || $("#dialog").open) return;
+    if (e.key === " ") { e.preventDefault(); E.play.click(); }
+    else if (e.key === "," && !E.back.disabled) cmpShow(c.previous);
+    else if (e.key === "." && !E.fwd.disabled) cmpShow(c.next);
+  };
+  document.addEventListener("keydown", c.onKey);
+  // A button clicked with the mouse lets go of the focus, so Space then plays or pauses instead of pressing that
+  // button again (after "Full screen" it would leave full screen). A button reached with the keyboard keeps it.
+  c.root.addEventListener("click", (e) => { const button = e.target.closest("button"); if (button && e.detail > 0) button.blur(); });
+  // The seeker: the clock follows the thumb, the picture follows once the thumb rests. While the thumb is held
+  // (`scrub`), playing neither moves it nor sets the position: each picture of the stream used to put the thumb
+  // back, so a drag during playback ended where it began.
+  const seekTo = (t) => { clearTimeout(c.seeking); c.seeking = null; if (c.went !== t) { c.went = t; cmpGo(t); } };
+  E.seek.addEventListener("input", () => {
+    const t = Number(E.seek.value);
+    c.scrub = true; c.went = null; c.pos = t;
+    clearTimeout(c.seeking); c.seeking = setTimeout(() => seekTo(t), 200);
+    cmpStatus();
+  });
+  const settle = () => {
+    if (!c.scrub) return;
+    const t = Number(E.seek.value);
+    c.scrub = false;
+    if (c.went !== t || c.seeking) { c.pos = t; seekTo(t); }   // otherwise it already plays or shows from there
+    c.went = null;
+    cmpStatus();
+  };
+  for (const end of ["change", "pointercancel", "blur"]) E.seek.addEventListener(end, settle);
+  // Arrow keys on the seeker move five seconds; the bar's own step is a millisecond, which no picture answers to.
+  E.seek.addEventListener("keydown", (e) => {
+    const step = { ArrowLeft: -5, ArrowDown: -5, ArrowRight: 5, ArrowUp: 5 }[e.key];
+    if (!step || e.ctrlKey || e.metaKey || e.altKey) return;
+    e.preventDefault();
+    cmpGo(Math.min(c.facts.duration, Math.max(0, c.pos + step)));
+  });
+  c.video.addEventListener("ended", () => { if (cmp === c && c.playing) cmpShow(c.pos); });
+  c.video.addEventListener("error", () => {
+    if (cmp !== c || !c.playing) return;
+    // The stream stopped: ask where things stand, which also says whether another window took the player.
+    api(`/compare/${c.id}/start?${cmpQuery(c, { t: c.pos })}`).then(() => cmpTrouble(new Error("The stream stopped. Press Play to go on from here."))).catch((e) => cmpTrouble(e));
+  });
+  c.sized = new ResizeObserver(() => {
+    const box = E.view.getBoundingClientRect(), ratio = window.devicePixelRatio || 1;
+    const w = Math.max(2, Math.round(box.width * ratio)), hgt = Math.max(2, Math.round(box.height * ratio));
+    if (c.canvas.width !== w || c.canvas.height !== hgt) { c.canvas.width = w; c.canvas.height = hgt; c.drawn = false; cmpDraw(); }
+  });
+  c.sized.observe(E.view);
+
+  (async () => {
+    try {
+      const job = await api(`/jobs/${id}`);
+      if (cmp !== c) return;
+      const r = job.detail.result || {}, test = job.kind === "test";
+      E.title.textContent = base(job.path);
+      E.backTo.textContent = `Back to ${test ? "Test bench" : "History"}`;
+      if (!c.from) c.from = test ? "#tests" : "#history";
+      E.figures.replaceChildren(...[["VMAF", r.vmaf_mean], ["1% low", r.vmaf_p1], ["Saved", r.saving_pct !== undefined ? `${r.saving_pct}%` : undefined]]
+        .filter(([, v]) => v !== undefined).flatMap(([k, v]) => [`${k} `, h("b", { class: "mono" }, v), "   "]));
+      if (!can("operator")) throw new Error("Only operators and admins can open the player.");
+      const f = c.facts = await api(`/compare/${id}/open`, "POST");
+      if (cmp !== c) return;
+      E.view.style.aspectRatio = `${f.original.width} / ${f.original.height}`;
+      E.seek.max = f.duration;
+      E.total.textContent = `/ ${cmpTime(f.duration)}`;
+      for (const [k, has] of [["0", f.audio.original], ["1", f.audio.optimized]]) { E.sound[k].disabled = !has; if (!has) E.sound[k].title = "This file has no sound track."; }
+      c.sound = f.audio.original ? 0 : f.audio.optimized ? 1 : "off";
+      E.sound.off.disabled = c.sound === "off";
+      if (f.moments.length) {   // jobs from before 0.9.0 have none: no markers, no row
+        E.marks.replaceChildren(...f.moments.map((m, i) => h("button", { class: "cmpmark", style: `left:${(100 * m.t) / f.duration}%`, "aria-label": `Moment ${i + 1}, ${cmpTime(m.t)}`, onclick: () => cmpShow(m.t) }, i + 1)));
+        E.moments = f.moments.map((m, i) => h("button", { class: "quiet cmpmoment", onclick: () => cmpShow(m.t) },
+          h("span", { class: "n" }, i + 1), h("span", { class: "mono" }, cmpTime(m.t)), h("span", { class: "msg" }, `VMAF ${m.vmaf}`)));
+        E.momentRow.replaceChildren(h("span", { class: "label" }, "Lowest-scoring moments"), ...E.moments);
+        E.momentRow.hidden = false;
+      }
+      cmpStatus();
+      await cmpShow(0);
+    } catch (e) {
+      if (cmp === c) cmpTrouble(e);
+    }
+  })();
+  return [c.root];
+}
+
+// ---------- about ----------
+/* The changelog is Markdown in the Keep a Changelog layout. Only what that layout uses is drawn:
+   version headings, section headings, bullets, `code` and **bold**. Everything goes through textContent. */
+function inlineCode(text) {
+  // `code` first, then **bold** in what is left. An unpaired marker is shown as typed.
+  return text.split("`").flatMap((part, i) => {
+    if (i % 2) return [h("code", {}, part)];
+    const bits = part.split("**");
+    if (bits.length % 2 === 0) return [part];
+    return bits.map((bit, j) => (j % 2 ? h("strong", {}, bit) : bit));
+  });
+}
+function changelogBlock(lines) {
+  const out = [];
+  let list = null, item = null;
+  for (const raw of lines) {
+    const line = raw.trimEnd();
+    if (line.startsWith("### ")) { list = item = null; out.push(h("h4", {}, line.slice(4))); }
+    else if (line.startsWith("- ")) {
+      if (!list) { list = h("ul", {}); out.push(list); }
+      item = h("li", {}, inlineCode(line.slice(2)));
+      list.append(item);
+    }
+    else if (line.startsWith("  ") && item) item.append(" ", ...inlineCode(line.trim()));
+    else if (line.startsWith("# ") || !line.trim()) { if (!line.trim()) item = null; }
+    else { list = item = null; out.push(h("p", { class: "msg" }, inlineCode(line))); }
+  }
+  return out;
+}
+/* The latest version is drawn in full. Each earlier version shows its "Highlights" section and
+   opens to the rest of its entry. A version without highlights is shown closed. */
+function changelogNodes(text) {
+  const versions = [];
+  for (const line of text.split("\n")) {
+    if (line.startsWith("## ")) versions.push({ title: line.slice(3).replace(/[\[\]]/g, "").trim(), lines: [] });
+    else if (versions.length) versions[versions.length - 1].lines.push(line);
+  }
+  const out = [];
+  versions.forEach((v, index) => {
+    out.push(h("h3", {}, v.title));
+    if (index === 0) { out.push(...changelogBlock(v.lines)); return; }
+    const start = v.lines.findIndex((l) => l.trim() === "### Highlights");
+    let end = start < 0 ? -1 : v.lines.findIndex((l, i) => i > start && l.startsWith("### "));
+    if (start >= 0 && end < 0) end = v.lines.length;
+    const highlights = start < 0 ? [] : v.lines.slice(start + 1, end);
+    const rest = start < 0 ? v.lines : [...v.lines.slice(0, start), ...v.lines.slice(end)];
+    out.push(...changelogBlock(highlights));
+    if (rest.some((l) => l.trim())) out.push(h("details", { class: "fullentry" }, h("summary", {}, `Full changelog for ${v.title.split(" ")[0]}`), ...changelogBlock(rest)));
+  });
+  return out;
+}
+
+function viewAbout() {
+  if (!state.about) {
+    if (!state.aboutLoading) {
+      state.aboutLoading = true;
+      api("/about").then((a) => { state.about = a; }).catch((e) => toast(e.message)).finally(() => { state.aboutLoading = false; render(); });
+    }
+    return [h("div", { class: "panel empty" }, "Loading…")];
+  }
+  const a = state.about;
+  const link = (href, text) => h("a", { href, target: "_blank", rel: "noopener noreferrer" }, text);
+  const row = (label, value) => h("tr", {}, h("th", { scope: "row" }, label), h("td", {}, value));
+  return [
+    h("section", { class: "panel block" },
+      h("div", { class: "between" }, h("span", { class: "label" }, "About")),
+      h("div", { class: "scroll" }, h("table", { class: "facts" }, h("tbody", {},
+        row("Application", a.name),
+        row("Version", h("span", { class: "mono" }, a.version)),
+        row("License", h("span", {}, `${a.license.name} (${a.license.spdx}). `, a.license.text_available ? link("/api/about/license", "Read the full license") : null)),
+        row("Source code", link(a.repository, a.repository.replace("https://", ""))),
+        row("Report a problem", link(a.issues, a.issues.replace("https://", "")))))),
+      h("p", { class: "msg", style: "padding:12px 12px 4px;margin:0" }, a.license.notice)),
+    h("section", { class: "panel block exports" },
+      h("div", { class: "between" }, h("span", { class: "label" }, "Export")),
+      h("div", { class: "export-row", style: "padding-top:12px" },
+        h("span", { class: "msg" }, "Settings: every setting and watch folder, as one JSON file."),
+        h("a", { class: "btn-link", href: "/api/export/settings", download: "" }, "Export settings")),
+      can("admin") ? h("div", { class: "export-row" },
+        h("span", { class: "msg" }, "Import settings: read a settings file exported here. You see every change before anything is applied. Users and passwords are never part of it."),
+        h("button", { class: "quiet", onclick: () => $("#importFile").click() }, "Import settings"),
+        h("input", { id: "importFile", type: "file", accept: "application/json,.json", hidden: "", onchange: guard(importSettings) })) : null,
+      h("div", { need: "admin", class: "export-row" },
+        h("span", { class: "msg" }, "Logs, full: one zip with the application log, the last 500 jobs in full, system details and the settings. It contains file names and folder paths from your library."),
+        h("a", { class: "btn-link", href: "/api/export/logs", download: "" }, "Export logs")),
+      h("div", { need: "admin", class: "export-row" },
+        h("span", { class: "msg" }, "Logs, redacted: the same zip with file and folder names replaced by codes and track titles removed. The same name always gets the same code, so a file can still be followed through the log. Read it before sharing."),
+        h("a", { class: "btn-link", href: "/api/export/logs?redact=true", download: "" }, "Export redacted logs")),
+      logPanel()),
+    h("section", { class: "panel block" },
+      h("div", { class: "between" }, h("span", { class: "label" }, "Included software")),
+      h("div", { class: "scroll" }, h("table", { style: "min-width:520px" },
+        h("thead", {}, h("tr", {}, ["Component", "Version", "License"].map((t) => h("th", { scope: "col" }, t)))),
+        h("tbody", {}, a.components.map((c) => h("tr", {}, h("td", { class: "name" }, c.name), h("td", { class: "mono" }, c.version || ""), h("td", {}, c.license || ""))))))),
+    h("section", { class: "panel block" },
+      h("div", { class: "between" }, h("span", { class: "label" }, "Changelog")),
+      h("div", { class: "prose" }, a.changelog ? changelogNodes(a.changelog) : h("p", { class: "msg" }, "The changelog is not part of this installation."))),
+  ];
+}
+
+// ---------- settings import ----------
+async function importSettings(e) {
+  const file = e.target.files[0];
+  e.target.value = "";  // the same file can be chosen again
+  if (!file) return;
+  if (file.size > 1024 * 1024) throw new Error("That file is too large to be a settings export.");
+  let data;
+  try { data = JSON.parse(await file.text()); } catch (err) { throw new Error("That file is not JSON, so it is not a settings export."); }
+  const plan = await api("/import/settings", "POST", { data });
+  const show = (v) => (typeof v === "boolean" ? (v ? "on" : "off") : v === "" ? "(empty)" : String(v));
+  const w = plan.watch_folders;
+  const todo = plan.changes.length + w.add.length + w.update.length;
+  const list = (title, items) => (items.length ? [h("h3", {}, title), h("ul", { class: "plain" }, items.map((t) => h("li", {}, t)))] : []);
+  $("#dialog-body").replaceChildren(...[
+    h("h2", {}, `Import settings from ${file.name}`),
+    h("p", { class: "msg" }, `${plan.source_version ? `Exported by version ${plan.source_version}. ` : ""}${plan.unchanged} setting${plan.unchanged === 1 ? "" : "s"} already match.`
+      + (todo ? "" : " Nothing would change.")),
+    plan.deletes_originals ? h("p", { class: "warnline", role: "alert" }, "After this import, Replace original is on with no backup folder: every original is deleted once its new file has passed all checks, and the app cannot bring it back.") : null,
+    plan.cleans_backups ? h("p", { class: "warnline", role: "alert" }, "After this import, the backup clean-up is on or deletes earlier than now: originals in the backup folder are deleted for good once they are older than the days set.") : null,
+    plan.changes.length ? h("h3", {}, `Settings that change · ${plan.changes.length}`) : null,
+    plan.changes.length ? h("div", { class: "scroll" }, h("table", {},
+      h("thead", {}, h("tr", {}, ["Setting", "Now", "After import"].map((t) => h("th", { scope: "col" }, t)))),
+      h("tbody", {}, plan.changes.map((c) => h("tr", {}, h("td", { class: "name" }, c.key), h("td", { class: "mono" }, show(c.from)), h("td", { class: "mono" }, show(c.to))))))) : null,
+    ...list(`Watch folders added · ${w.add.length}`, w.add.map((f) => `${f.path} (every ${f.interval_minutes} min${f.enabled ? "" : ", disabled"})`)),
+    ...list(`Watch folders updated · ${w.update.length}`, w.update.map((f) => `${f.path} (every ${f.interval_minutes} min${f.enabled ? "" : ", disabled"})`)),
+    ...list(`Left out: values this version does not accept · ${plan.invalid.length}`, plan.invalid.map((x) => `${x.key} = ${x.value}: ${x.reason}`)),
+    ...list(`Left out: settings this version does not have · ${plan.unknown.length}`, plan.unknown),
+    ...list(`Left out: watch folders that cannot be used here · ${w.invalid.length}`, w.invalid.map((x) => `${x.path}: ${x.reason}`)),
+    h("div", { class: "actions", style: "margin-top:18px" },
+      todo ? h("button", { onclick: guard(async () => {
+        const done = await api("/import/settings", "POST", { data, apply: true });
+        $("#dialog").close(); state.watches = null; state.logUsage = null; await refresh(); render();
+        toast(`Imported: ${done.changes.length} setting${done.changes.length === 1 ? "" : "s"} changed, ${done.watch_folders.add.length + done.watch_folders.update.length} watch folder change${done.watch_folders.add.length + done.watch_folders.update.length === 1 ? "" : "s"}.`);
+      }) }, `Apply ${todo} change${todo === 1 ? "" : "s"}`) : null,
+      h("button", { class: "quiet", onclick: () => $("#dialog").close() }, todo ? "Cancel" : "Close"))].filter(Boolean));
+  if (!$("#dialog").open) $("#dialog").showModal();
+}
+
+// ---------- the file list behind the Statistics rings ----------
+// A slice, a legend row, a reason or "could not be read" opens this page with its filter in the address:
+// #files?status=kept&folder=…&codec=…&q=…&sort=size&down=1&page=2&file=<key>. Every filter lives in the address, so
+// Back, reload and a second tab work. The page keeps its elements (as the player does): the 2-second refresh does
+// not redraw it, and only what the address changed is fetched again. A file is named by a key, never by its path.
+const FILE_RINGS = [["codec", "Codec"], ["container", "Container"], ["resolution", "Resolution"], ["range", "Dynamic range"], ["audio", "Audio"]];
+const FILE_SORTS = { name: "file name", directory: "directory", status: "status", codec: "codec", resolution: "resolution", range: "dynamic range", audio: "audio", size: "size" };
+let filesUI = null;
+const filesHash = (params) => {
+  const q = new URLSearchParams();
+  for (const [k, v] of Object.entries(params)) if (v !== "" && v !== null && v !== undefined && v !== false) q.set(k, v);
+  const s = q.toString();
+  return "#files" + (s ? "?" + s : "");
+};
+const openFiles = (params) => { location.hash = filesHash({ folder: state.statsFolder || "", ...params }); };
+const day = (ts) => new Date(ts * 1000).toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
+const healthName = (v) => (HEALTH_LOOK[v] || [v])[0];
+
+function viewFiles() {
+  if (!filesUI) filesUI = buildFiles();
+  filesSync();
+  return [filesUI.root];
+}
+
+function buildFiles() {
+  const u = { els: {}, listKey: null, fileKey: "", list: null, info: null, choices: null, typing: null };
+  const E = u.els;
+  E.crumb = h("div", { class: "fcrumb" });
+  E.filters = h("div", { class: "ffilters" });
+  E.table = h("div", { class: "scroll ftable" });
+  E.foot = h("div", { class: "pager" });
+  E.list = h("section", { class: "panel flist", "aria-label": "Files" }, E.crumb, E.filters, E.table, E.foot);
+  E.panel = h("aside", { class: "panel fpanel", "aria-label": "File information", hidden: true });
+  u.root = h("div", { class: "files" }, E.list, E.panel);
+  u.root.addEventListener("keydown", (e) => { if (e.key === "Escape" && u.fileKey && !["INPUT", "SELECT"].includes(e.target.tagName)) filesSet({ file: "" }, true); });
+  api("/library/choices").then((c) => { if (filesUI === u) { u.choices = c; drawFilesFilters(); } }).catch((e) => toast(e.message));
+  return u;
+}
+
+// Change the address. `keep` leaves the page and the open file as they are (sorting, opening a file); a filter drops both.
+function filesSet(changes, keep, quiet) {
+  const p = new URLSearchParams(state.filesQuery || "");
+  if (!keep) { p.delete("page"); p.delete("file"); }
+  for (const [k, v] of Object.entries(changes)) { if (v === "" || v === null || v === undefined) p.delete(k); else p.set(k, v); }
+  const s = p.toString(), hash = "#files" + (s ? "?" + s : "");
+  if (quiet) { history.replaceState(null, "", hash); state.filesQuery = s; filesSync(); }   // typing: Back does not step through letters
+  else location.hash = hash;
+}
+
+function filesSync() {
+  const u = filesUI, p = new URLSearchParams(state.filesQuery || "");
+  const file = p.get("file") || "";
+  p.delete("file");
+  u.params = p;
+  if (p.get("folder") !== null) state.statsFolder = p.get("folder");   // "Statistics /" leads back with the folder kept
+  const listKey = p.toString();
+  if (listKey !== u.listKey) { u.listKey = listKey; loadFilesList(); }
+  if (file !== u.fileKey) { u.fileKey = file; u.info = null; loadFilesInfo(); }
+  drawFilesFilters(); drawFilesHead(); drawFilesList(); drawFilesPanel();
+}
+
+async function loadFilesList() {
+  const u = filesUI, key = u.listKey;
+  u.loading = true;
+  try {
+    const found = await api("/library/files?" + key);
+    if (filesUI !== u || u.listKey !== key) return;   // overtaken by a newer filter
+    u.list = found;
+  } catch (e) { if (filesUI === u && u.listKey === key) toast(e.message); }
+  if (filesUI !== u || u.listKey !== key) return;
+  u.loading = false;
+  drawFilesHead(); drawFilesList();
+}
+
+async function loadFilesInfo() {
+  const u = filesUI, key = u.fileKey;
+  if (!key) return;
+  try {
+    const found = await api("/library/file/" + encodeURIComponent(key));
+    if (filesUI !== u || u.fileKey !== key) return;
+    u.info = found;
+  } catch (e) {
+    if (filesUI !== u || u.fileKey !== key) return;
+    u.info = { gone: e.message };
+  }
+  drawFilesPanel();
+}
+
+// The filter in words, for the page's title.
+function filesTitle(p) {
+  const said = [];
+  if (p.get("unread")) said.push("Could not be read");
+  if (p.get("status")) said.push((LIBRARY_STATE[p.get("status")] || [p.get("status")])[0] + (p.get("reason") ? `: ${p.get("reason")}` : ""));
+  else if (p.get("reason")) said.push(p.get("reason"));
+  if (p.get("health")) said.push(`Health check: ${healthName(p.get("health"))}`);
+  for (const [ring] of FILE_RINGS) if (p.get(ring)) said.push(p.get(ring) === "Other" ? `Other ${ring === "range" ? "dynamic ranges" : ring === "audio" ? "audio formats" : ring + "s"}` : p.get(ring));
+  if (p.get("q")) said.push(`"${p.get("q")}"`);
+  return said.join(", ") || "All files";
+}
+
+function drawFilesHead() {
+  const u = filesUI, p = u.params, l = u.list;
+  const folder = p.get("folder") || "";
+  u.els.crumb.replaceChildren(...[
+    h("a", { href: "#stats" }, "Statistics"), h("span", { class: "msg", "aria-hidden": "true" }, " / "),
+    h("h2", {}, filesTitle(p)),
+    h("span", { class: "msg", role: "status" }, l ? `${l.count.toLocaleString()} file${l.count === 1 ? "" : "s"}, ${bytes(l.bytes)}${folder ? ` in ${folder}` : ""}` : "Loading…"),
+    p.get("since") ? h("span", { class: "msg wide" }, `Decided since the counters were reset (${day(Number(p.get("since")))}). The card on the Statistics page counts results, so a file processed twice counts twice there and once here.`) : null,
+    p.get("health") ? h("span", { class: "msg wide" }, "Each file is listed with the verdict of its latest check since the counters were reset. A checked file that is not in the library scan is not listed.") : null,
+  ].filter(Boolean));
+}
+
+function drawFilesFilters() {
+  const u = filesUI, p = u.params, c = u.choices || {};
+  if (!u.els.q) {   // the search field is built once and never moved: redrawing it would take the cursor out of it
+    u.els.q = h("input", { id: "ff-q", type: "text", inputmode: "search", maxlength: 200, placeholder: "For example: season 01", autocomplete: "off",
+      oninput: (e) => { clearTimeout(u.typing); const v = e.target.value; u.typing = setTimeout(() => filesSet({ q: v.trim() }, false, true), 300); } });
+    u.els.menus = h("div", { class: "fmenus" });
+    u.els.filters.replaceChildren(h("div", { class: "field grow" }, h("label", { for: "ff-q", class: "label" }, "Search in name or directory"), u.els.q), u.els.menus);
+  }
+  const box = u.els.menus;
+  if (document.activeElement !== u.els.q) u.els.q.value = p.get("q") || "";
+  const menu = (key, label, options, names) => {
+    const now = p.get(key) || "";
+    const all = now && !options.includes(now) ? [...options, now] : options;   // a value from the address that the library no longer has stays visible
+    return h("div", { class: "field" }, h("label", { for: "ff-" + key, class: "label" }, label),
+      h("select", { id: "ff-" + key, class: now ? "set" : null, onchange: (e) => { e.target.blur(); filesSet(key === "status" ? { status: e.target.value, reason: "", since: "" } : { [key]: e.target.value }); } },
+        h("option", { value: "", selected: !now }, "All"), all.map((v) => h("option", { value: v, selected: v === now }, names ? names(v) : v))));
+  };
+  const short = (path) => path.replace(/\/+$/, "").split("/").pop() || path;
+  const any = [...p.keys()].some((k) => !["sort", "down", "page"].includes(k));
+  const focused = document.activeElement && box.contains(document.activeElement) && document.activeElement.tagName === "SELECT";
+  if (focused) return;   // do not redraw a menu that is open
+  box.replaceChildren(...[
+    menu("folder", "Library folder", c.folder || [], short),
+    menu("status", "Status", c.status || [], (v) => (LIBRARY_STATE[v] || [v])[0]),
+    menu("reason", "Reason", c.reason || []),
+    ...FILE_RINGS.map(([key, label]) => menu(key, label, c[key] || [])),
+    (c.health || []).length || p.get("health") ? menu("health", "Health check", c.health || [], healthName) : null,
+    h("button", { type: "button", class: "quiet small", disabled: !any, onclick: () => { u.els.q.value = ""; location.hash = filesHash({ sort: p.get("sort"), down: p.get("down") }); } }, "Clear filters"),
+  ].filter(Boolean));
+}
+
+function drawFilesList() {
+  const u = filesUI, p = u.params, l = u.list, open = !!u.fileKey;
+  u.root.classList.toggle("open", open);
+  const sort = FILE_SORTS[p.get("sort")] ? p.get("sort") : "name", down = p.get("down") === "1";
+  if (!l) { u.els.table.replaceChildren(h("div", { class: "empty" }, "Loading…")); u.els.foot.replaceChildren(); return; }
+  if (!l.library) {
+    u.els.table.replaceChildren(h("div", { class: "empty" }, "The library has not been scanned yet, so there is no list. ",
+      h("div", { style: "margin-top:10px" }, h("button", { need: "operator", class: "quiet", onclick: guard(async () => { await api("/statistics/scan", "POST"); toast("The library scan has started."); location.hash = "#stats"; }) }, "Scan now"))));
+    u.els.foot.replaceChildren(); return;
+  }
+  if (!l.count) {
+    u.els.table.replaceChildren(h("div", { class: "empty" }, "No file fits these filters. ",
+      h("div", { style: "margin-top:10px" }, h("button", { class: "quiet", onclick: () => { u.els.q.value = ""; location.hash = "#files"; } }, "Clear filters"))));
+    u.els.foot.replaceChildren(); return;
+  }
+  const columns = open ? ["name", "directory", "status", "size"] : ["name", "directory", "status", "codec", "resolution", "range", "audio", "size"];
+  const heads = { name: "File name", directory: "Directory", status: "Status", codec: "Codec", resolution: "Resolution", range: "Range", audio: "Audio", size: "Size" };
+  const head = h("tr", {}, columns.map((k) => h("th", { scope: "col", "aria-sort": sort === k ? (down ? "descending" : "ascending") : null },
+    h("button", { type: "button", class: "fsort", title: `Sort by ${FILE_SORTS[k]}`,
+      onclick: () => filesSet({ sort: k === "name" && sort === "name" && down ? "" : k, down: sort === k ? (down ? "" : "1") : k === "size" ? "1" : "", page: "" }, true) },
+      heads[k], sort === k ? h("span", { "aria-hidden": "true" }, down ? " ▼" : " ▲") : null))));
+  const cell = (f, k) => {
+    if (k === "name") return h("td", { class: "name" }, h("button", { type: "button", class: "fname mono", "data-key": f.key, "aria-expanded": String(f.key === u.fileKey),
+      onclick: (e) => { e.stopPropagation(); filesSet({ file: f.key === u.fileKey ? "" : f.key }, true); } }, f.name));
+    if (k === "directory") return h("td", { class: "mono fdir" }, f.directory);
+    if (k === "status") return h("td", {}, h("b", { class: "fstate " + f.status }, LIBRARY_STATE[f.status][0]),
+      f.reason ? h("div", { class: "msg" }, f.reason) : null, !f.read ? h("div", { class: "msg" }, "Header could not be read") : null,
+      f.health ? h("div", { class: "msg" }, `Health check: ${healthName(f.health)}`) : null);
+    if (k === "size") return h("td", { class: "mono", style: "white-space:nowrap" }, bytes(f.size));
+    return h("td", {}, f.read ? f[k] : "–");
+  };
+  const rows = l.files.map((f) => h("tr", { class: f.key === u.fileKey ? "sel" : null, onclick: () => { if (!String(getSelection())) filesSet({ file: f.key }, true); } }, columns.map((k) => cell(f, k))));
+  const at = u.els.table.scrollTop;
+  u.els.table.replaceChildren(h("table", { class: "ftab", style: open ? "min-width:480px" : "min-width:980px" }, h("thead", {}, head), h("tbody", {}, rows)));
+  u.els.table.scrollTop = at;
+  u.els.table.classList.toggle("busy", !!u.loading);
+  const first = (l.page - 1) * l.size + 1, last = Math.min(l.count, l.page * l.size);
+  const step = (label, to, off) => h("button", { type: "button", class: "quiet small", disabled: off, onclick: () => filesSet({ page: to <= 1 ? "" : to }, true) }, label);
+  u.els.foot.replaceChildren(
+    h("span", { class: "msg" }, `Files ${first.toLocaleString()} to ${last.toLocaleString()} of ${l.count.toLocaleString()}, sorted by ${FILE_SORTS[sort]}${down ? ", largest or last first" : ""}`),
+    h("div", { class: "actions" }, step("‹ Previous", l.page - 1, l.page <= 1), h("span", { class: "mono" }, `${l.page.toLocaleString()} of ${l.pages.toLocaleString()}`), step("Next ›", l.page + 1, l.page >= l.pages)));
+}
+
+function drawFilesPanel() {
+  const u = filesUI, panel = u.els.panel, info = u.info;
+  panel.hidden = !u.fileKey;
+  if (!u.fileKey) { panel.replaceChildren(); return; }
+  const close = h("button", { type: "button", class: "quiet small", onclick: () => {
+    const key = u.fileKey; filesSet({ file: "" }, true);
+    setTimeout(() => { const row = u.root.querySelector(`.fname[data-key="${key}"]`); if (row) row.focus(); }, 0);   // back to where the reader was
+  } }, "Close");
+  if (!info) { panel.replaceChildren(h("div", { class: "dhead" }, h("h2", {}, "Loading…"), h("div", { class: "dacts" }, close))); return; }
+  if (info.gone) { panel.replaceChildren(h("div", { class: "dhead" }, h("h2", {}, "File information"), h("div", { class: "dacts" }, close)), h("p", { class: "msg" }, info.gone)); return; }
+  const f = info.file, scan = info.scan, rec = info.record;
+  const reload = async () => { u.listKey = null; u.fileKey = ""; filesSync(); };
+  const inWork = f.status === "waiting" || info.jobs.some((j) => j.status === "queued" || STAGES.includes(j.status));
+  const convert = guard(async () => {
+    const where = info.output.mode === "replace"
+      ? (info.output.backup ? "When every check passes, the new file REPLACES the original. The original is moved to the backup folder." : "When every check passes, the new file REPLACES the original, and the original is DELETED: no backup folder is set.")
+      : "The new file is written to the output folder. The original stays where it is.";
+    if (!confirm(`Convert "${f.name}"?\n\nIt is added to the queue. ${where}`)) return;
+    await api(`/library/file/${f.key}/convert`, "POST");
+    toast("Added to the queue."); await reload();
+  });
+  const check = guard(async () => { await api(`/library/file/${f.key}/check`, "POST", { depth: "quick" }); toast("Health check added to the queue. It reports on the file and changes nothing."); await reload(); });
+  const off = !info.present ? "The file was not found where the scan saw it." : inWork ? "This file is already waiting or in work." : null;
+  const head = h("div", { class: "dhead" },
+    h("h2", { class: "mono", title: f.name }, f.name),
+    h("div", { class: "dacts" },
+      h("button", { need: "operator", type: "button", class: "small", disabled: !!off, title: off || (info.output.mode === "replace" ? "Queue a conversion. The new file will replace the original." : "Queue a conversion into the output folder."), onclick: convert }, info.output.mode === "replace" ? "Convert (replaces original)" : "Convert"),
+      h("button", { need: "operator", type: "button", class: "quiet small", disabled: !!off, title: off || "Queue a quick health check. It reports and changes nothing.", onclick: check }, "Health check"),
+      close),
+    off && can("operator") ? h("div", { class: "msg dnote" }, off) : null);
+  const parts = [head, h("div", { class: "msg mono fpath" }, f.directory)];
+  // 1. Now
+  const look = LIBRARY_STATE[f.status];
+  const live = info.jobs.find((j) => j.kind === "convert" && (j.status === "queued" || STAGES.includes(j.status)));
+  parts.push(h("h3", {}, "Now"), h("div", { class: "fnow" }, h("i", { style: `background:${look[1]}` }), h("b", {}, look[0]),
+    f.status !== "waiting" && rec ? h("span", { class: "msg" }, ` decided ${day(rec.checked)}${rec.version ? ` by version ${rec.version}` : ""}`) : null));
+  if (f.status === "waiting") parts.push(h("p", { class: "msg" }, live ? (live.status === "queued" ? "It stands in the queue." : `In work now: ${live.message || live.status}.`) : "It stands in the queue."));
+  else if (f.status === "new") parts.push(h("p", { class: "msg" }, "The app has not looked at this file yet."));
+  else if (rec && rec.reason) parts.push(h("p", { class: "freason" }, rec.reason));
+  if (!info.present) parts.push(h("p", { class: "msg" }, "The file was not found where the last library scan saw it. It may have been moved, renamed or deleted since."));
+  // 2. From the library scan
+  parts.push(h("h3", {}, "From the library scan"));
+  if (!scan) parts.push(h("p", { class: "msg" }, "Nothing is stored for this file."));
+  else if (!f.read) parts.push(kv([["Size", bytes(scan.size)], ["Last changed", day(scan.mtime)]]), h("p", { class: "msg" }, "The header could not be read, so nothing else is known about this file."));
+  else {
+    const x = scan.facts, t = scan.traits;
+    const range = t.range + (x.hdr === "dv" && x.dv_profile ? ` (profile ${x.dv_profile})` : "");
+    const before = x.converted_by ? `by this app (${x.converted_by})` : t.origin === "transcode" ? `an earlier encode (${x.video_encoder || "encoder not named"})` : "no sign of it";
+    parts.push(kv([["Size", bytes(scan.size)], ["Duration", x.duration ? span(Math.round(x.duration)) : ""], ["Container", t.container], ["Last changed", day(scan.mtime)],
+      ["Video", `${t.codec}, ${x.bit_depth}-bit`], ["Picture", `${x.width}×${x.height}${x.interlaced ? ", interlaced" : ""}`], ["Frame rate", x.fps ? Number(x.fps).toFixed(3).replace(/\.?0+$/, "") : ""], ["Video bitrate", mbps(x.video_bitrate)],
+      ["Dynamic range", range], ["Main audio", t.audio_format === "none" ? "none" : `${t.audio_format}, ${t.channels}`], ["Subtitles", t.subtitles], ["Encoded before", before]]));
+  }
+  // 3. What the app did with it: conversions and health checks, newest first. A result whose job left the History is shown from its figures.
+  const entries = [...info.jobs.map((j) => ({ at: j.finished || j.created, job: j })), ...info.results.map((r) => ({ at: r.finished, result: r }))].sort((a, b) => b.at - a.at);
+  parts.push(h("div", { class: "between", style: "margin-top:18px" }, h("h3", { style: "margin:0" }, "What the app did with it"),
+    entries.length ? h("span", { class: "msg" }, `${entries.length} entr${entries.length === 1 ? "y" : "ies"}, newest first`) : null));
+  if (!entries.length) parts.push(h("p", { class: "msg" }, "Nothing yet: no conversion and no health check of this file is on record."));
+  for (const e of entries) {
+    if (e.job) {
+      const j = e.job, d = j.detail || {};
+      const rows = [];
+      for (const s of d.search || []) {
+        if (s.error) rows.push(["Samples", `${s.config}`, "", "encoder error"]);
+        else for (const t of s.trials || []) rows.push([s.reached_target && t.q === s.q ? "Samples, chosen" : "Samples", `q ${t.q}`, `${t.vmaf} / ${t.p1}`, `${bytes(t.bytes)} of samples`]);
+      }
+      (d.attempts || []).forEach((a, i, all) => rows.push(["Whole file", `q ${a.q}`, a.vmaf ? `${a.vmaf.mean} / ${a.vmaf.p1}` : "", `${bytes(a.size)}${i === all.length - 1 && j.status === "done" ? ", kept" : ", discarded"}`]));
+      parts.push(h("div", { class: "fentry" },
+        h("div", { class: "fwhen" }, h("span", { class: "mono msg" }, day(e.at)), h("b", {}, j.kind === "check" ? "Health check" : "Conversion"), statusCell(j)),
+        j.message ? h("p", { class: "msg" }, j.message) : null,
+        rows.length ? h("div", { class: "scroll" }, h("table", { class: "fsteps" },
+          h("thead", {}, h("tr", {}, ["Step", "Quality", "VMAF / 1% low", "Size"].map((x) => h("th", { scope: "col" }, x)))),
+          h("tbody", {}, rows.slice(-12).map((r) => h("tr", {}, r.map((x, i) => h("td", { class: i ? "mono" : null }, x))))))) : null,
+        h("button", { type: "button", class: "quiet small", onclick: () => showJob(j.id) }, "Full details")));
+    } else {
+      const r = e.result;
+      const what = r.kind === "check" ? `Health check: ${healthName(r.category)}` : r.status === "done" ? "Converted" : r.status === "failed" ? `Failed: ${r.category}` : `Kept as is: ${r.category}`;
+      const figures = r.kind === "convert" && r.status === "done" ? `${bytes(r.source_size)} to ${bytes(r.output_size)}${r.vmaf_mean !== null && r.vmaf_mean !== undefined ? `, VMAF ${r.vmaf_mean} / 1% low ${r.vmaf_p1}` : ""}${r.encoder ? `, ${r.encoder}` : ""}` : "";
+      parts.push(h("div", { class: "fentry" },
+        h("div", { class: "fwhen" }, h("span", { class: "mono msg" }, day(e.at)), h("b", {}, r.kind === "check" ? "Health check" : "Conversion"), h("span", {}, what)),
+        figures ? h("p", { class: "msg" }, figures) : null,
+        h("p", { class: "msg" }, "Its details were removed from History.")));
+    }
+  }
+  // 4. Issues
+  parts.push(h("h3", {}, "Issues"));
+  if (!info.issues.length) parts.push(h("p", { class: "msg" }, "None listed for this file."));
+  else parts.push(h("div", { class: "fissues" }, info.issues.map((i) => h("div", { class: "fentry" },
+    h("div", { class: "fwhen" }, h("span", { class: "mono msg" }, day(i.created)), h("span", { class: "tag" }, i.label),
+      h("span", { class: "msg" }, i.resolved ? "solved by a later run" : i.dismissed ? "dismissed" : "open")),
+    h("p", { class: "msg" }, i.message)))));
+  const at = panel.scrollTop;
+  panel.replaceChildren(...parts.flat().filter(Boolean));
+  panel.scrollTop = at;
+  if (window.matchMedia("(max-width:640px)").matches && !panel.contains(document.activeElement)) close.focus();   // on a phone the panel covers the list
+}
+
+// ---------- routing and refresh ----------
+const VIEWS = { queue: viewQueue, library: viewLibrary, watch: viewWatch, history: viewHistory, stats: viewStats, files: viewFiles, tests: viewTests, issues: viewIssues, settings: viewSettings, about: viewAbout, compare: viewCompare };
+
+function render() {
+  renderHeader();
+  if (gated()) {   // nothing else is shown until someone is signed in with their own name and password
+    const want = state.me ? "password" : "signin";
+    closeCompare();
+    if (main.dataset.gate !== want) { main.dataset.gate = want; main.replaceChildren(...(state.me ? viewFirstPassword() : viewSignIn())); }
+    return;
+  }
+  if (state.view === "tests" && state.status && !devMode()) { location.hash = "queue"; return; }   // the Test bench is hidden while Development mode is off
+  if (state.view === "compare" && cmp && main.firstChild === cmp.root) return;   // the player keeps its page: a redraw would stop it
+  if (state.view === "files" && filesUI && main.firstChild === filesUI.root) return;   // the file list keeps its page, scroll position and cursor
+  const wasGated = "gate" in main.dataset;
+  delete main.dataset.gate;
+  const active = document.activeElement;
+  if (!wasGated && active && main.contains(active) && ["INPUT", "SELECT"].includes(active.tagName)) return; // do not redraw under the user's cursor
+  main.replaceChildren(...VIEWS[state.view]().filter(Boolean));
+}
+
+async function refresh() {
+  if (gated()) return;
+  const first = !state.status;
+  try {
+    state.status = await api("/status");
+    if (state.view === "queue" || state.view === "history") await loadJobs(state.view);
+    if (state.view === "queue" && state.sysRange !== "2m") state.sysHistory = await api("/system/history?range=" + state.sysRange);
+    if (state.view === "tests") state.tests = await api("/tests");
+    if (state.view === "library" && state.browse && state.browse.root && Date.now() - (state.browseAt || 0) >= BROWSE_EVERY) await refreshBrowse();
+    if (state.view === "issues" && state.issues && state.issues.issues.length !== state.status.issues) { state.issues = await api("/issues"); render(); }
+    if (state.view === "stats" && Date.now() - state.statsAt > 15000) {  // slow-moving figures: every 15 seconds is enough
+      const fresh = await api(statsUrl()), changed = JSON.stringify(fresh) !== JSON.stringify(state.stats);
+      state.stats = fresh; state.statsAt = Date.now();
+      if (changed) render();  // only when something moved, so a tooltip or an open table is not redrawn away
+    }
+  } catch (e) { /* server unreachable: keep the last state on screen */ }
+  // History keeps its list current also while its name box or a choice holds the cursor, when render() would leave the page alone.
+  if (state.view === "history" && !first && $("#hist-list") && document.activeElement && ["histName", "histStatus", "histSort"].includes(document.activeElement.id) && histRedraw()) renderHeader();
+  else if (["queue", "history", "tests"].includes(state.view) || first) render(); else renderHeader();
+}
+
+function route() {
+  const [address, query = ""] = location.hash.slice(1).split("?");   // "?" first: a folder in the file list's filters holds "/"
+  const [view, page] = address.split("/");
+  if (view === "files") {
+    state.filesQuery = query;
+    if (state.view === "files" && filesUI && main.firstChild === filesUI.root) { filesSync(); renderHeader(); return; }   // only the filters changed
+  } else filesUI = null;
+  if (view !== "compare") { closeCompare(); state.compareFrom = location.hash; }   // leaving the player lets go of its stream
+  state.view = VIEWS[view] ? view : "queue";
+  if (state.view === "compare") state.compareId = Number(page) || 0;
+  if (state.view === "settings") state.settingsPage = page || "common";   // each settings page has its own address, so a reload keeps it
+  state.jobs = []; state.jobsTotal = 0;
+  if (state.view === "watch") state.watches = null;
+  if (state.view === "stats") state.statsAt = 0;
+  if (state.view === "issues") state.issues = null;
+  main.replaceChildren();
+  render();
+  refresh();
+}
+window.addEventListener("hashchange", route);
+api("/auth/me").then((me) => { state.me = me; }).catch(() => { state.me = null; }).finally(route);
+setInterval(() => { if (!document.hidden && !$("#dialog").open) refresh(); }, 2000);

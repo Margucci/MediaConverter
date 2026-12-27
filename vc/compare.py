@@ -311,8 +311,6 @@ class Player:
 
     # whether the NVIDIA path may be used
     def gpu(self, settings: dict) -> bool:
-        if not settings.get("hw_decode"):
-            return False
         with self._lock:
             known = self._gpu
         if known is None:

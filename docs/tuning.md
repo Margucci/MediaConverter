@@ -104,7 +104,7 @@ recorded both methods for the same file was removed in 0.8.0, with the setting: 
 
 | Value | Where | Basis |
 |---|---|---|
-| p5 by default; p6 and p7 selectable | `encoders.NVENC_PRESET`, setting `nvenc_preset` | Same 1080p episode encoded whole on the RTX 3050 with nothing else running, only the preset changed, both ending on the same configuration and level: 412.1 s at p7 (152.7 frames per second) against 243.1 s at p5 (258.9), 1.70 times as fast; output 4,151 MB against 4,140 MB; VMAF 97.82 / 1% low 92.36 against 97.78 / 92.28. On the samples of 11 files at equal VMAF, against p7: p6 +0.5% size, p5 +2.0% (-3.5 to +6.3). The preset made the sample search no faster. *One whole file at 1080p; 2160p speed and AV1 not measured* |
+| p5 by default; p7 selectable (p6 removed in 0.14.0, a stored p6 reads as p5) | `encoders.NVENC_PRESET`, setting `nvenc_preset` | Same 1080p episode encoded whole on the RTX 3050 with nothing else running, only the preset changed, both ending on the same configuration and level: 412.1 s at p7 (152.7 frames per second) against 243.1 s at p5 (258.9), 1.70 times as fast; output 4,151 MB against 4,140 MB; VMAF 97.82 / 1% low 92.36 against 97.78 / 92.28. On the samples of 11 files at equal VMAF, against p7: p6 +0.5% size, p5 +2.0% (-3.5 to +6.3). The preset made the sample search no faster. *One whole file at 1080p; 2160p speed and AV1 not measured* |
 
 ## Queues
 
@@ -214,8 +214,9 @@ from it.
 
 - No low-bitrate skip rule. An early idea was to skip live action under about 0.09 bits per pixel (0 of
   5 such files could save). The larger run contradicted it: files under 0.06 saved 67 to 81%, and an
-  animation at 0.062 saved 43%. `same_codec_min_bpp` stays 0.
-- Earlier transcodes are not skipped by default: they still saved 11 to 62%.
+  animation at 0.062 saved 43%. The setting that carried it (`same_codec_min_bpp`) was removed in 0.14.0.
+- Earlier transcodes are not skipped: they still saved 11 to 62%. The setting that could skip them
+  (`skip_transcoded`) was removed in 0.14.0.
 - Stated video bitrates can be wrong. In 4 test files and 536 of 9,572 scanned library files the stated
   bitrate times the duration exceeded the file size, by up to 3.3 times. Since 0.5.0 such a bitrate is
   replaced by one derived from the file size minus known audio. The 0.5.0 rule (over 95% of the file)

@@ -32,7 +32,9 @@ CREATE TABLE IF NOT EXISTS jobs (
     started REAL,
     finished REAL,
     facts TEXT,                          -- what a look at the waiting file found, for ordering the queue
-    estimate INTEGER                     -- bytes this file is expected to save; NULL until looked at
+    estimate INTEGER,                    -- bytes this file is expected to save; NULL until looked at
+    place REAL,                          -- set by Move to top (negative) or Move to bottom (positive); NULL = where the queue order puts it
+    start_now INTEGER NOT NULL DEFAULT 0 -- Start was pressed on this waiting file: it runs although the queue is paused
 );
 CREATE INDEX IF NOT EXISTS jobs_status ON jobs(status);
 CREATE INDEX IF NOT EXISTS jobs_path ON jobs(path);
@@ -180,6 +182,9 @@ class Database:
         if "estimate" not in columns:  # databases created before 0.4.0
             self._conn.execute("ALTER TABLE jobs ADD COLUMN facts TEXT")
             self._conn.execute("ALTER TABLE jobs ADD COLUMN estimate INTEGER")
+        if "place" not in columns:
+            self._conn.execute("ALTER TABLE jobs ADD COLUMN place REAL")
+            self._conn.execute("ALTER TABLE jobs ADD COLUMN start_now INTEGER NOT NULL DEFAULT 0")
 
     def _exec(self, sql: str, args: tuple = ()) -> "_Result":
         """Run one statement and read everything it returns while the lock is held.
@@ -207,6 +212,8 @@ class Database:
             raise ValueError("settings must be given as names and values")
         cleaned = {}
         for key, value in changes.items():  # check everything before anything is saved
+            if key in config.RETIRED or key in config.JOB_ONLY:
+                continue   # a setting of an earlier version: left out, so its pages and exports still save
             if key not in config.DEFAULTS:
                 raise KeyError(key)
             cleaned[key] = config.clean_setting(key, value)
@@ -335,15 +342,42 @@ class Database:
 
     # Waiting jobs in the order they will run. "savings" puts the biggest expected saving first;
     # files not looked at yet keep their place in line behind those that have an estimate.
-    QUEUE_ORDER = {"added": "id", "savings": "estimate IS NULL, estimate DESC, id"}
+    # The order waiting files are taken in, and shown in: the same text for both, or the Rundown would show one
+    # order and the worker take another. A file somebody started goes first; then the files moved to the top
+    # (the latest move first), the files nobody moved in the chosen queue order, and the files moved to the bottom.
+    QUEUE_ORDER = {"added": "start_now DESC, COALESCE(place,0), id",
+                   "savings": "start_now DESC, COALESCE(place,0), estimate IS NULL, estimate DESC, id"}
+    QUEUE_BACKWARDS = {"added": "start_now, COALESCE(place,0) DESC, id DESC",
+                       "savings": "start_now, COALESCE(place,0) DESC, estimate IS NULL DESC, estimate, id DESC"}
 
-    def claim_next(self, order: str = "added") -> dict | None:
+    def claim_next(self, order: str = "added", started_only: bool = False) -> dict | None:
+        """Take the next waiting file. With `started_only`, only one that Start was pressed on (the queue is paused)."""
         with self._lock:
-            row = self._exec(f"SELECT * FROM jobs WHERE status='queued' ORDER BY {self.QUEUE_ORDER.get(order, 'id')} LIMIT 1").fetchone()
+            only = " AND start_now=1" if started_only else ""
+            row = self._exec(f"SELECT * FROM jobs WHERE status='queued'{only} ORDER BY {self.QUEUE_ORDER.get(order, self.QUEUE_ORDER['added'])} LIMIT 1").fetchone()
             if row is None:
                 return None
             self._exec("UPDATE jobs SET status='analyzing', progress=0, message='', started=? WHERE id=?", (time.time(), row["id"]))
             return self.get_job(row["id"])
+
+    def move_job(self, job_id: int, to: str) -> bool:
+        """Put a waiting file at the top or the bottom of the queue. One row is written, however long the queue is."""
+        with self._lock:
+            edge = self._exec("SELECT MIN(place) low, MAX(place) high FROM jobs WHERE status='queued'").fetchone()
+            place = min(edge["low"] or 0, 0) - 1 if to == "top" else max(edge["high"] or 0, 0) + 1
+            return self._exec("UPDATE jobs SET place=? WHERE id=? AND status='queued'", (place, job_id)).rowcount > 0
+
+    def start_job(self, job_id: int) -> bool:
+        """Mark a waiting file to run although the queue is paused."""
+        return self._exec("UPDATE jobs SET start_now=1 WHERE id=? AND status='queued'", (job_id,)).rowcount > 0
+
+    def queue_edges(self, order: str = "added") -> tuple[int | None, int | None]:
+        """Ids of the first and the last waiting file in the queue's order."""
+        by = self.QUEUE_ORDER.get(order, self.QUEUE_ORDER["added"])
+        back = self.QUEUE_BACKWARDS.get(order, self.QUEUE_BACKWARDS["added"])
+        first = self._exec(f"SELECT id FROM jobs WHERE status='queued' ORDER BY {by} LIMIT 1").fetchone()
+        last = self._exec(f"SELECT id FROM jobs WHERE status='queued' ORDER BY {back} LIMIT 1").fetchone()
+        return (first["id"] if first else None, last["id"] if last else None)
 
     def get_job(self, job_id: int) -> dict | None:
         row = self._exec("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
@@ -397,7 +431,11 @@ class Database:
         if order == "status":
             sql += " ORDER BY CASE status WHEN 'failed' THEN 0 WHEN 'skipped' THEN 1 WHEN 'cancelled' THEN 2 WHEN 'done' THEN 3 ELSE 4 END, COALESCE(finished, created) DESC, id DESC LIMIT ? OFFSET ?"
         else:
-            sql += " ORDER BY CASE WHEN status IN ('analyzing','sampling','encoding','verifying','finalizing') THEN 0 WHEN status='queued' THEN 1 ELSE 2 END, " + ("CASE WHEN status='queued' THEN estimate IS NULL END, CASE WHEN status='queued' THEN -estimate END, " if order == "savings" else "") + "CASE WHEN status='queued' THEN id END, COALESCE(finished, created) DESC LIMIT ? OFFSET ?"
+            # waiting files in the order they are taken (QUEUE_ORDER), each part applied to waiting files only
+            parts = self.QUEUE_ORDER.get(order, self.QUEUE_ORDER["added"]).split(", ")
+            queued = ", ".join(f"CASE WHEN status='queued' THEN {part.removesuffix(' DESC')} END" + (" DESC" if part.endswith(" DESC") else "") for part in parts)
+            sql += (" ORDER BY CASE WHEN status IN ('analyzing','sampling','encoding','verifying','finalizing') THEN 0 WHEN status='queued' THEN 1 ELSE 2 END, "
+                    + queued + ", COALESCE(finished, created) DESC LIMIT ? OFFSET ?")
         return [self._job(r) for r in self._exec(sql, (*args, limit, offset))]
 
     def finished_conversions(self, statuses: tuple[str, ...]) -> list[dict]:
@@ -580,6 +618,27 @@ class Database:
         """The files of conversions that are queued or running."""
         marks = ",".join("?" * (len(ACTIVE) + 1))
         return {r["path"] for r in self._exec(f"SELECT path FROM jobs WHERE kind='convert' AND status IN ({marks})", ("queued", *ACTIVE)).fetchall()}
+
+    def folder_states(self, paths: list[str]) -> dict[str, dict]:
+        """For the files named: what the library scan read, the record's outcome and whether a conversion waits.
+
+        The Library page's folder view asks this for the files of one folder. Every lookup is by a
+        key (path), so the time follows the folder's size and not the library's. A file the scan has
+        not read yet is left out of the answer.
+        """
+        found: dict[str, dict] = {}
+        marks_active = ",".join("?" * (len(ACTIVE) + 1))
+        for at in range(0, len(paths), 400):
+            part = paths[at:at + 400]
+            marks = ",".join("?" * len(part))
+            for r in self._exec(f"SELECT path, traits FROM catalog WHERE path IN ({marks})", part).fetchall():
+                found.setdefault(r["path"], {})["traits"] = json.loads(r["traits"])
+            for r in self._exec(f"SELECT path, outcome FROM ledger WHERE path IN ({marks})", part).fetchall():
+                found.setdefault(r["path"], {})["outcome"] = r["outcome"]
+            for r in self._exec(f"SELECT path FROM jobs WHERE path IN ({marks}) AND kind='convert' AND status IN ({marks_active})",
+                                (*part, "queued", *ACTIVE)).fetchall():
+                found.setdefault(r["path"], {})["waiting"] = True
+        return found
 
     def busy_paths(self) -> set[str]:
         """The files of every job that is queued or running, whatever its kind."""

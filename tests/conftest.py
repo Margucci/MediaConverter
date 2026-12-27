@@ -9,6 +9,17 @@ ADMIN_PASSWORD = "correct horse battery"
 
 
 @pytest.fixture(autouse=True)
+def no_update_check(monkeypatch):
+    """No test reaches out to the published version: the check finds the address unreachable unless a test supplies an answer."""
+    from vc import update
+
+    def unreachable(name):
+        raise OSError("tests do not use the network")
+    monkeypatch.setattr(update, "fetch", unreachable)
+    monkeypatch.setattr(update, "FIRST_AFTER", 10 ** 9)
+
+
+@pytest.fixture(autouse=True)
 def quick_password_hashing(monkeypatch):
     """Full-cost scrypt takes a tenth of a second and 64 MB per check; tests do many."""
     monkeypatch.setattr(auth, "_N", 2 ** 10)

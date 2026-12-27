@@ -5,7 +5,7 @@ import datetime as dt
 import threading
 import time
 
-from . import catalog, config, learn, locations, recheck, scanner, storage
+from . import catalog, config, learn, locations, recheck, scanner, storage, update
 from .log import log
 from .pipeline import Failed, HealthCheck, Pipeline, Skip, check_supported, purge_leftovers
 from .probe import probe
@@ -19,7 +19,7 @@ CLEAN_EVERY = 3600        # seconds between two clean-ups of old backups (only w
 VERIFY_QUEUE = 5
 
 # Settings that decide whether a waiting file would be skipped outright. A change makes the queue look again.
-ESTIMATE_BASIS = ("codec", "skip_transcoded", "skip_same_codec", "same_codec_min_bpp")
+ESTIMATE_BASIS = ("codec", "skip_same_codec")
 
 
 def look(job: dict, settings: dict) -> dict:
@@ -92,6 +92,10 @@ class Manager:
             recheck.run(self.db)
         except Exception:  # a pass over old results must never stop the app from starting
             log.exception("Files judged wrongly by an earlier version could not be queued again")
+        try:
+            update.ended_by_start(self.db)   # a restart is what "Prepare for update" was waiting for
+        except Exception:
+            log.exception("Prepare for update could not be ended")
         self._thread = threading.Thread(target=self._loop, name="vc-manager", daemon=True)
         self._thread.start()
         threading.Thread(target=self._estimate_loop, name="vc-estimates", daemon=True).start()
@@ -166,8 +170,13 @@ class Manager:
                 if self._short_of_space(settings):
                     self._stop.wait(1.0)
                     continue
-                if self._room(settings) and not settings["paused"] and in_schedule(settings):
-                    job = self.db.claim_next(settings["queue_order"])
+                if update.due(self.db, settings):
+                    update.check_soon(self.db)
+                # The queue takes files while it is not paused and the schedule allows. A file somebody pressed
+                # Start on runs regardless of both. While an update is prepared, nothing new starts at all.
+                open_queue = not settings["paused"] and in_schedule(settings)
+                if self._room(settings) and not update.preparing(self.db):
+                    job = self.db.claim_next(settings["queue_order"], started_only=not open_queue)
                     if job:
                         cancel = threading.Event()
                         with self._lock:

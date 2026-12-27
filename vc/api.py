@@ -9,14 +9,14 @@ from contextlib import asynccontextmanager
 from urllib.parse import urlsplit
 
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Response, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, RedirectResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 import threading
 
 from . import (__version__, about, audio, audiocheck, auth, catalog, classify, compare, config, files, folders, hardware, issues, learn,
-               locations, log, scanner, storage, telemetry, testbench, testprofile, tools)
+               locations, log, scanner, storage, telemetry, testbench, testprofile, tools, update)
 from .db import ACTIVE, FINISHED, NO_BACKUP_ACK, Database
 from .probe import probe
 from .redact import quote
@@ -346,7 +346,18 @@ def status():
     return {"stats": db.stats(), "ledger": db.ledger_stats(), "ledger_copies": db.ledger_copies(), "gpus": system["gpus"], "system": system, "settings": db.settings(),
             "issues": db.issue_count(), "locations": locations.listing(db, in_use=_library_in_use), "low_space": manager.low_space,
             "no_backup_ack": db.meta(NO_BACKUP_ACK) if config.deletes_originals(db.settings()) else None,
-            "active": [db.get_job(i) for i in manager.running_ids()], "paused": manager.paused_ids(), "time": time.time()}
+            "active": [db.get_job(i) for i in manager.running_ids()], "paused": manager.paused_ids(), "time": time.time(),
+            "update": _update_state()}
+
+
+def _update_state() -> dict:
+    """The update notice and the state of "Prepare for update", for every page."""
+    settings = db.settings()
+    preparing = update.preparing(db)
+    if preparing:
+        in_work = len(manager.running_ids())
+        preparing = {**preparing, "in_work": in_work, "ready": in_work == 0}
+    return {"notice": update.notice(db, settings), "preparing": preparing, "image": update.IMAGE}
 
 
 @app.get("/api/system/history")
@@ -361,7 +372,8 @@ def jobs(view: str = "queue", limit: int = 200, offset: int = 0, paged: bool = F
 
     With `paged` the answer is {"items", "total", "limit", "offset"}, so the page can show how many
     there are and fetch only the page on screen (a watch folder can queue thousands of files).
-    Without it, the items alone as before.
+    Without it, the items alone as before. `view=waiting` is the line alone: the files not yet started,
+    in the order they will be taken, with the ids of the first and the last one of the whole line.
     History can be narrowed and ordered, over the whole list and not only the page sent: `name` is
     text the file's path must contain, `status` one or more of done, skipped, failed and cancelled
     (comma separated), `sort=status` puts failed files first, then kept, cancelled and converted.
@@ -371,7 +383,7 @@ def jobs(view: str = "queue", limit: int = 200, offset: int = 0, paged: bool = F
     if view == "tests":
         statuses, kind = None, "test"
     else:
-        statuses = {"queue": ["queued", *ACTIVE], "history": list(FINISHED), "all": None}.get(view)
+        statuses = {"queue": ["queued", *ACTIVE], "waiting": ["queued"], "history": list(FINISHED), "all": None}.get(view)
         kind = ("convert", "check") if view == "history" else None
     order = "added" if view == "tests" else db.settings()["queue_order"]
     every, name = statuses, name.strip()[:200] if view == "history" else ""
@@ -389,6 +401,8 @@ def jobs(view: str = "queue", limit: int = 200, offset: int = 0, paged: bool = F
     found = {"items": items, "total": db.count_jobs(statuses, kind, name), "limit": limit, "offset": offset}
     if view == "history":
         found["all"] = found["total"] if statuses == every and not name else db.count_jobs(every, kind)
+    if view == "waiting":   # the ends of the whole line, so a page knows which row cannot move further
+        found["first"], found["last"] = db.queue_edges(order)
     return found
 
 
@@ -470,7 +484,7 @@ def _present(paths: list[str]) -> tuple[list[str], list[str]]:
 def add_jobs(body: AddJobs):
     options = job_options(body.options)
     usable, missing = _present(body.paths)
-    totals = {"found": 0, "added": 0}
+    totals = {"found": 0, "added": 0, "processed": 0}   # processed: left out because the record of processed files knows them
     for path in usable:
         result = scanner.enqueue(db, path, options, force=body.force)
         totals = {k: totals[k] + result[k] for k in totals}
@@ -515,6 +529,57 @@ def resume_job(job_id: int):
     return {"ok": True}
 
 
+@app.post("/api/jobs/{job_id}/start")
+def start_job(job_id: int, request: Request):
+    """Run one waiting file although the queue is paused or outside its hours. The rest of the line stays where it is.
+
+    The file takes its turn like any other (the limits on files at once and on free space still apply) and
+    runs to its end. Refused while an update is being prepared, when nothing new may start.
+    """
+    if update.preparing(db):
+        raise HTTPException(409, "An update is being prepared, so no new file starts. Cancel \"Prepare for update\" first.")
+    if not db.start_job(job_id):
+        raise HTTPException(409, "This file is not waiting in the queue.")
+    log.log.info("Job %d started by %s while the queue holds", job_id, request.state.user["username"])
+    return {"ok": True}
+
+
+class MoveJob(BaseModel):
+    to: str
+
+
+@app.post("/api/jobs/{job_id}/move")
+def move_job(job_id: int, body: MoveJob, request: Request):
+    """Put a waiting file at the top or the bottom of the queue. It keeps that place whatever the queue order is."""
+    if body.to not in ("top", "bottom"):
+        raise HTTPException(400, "to must be top or bottom")
+    if not db.move_job(job_id, body.to):
+        raise HTTPException(409, "This file is not waiting in the queue.")
+    log.log.info("Job %d moved to the %s of the queue by %s", job_id, body.to, request.state.user["username"])
+    return {"ok": True}
+
+
+@app.post("/api/update/prepare")
+def update_prepare(request: Request):
+    """Start no new file and let the files in work finish, so the app can be updated without losing work. Admins only."""
+    return {"preparing": update.prepare(db, request.state.user["username"])}
+
+
+@app.post("/api/update/cancel")
+def update_cancel(request: Request):
+    update.cancel(db, request.state.user["username"])
+    return {"preparing": None}
+
+
+@app.post("/api/update/check")
+def update_check_now():
+    """Read the published version now. Admins only. The answer is what was found, also when the address could not be reached."""
+    if not db.settings()["update_check"]:
+        raise HTTPException(409, "The update check is turned off in Settings.")
+    found = update.check(db)
+    return {"latest": found["latest"], "error": found["error"], "notice": update.notice(db, db.settings())}
+
+
 @app.post("/api/jobs/{job_id}/retry")
 def retry(job_id: int):
     found = db.get_job(job_id)
@@ -524,7 +589,7 @@ def retry(job_id: int):
         st = os.stat(found["path"])
     except OSError:
         raise HTTPException(404, "source file no longer exists")
-    db.update_job(job_id, status="queued", progress=0, message="", detail={}, output_size=0, output_path="",
+    db.update_job(job_id, status="queued", place=None, start_now=0, progress=0, message="", detail={}, output_size=0, output_path="",
                   source_size=st.st_size, source_mtime=st.st_mtime, started=None, finished=None)
     return {"ok": True}
 
@@ -856,7 +921,19 @@ def browse(path: str = ""):
             except OSError:
                 continue  # a broken link, or a file that vanished while the folder was read
     entries.sort(key=lambda x: (not x["dir"], x["name"].lower()))
-    return {"path": real, "parent": parent, "role": "library", "root": place["path"], "entries": entries}
+    # What the app knows about each file, for the columns of the folder view: looked up by path, so a folder of a
+    # large library answers as fast as one of a small library. The names are the ones the Statistics rings use.
+    known = db.folder_states([e["path"] for e in entries if not e["dir"]])
+    for e in entries:
+        if e["dir"]:
+            continue
+        k = known.get(e["path"], {})
+        traits = k.get("traits") or {}
+        e["status"] = "waiting" if k.get("waiting") else k["outcome"] if k.get("outcome") in catalog.STATES else "new"
+        e["codec"], e["resolution"] = traits.get("codec", ""), traits.get("resolution", "")
+    # The watch folders, so the folder view can mark a watched folder and offer to stop watching it.
+    watches = [{k: w[k] for k in ("id", "path", "interval_minutes", "enabled")} for w in db.watches()]
+    return {"path": real, "parent": parent, "role": "library", "root": place["path"], "entries": entries, "watches": watches}
 
 
 # Storage locations (vc/locations.py) and what may be done in them (vc/storage.py).
@@ -1120,7 +1197,7 @@ def put_settings(changes: dict, request: Request):
         raise HTTPException(400, f"unknown setting {exc}")
     except (TypeError, ValueError) as exc:
         raise HTTPException(400, f"invalid value: {exc}")
-    log.log.info("Settings changed by %s: %s", request.state.user["username"], ", ".join(f"{k}={json.dumps(saved[k])}" for k in changes))
+    log.log.info("Settings changed by %s: %s", request.state.user["username"], ", ".join(f"{k}={json.dumps(saved[k])}" for k in changes if k in saved))
     if {"log_max_mb", "log_max_days"} & set(changes):
         _apply_log_limits()
     if {"cpu_limit_pct", "cpu_scoring_reserve"} & set(changes):
@@ -1262,14 +1339,14 @@ def export_logs(redact: bool = False):
 
 
 if os.path.isdir(WEB_DIR):
-    def _page() -> Response:
+    def _page(folder: str = "") -> Response:
         """The page, with this version in the address of its script and style sheet.
 
         A browser or a cache in front of the app may keep those two files for a long time. With the
         version in their address, an upgraded app asks for addresses nothing has stored yet, and the
         page itself is marked to be checked every time, so it never points at the old ones.
         """
-        with open(os.path.join(WEB_DIR, "index.html"), encoding="utf-8") as fh:
+        with open(os.path.join(WEB_DIR, folder, "index.html"), encoding="utf-8") as fh:
             html = fh.read()
         for name in ("app.css", "app.js"):
             html = html.replace(f'"{name}"', f'"{name}?v={__version__}"').replace(f'"/{name}"', f'"/{name}?v={__version__}"')
@@ -1282,5 +1359,19 @@ if os.path.isdir(WEB_DIR):
     @app.get("/index.html")
     def index_file():
         return _page()
+
+    # The layout of 0.13.2, kept beside the new one for a while (web/classic). Settings has the switch; the choice is
+    # remembered in the browser. Both pages use the same routes under /api.
+    @app.get("/classic")
+    def classic_redirect():
+        return RedirectResponse("/classic/")
+
+    @app.get("/classic/")
+    def classic_index():
+        return _page("classic")
+
+    @app.get("/classic/index.html")
+    def classic_index_file():
+        return _page("classic")
 
     app.mount("/", StaticFiles(directory=WEB_DIR), name="web")

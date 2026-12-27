@@ -78,6 +78,12 @@ Decided after a run in which the encoder was idle for a third of the time while 
 - Converted audio is checked before the video is encoded.
 - Before the encode of a file of 30 minutes or more whose sample 1% low is less than 2.0 above the
   floor, extra samples are checked (only files at risk, not every long file).
+- Every picture the source stores must be in the output (0.14.0). A decoder that gives no picture for
+  some of a source's packets says nothing, and the count check alone then passes an output without
+  them. Such a conversion fails and the original is kept.
+- When the video cannot get smaller at the quality target and the audio alone saves enough, the video
+  is copied and only the audio converted (0.14.0, after a film whose video came out larger and whose
+  whole saving was audio). A copy must be proven to be the source's video, packet for packet.
 - Variable frame rate files are verified by frame count and duration, and every picture keeps its time:
   the output's picture times must lie within 3 ms of the source's.
 - When samples reach the target of 96 but miss the extra 0.5 margin, the full encode is done and the
@@ -109,16 +115,17 @@ Decided after a run in which the encoder was idle for a third of the time while 
   deliberately uses no company branding.
 - A dashboard panel shows GPU, encoder, decoder, VRAM, CPU and memory use over time on one timeline,
   with memory split into this app, ZFS cache and everything else.
-- An About page: version, license, source link, changelog, settings export and import, log export in a
-  full and a redacted form (file and folder names replaced by codes).
+- Settings > About: version, license, source link and changelog. Settings > System: settings export and
+  import, log export in a full and a redacted form (file and folder names replaced by codes). Until
+  0.14.0 these were one About page with its own tab.
 - The changelog shows the newest version in full and older versions as a few highlights that expand.
 - Log size and age are limited by settings (default 100 MB or 30 days), the current size is shown, and
-  a purge asks for confirmation. These sit on the About page beside the exports; the buttons there
+  a purge asks for confirmation. These sit beside the exports (Settings > System); the buttons there
   share one column and one size.
 - The header shows a red dot and the number of encodes while something is encoding, without further words.
-- Settings has a side menu (the owner's pick from four layouts): a short Common page, then Quality
-  details, Files and audio, Hardware, Users and System. Each page has its own address, shows how many
-  of its values differ from the defaults, and carries the system warnings.
+- Settings has a side menu (the owner's pick from four layouts). Since 0.14.0 its pages are General,
+  Quality and files, Hardware and storage, Users, System and About. Each page has its own address, shows
+  how many of its values differ from the defaults, and carries the system warnings.
 - Each running file's card has Pause, Cancel and Details, in that order. Pause freezes that file's work
   in place and Resume continues it. "Pause queue" stays; there is no "pause all" in the header.
 - Max CPU usage is a setting: a percentage with the thread count beside it, for all video work and not
@@ -169,6 +176,20 @@ Decided after a run in which the encoder was idle for a third of the time while 
   the whole list and not only the page shown.
 - A file the program judged wrongly must not have to be found again by hand (0.13.2): when a version
   corrects a wrong verdict, the files it hit are queued again by the app at the first start.
+- Six tabs (0.14.0, the owner's pick from four layouts of a review of the whole interface): Queue,
+  History, Issues, Statistics, Library, Settings, in the order he gave, with the Test bench before
+  Settings while Development mode is on. Watch folders is a view of the Library and About a page of
+  Settings. The header is one line; a file in work is a compact card; the Library has one bar of
+  actions; the details window opens with the result and folds the rest.
+- The layout before 0.14.0 stays in the app as "Classic", switched in Settings, so the owner can go back
+  and forth while he adjusts the new one. He plans to remove Classic afterwards.
+- A waiting file can be started on its own while the queue is paused, and moved to the top or the
+  bottom of the queue (0.14.0, the owner's requests), for conversions and health checks.
+- The app says when a newer version is published and offers "Prepare for update" with an explanation of
+  what that means (0.14.0, the owner's request): no new file starts, the files in work finish, then the
+  page says it is safe to update. The app never installs anything itself.
+- Settings nobody needs are removed rather than kept "in case" (0.14.0: five were removed on the owner's
+  word after a review of every setting).
 - Exports carry what an analysis of speed needs: processor and thread count, the load per step with its
   start and end, and separate times for the audio check and for scoring.
 

@@ -34,11 +34,11 @@ MAX_TESTS = 500         # files x runs
 
 # Settings a profile may set for its own tests.
 ALLOWED = (
-    "codec", "hardware", "cpu_fallback", "nvenc_preset", "hw_decode",
+    "codec", "hardware", "cpu_fallback", "nvenc_preset",
     "vmaf_target", "vmaf_floor", "sample_margin", "sample_seconds", "search_depth", "learned_start", "max_attempts",
     "verify_subsample", "content_override", "min_savings_pct",
     "audio_mode", "audio_offer_pct", "unsupported_tracks", "damaged_sources", "source_check",
-    "skip_transcoded", "skip_same_codec", "same_codec_min_bpp",
+    "skip_same_codec",
     "cpu_limit_pct", "cpu_scoring_reserve",
 )
 # Settings of the whole app: stated in a profile, they are shown to be set by hand and not applied.
@@ -124,6 +124,8 @@ def _settings(found, where: str) -> tuple[dict, dict]:
         raise ProfileError(f"{where} must be a list of setting names and values")
     own, by_hand = {}, {}
     for key, value in found.items():
+        if key in config.RETIRED:
+            raise ProfileError(f"{where}: the setting \"{key}\" was removed in version 0.14.0; take it out of the profile")
         if key not in ALLOWED and key not in APP_WIDE:
             known = key in config.DEFAULTS
             raise ProfileError(f"{where}: " + (f"a profile cannot set \"{key}\"" if known else f"unknown setting \"{key}\""))

@@ -40,5 +40,5 @@ def test_the_general_redraw_still_leaves_a_page_alone_under_the_cursor():
 
 def test_the_selector_opens_the_chosen_location_and_the_refresh_shares_the_drawing():
     assert 'h("select", { id: "libLocation", onchange: guard((ev) => loadBrowse(ev.target.value)) }' in PAGE
-    refresh = body("async function refreshBrowse() {", "const addPaths")
+    refresh = body("async function refreshBrowse() {", "// What the Library's buttons act on")
     assert "redrawLibrary();" in refresh
