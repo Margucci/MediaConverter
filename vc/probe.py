@@ -84,6 +84,8 @@ class MediaInfo:
     has_static_hdr_metadata: bool = False
     audio: list[AudioStream] = field(default_factory=list)
     subtitles: list[dict] = field(default_factory=list)
+    subtitle_bitrate: int = 0            # bits per second of the subtitle tracks whose size is known (tag or measured)
+    subtitles_unsized: list[int] = field(default_factory=list)   # stream indexes of subtitle tracks that state no size
     attachments: int = 0
     chapters: int = 0
     other_video: int = 0  # cover art carried as a video stream (MP4)
@@ -194,6 +196,10 @@ def probe(path: str) -> MediaInfo:
         elif kind == "subtitle":
             info.subtitles.append({"index": s["index"], "codec": s.get("codec_name", ""),
                                    "language": _language(tags), "title": _tag(tags, "title")})
+            stated = _int(s.get("bit_rate")) or _int(_tag(tags, "BPS"))
+            info.subtitle_bitrate += stated
+            if not stated:
+                info.subtitles_unsized.append(s["index"])
         elif kind == "attachment":
             info.attachments += 1
         else:
@@ -203,7 +209,7 @@ def probe(path: str) -> MediaInfo:
         raise ValueError("no video stream found")
     if not info.video_bitrate and info.duration > 0:
         total = info.size * 8 / info.duration
-        info.video_bitrate = max(0, int(total - known_audio_bits))
+        info.video_bitrate = max(0, int(total - known_audio_bits - info.subtitle_bitrate))
         info.video_bitrate_derived = True
     elif info.duration > 0 and info.size > 0 and (info.video_bitrate + known_audio_bits) * info.duration / 8 > info.size * 1.01:
         # The stated video bitrate, with the audio whose bitrate is known, is more than the file
@@ -213,7 +219,7 @@ def probe(path: str) -> MediaInfo:
         # earlier rule, "more than 95% of the file", fired on 9 files of 16 where nothing was wrong.)
         total = info.size * 8 / info.duration
         info.video_bitrate_stated = info.video_bitrate
-        info.video_bitrate = max(1, int(total - known_audio_bits))
+        info.video_bitrate = max(1, int(total - known_audio_bits - info.subtitle_bitrate))
         info.video_bitrate_derived = True
     if not info.frames and info.duration and info.fps:
         info.frames = int(round(info.duration * info.fps))

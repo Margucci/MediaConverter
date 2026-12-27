@@ -254,6 +254,7 @@ class Sample:
     start: float = 0.0   # seconds into the excerpt where the asked span begins
     bytes: int = 0       # source bytes of the asked span, plus the keyframe it decodes from
     frames: int = 0      # pictures in the asked span, counted from the excerpt's packets (0 = not counted)
+    at: float = 0.0      # seconds into the source where the asked span begins
 
 
 def trim_filter(start: float) -> str:
@@ -308,7 +309,7 @@ def extract_samples(info: MediaInfo, workdir: str, count: int, length: float, ca
         run_ffmpeg(["-fflags", "+genpts", "-ss", f"{start:.3f}", "-i", info.path, "-t", f"{length:.3f}",
                     "-map", f"0:{info.v_index}", "-c", "copy", "-an", "-sn", "-dn", out], cancel=cancel)
         if os.path.getsize(out) > 0:
-            samples.append(Sample(out, *_span(out, length)))
+            samples.append(Sample(out, *_span(out, length), at=start))
     if not samples:
         raise RuntimeError("could not extract any sample from the source")
     return samples
@@ -584,7 +585,7 @@ def run_trial(samples: list[Sample], cand: Candidate, q: float, info: MediaInfo,
                 state["on_fallback"](state["fallback"])
     else:
         state["method"] = "separate"
-    return _trial_separate(samples, cand, q, info, workdir, spent, on_step, cancel, measuring)
+    return _trial_separate(samples, cand, q, info, workdir, spent, on_step, cancel, measuring, state)
 
 
 def _segments(first_input: int, samples: list[Sample]) -> str:
@@ -644,9 +645,14 @@ def _trial_combined(samples: list[Sample], cand: Candidate, q: float, info: Medi
 
 
 def _trial_separate(samples: list[Sample], cand: Candidate, q: float, info: MediaInfo, workdir: str, spent: dict,
-                    on_step, cancel, measuring: bool) -> tuple[list[float], int, dict]:
+                    on_step, cancel, measuring: bool, state: dict | None = None) -> tuple[list[float], int, dict]:
     """Sample i+1 is encoded while sample i is scored. `spent` collects the time each side
-    took; the two overlap, so together they exceed the time the trial took."""
+    took; the two overlap, so together they exceed the time the trial took.
+
+    A sample that gives fewer scores than it has packets is noted in `state["short"]`, by its file: where
+    it is in the source, the pictures its packets count and the pictures scored. That is where the
+    decoder gave no picture, which the one-process method only reports as a total.
+    """
     n = len(samples)
     outs = [os.path.join(workdir, f"trial_{i:02d}.mkv") for i in range(n)]
 
@@ -673,8 +679,11 @@ def _trial_separate(samples: list[Sample], cand: Candidate, q: float, info: Medi
                 if on_step:
                     on_step(cand, q, 2 * i + 1, 2 * n)
                 t1 = time.monotonic()
-                frames += vmaf_frames(outs[i], samples[i].path, info, workdir, cancel=cancel, ref_start=samples[i].start)
+                got = vmaf_frames(outs[i], samples[i].path, info, workdir, cancel=cancel, ref_start=samples[i].start)
+                frames += got
                 spent["score"] += time.monotonic() - t1
+                if state is not None and samples[i].frames and len(got) != samples[i].frames:
+                    state.setdefault("short", {})[samples[i].path] = {"at": round(samples[i].at, 1), "packets": samples[i].frames, "scored": len(got)}
                 if measuring:
                     rates = bitrate_profile(outs[i])
                     if rates:

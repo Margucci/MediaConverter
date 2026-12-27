@@ -150,6 +150,12 @@ FRAME_TIME_LIMIT = 0.003   # seconds a picture's time in the output may differ f
 # it writes (measured: 42 ms listed as 82, on files whose pictures are all where they belong). The listing
 # needs no decode time, so each packet gets its number as one: nothing is out of order, nothing is rewritten.
 # The picture time is named as well, because without it the filter sets it from the decode time.
+# Pictures of the source that may be absent from the output before verification fails: a decoder may
+# rightly give nothing for the last packet or two of a file that ends mid-picture, and for the pictures
+# stored after an open keyframe at the very start of a cut stream (they are built on pictures that are
+# not in the file, so no player shows them either).
+PICTURES_ALLOWED, LEADING_ALLOWED = 2, 16
+MISSING_LISTED = 20        # times of missing pictures kept in a job's details
 SOURCE_LISTING_ORDER = "setts=pts=PTS:dts=N-1000000000000"
 
 
@@ -180,6 +186,55 @@ def frame_times(output: list[float] | None, source: list[float] | None) -> dict:
         if beyond:
             found.update(beyond=len(beyond), first_at=round(b[beyond[0]] - b[0], 3), last_at=round(b[beyond[-1]] - b[0], 3))
     return found
+
+
+def missing_pictures(output: list[float] | None, source: list[float] | None) -> dict | None:
+    """Which of the source's pictures have no picture in the output, found by their times. None without both listings.
+
+    The frame count check holds the output against what the source DECODED to, so a picture the decoder
+    never gave is missing on both sides of that check. The source's packet listing has it. Both lists are
+    paired in time order, each entry at most once and within half the usual distance between pictures;
+    a source entry left over is a missing picture. "leading" counts those that come before the first picture
+    the output has: a stream cut at an open keyframe stores pictures there that no decoder can build.
+    """
+    if not output or not source:
+        return None
+    a, b = sorted(output), sorted(source)
+    gaps = sorted(y - x for x, y in zip(b, b[1:]) if y - x > 1e-6)
+    reach = max(0.001, (gaps[len(gaps) // 2] if gaps else 0.04) / 2)
+
+    def pair(shift: float) -> list[int]:
+        lost, i, j = [], 0, 0
+        while i < len(b) and j < len(a):
+            apart = b[i] - (a[j] - shift)
+            if abs(apart) <= reach:
+                i, j = i + 1, j + 1
+            elif apart < 0:
+                lost.append(i)
+                i += 1
+            else:
+                j += 1   # an output picture with no source packet: the frame count check's to find
+        return lost + list(range(i, len(b)))
+
+    # The two listings come from one run and share its clock. A listing that starts at nothing of its own
+    # accord is covered by pairing the first entries, or the last ones, and taking what pairs most.
+    lost = min((pair(shift) for shift in (0.0, a[0] - b[0], a[-1] - b[-1])), key=len)
+    gone = set(lost)
+    kept_first = next((i for i in range(len(b)) if i not in gone), len(b))   # the first source picture the output has
+    inside = [i for i in lost if i > kept_first]
+    found = {"source": len(b), "output": len(a), "missing": len(lost), "leading": len(lost) - len(inside)}
+    if inside:
+        found.update(first_at=round(b[inside[0]] - b[0], 3), last_at=round(b[inside[-1]] - b[0], 3),
+                     at=[round(b[i] - b[0], 3) for i in inside[:MISSING_LISTED]])
+    return found
+
+
+def _missing_where(found: dict) -> str:
+    """Where the missing pictures are: ", at 0:00:02" or ", between 0:12:01 and 0:47:13"; nothing when that is not known."""
+    if "first_at" not in found:
+        return ""
+    first, last = health.clock(found["first_at"]), health.clock(found["last_at"])
+    return f", at {first}" if first == last else f", between {first} and {last}"
 
 
 def _where(times: dict) -> str:
@@ -337,9 +392,19 @@ class Pipeline:
         self.warn("sampling_fallback", "The one-process sample method was given up for this file and each sample was encoded "
                   f"and scored on its own instead: {reason}", {"reason": reason})
 
+    def _note_short_samples(self) -> None:
+        """Keep, and log once, which samples gave fewer pictures than they have packets, and where in the file they are."""
+        short = sorted((self._trial_state.get("short") or {}).values(), key=lambda e: e["at"])
+        if not short or short == self.detail.get("samples_short"):
+            return
+        self.detail["samples_short"] = short
+        log.warning("Job %d: %d sample(s) gave fewer pictures than they have packets: %s", self.job["id"], len(short),
+                    "; ".join(f"at {health.clock(e['at'])} {e['scored']} of {e['packets']}" for e in short[:30]))
+
     # reporting ------------------------------------------------------------
     keep = False   # set per job in __init__; a pipeline is an ordinary one until then
     _frame_times: dict | None = None
+    _pictures: dict | None = None   # the source's video packets against the output's pictures, from the last full encode
 
     @property
     def measuring(self) -> bool:
@@ -540,6 +605,7 @@ class Pipeline:
             finally:
                 search_step.__exit__(None, None, None)
                 search_step = None
+                self._note_short_samples()
             self.detail.setdefault("timing", {})["search_seconds"] = round(time.time() - started, 1)
             if best is None:
                 continue
@@ -556,6 +622,11 @@ class Pipeline:
                 self.db.update_job(self.job["id"], status="done", progress=1, detail=self.detail, finished=time.time(),
                                    message=f"Test (samples): predicted {saving:.0f}% saving at q {fmt_q(best.q)}, VMAF {best.score.mean:.1f}")
                 return
+            if (not self.test and predicted_video >= src_video_bytes > 0 and audio_saved > 0
+                    and 100 * audio_saved / info.size >= s["min_savings_pct"]):
+                # An encode would make the video no smaller and take the picture through a lossy step for nothing.
+                if self._convert_audio_only(info, plan, predicted_video / src_video_bytes):
+                    return
             if saving < s["min_savings_pct"] and not self.test:
                 raise Skip(f"Predicted saving {saving:.1f}% is below the {s['min_savings_pct']:g}% threshold; original kept")
             def saving_when(grown: float) -> tuple[float, float]:
@@ -564,6 +635,7 @@ class Pipeline:
                 return total, 100 * (1 - total / info.size)
 
             checked = self._extra_samples(info, best, saving_when)
+            self._note_short_samples()
             if checked is None:
                 last_reason = (f"{SPECS[encoder].label} did not reach the quality target on {EXTRA_SAMPLES} further samples, "
                                "so the long encode was not started")
@@ -1445,21 +1517,9 @@ class Pipeline:
                   + (f"; {times['shared']} share a time with the picture before, which they do not in the source" if times["shared"] else ""))
         else:
             check("frame times", True, f"not measured: {times['why']}")
+        self._check_pictures(info, check)
         check("bit depth", out.bit_depth == 10, f"{out.bit_depth}-bit")
-        check("audio tracks", len(out.audio) == len(info.audio), f"{len(out.audio)} of {len(info.audio)}")
-        if len(out.audio) == len(info.audio):
-            for act, a_in, a_out in zip(plan, info.audio, out.audio):
-                same = (a_in.channels == a_out.channels and a_in.language == a_out.language
-                        and a_in.title == a_out.title and a_in.flags == a_out.flags)
-                if act["action"] == "copy":
-                    same = same and a_in.codec == a_out.codec and a_in.profile == a_out.profile
-                check(f"audio track {act['position'] + 1}", same, f"{a_out.codec} {a_out.channels}ch {a_out.language}")
-        checks.extend(self._audio_rows)
-        check("subtitle tracks", len(out.subtitles) == len(info.subtitles), f"{len(out.subtitles)} of {len(info.subtitles)}")
-        check("attachments", out.attachments == info.attachments, f"{out.attachments} of {info.attachments}")
-        check("chapters", out.chapters == info.chapters, f"{out.chapters} of {info.chapters}")
-        if info.excluded:
-            check("tracks left out", True, "; ".join(self.detail.get("dropped_tracks", [])) + " (your setting for tracks a Matroska file cannot hold)")
+        self._check_tracks(info, out, plan, checks)
 
         score = None
         if all(c["ok"] for c in checks):  # only spend the time on a full comparison when the structure is right
@@ -1546,6 +1606,188 @@ class Pipeline:
                   f"VMAF mean {score.mean:.2f} (target {s['vmaf_target']:g}), 1% low {score.p1:.2f} (floor {s['vmaf_floor']:g})")
         return checks, score, passes
 
+    def _check_tracks(self, info: MediaInfo, out: MediaInfo, plan: list[dict], checks: list[dict]) -> None:
+        """Every track beside the video is in the output as the plan says: audio, subtitles, attachments, chapters."""
+        def check(name: str, ok: bool, detail: str):
+            checks.append({"name": name, "ok": bool(ok), "detail": detail})
+
+        check("audio tracks", len(out.audio) == len(info.audio), f"{len(out.audio)} of {len(info.audio)}")
+        if len(out.audio) == len(info.audio):
+            for act, a_in, a_out in zip(plan, info.audio, out.audio):
+                same = (a_in.channels == a_out.channels and a_in.language == a_out.language
+                        and a_in.title == a_out.title and a_in.flags == a_out.flags)
+                if act["action"] == "copy":
+                    same = same and a_in.codec == a_out.codec and a_in.profile == a_out.profile
+                check(f"audio track {act['position'] + 1}", same, f"{a_out.codec} {a_out.channels}ch {a_out.language}")
+        checks.extend(self._audio_rows)
+        check("subtitle tracks", len(out.subtitles) == len(info.subtitles), f"{len(out.subtitles)} of {len(info.subtitles)}")
+        check("attachments", out.attachments == info.attachments, f"{out.attachments} of {info.attachments}")
+        check("chapters", out.chapters == info.chapters, f"{out.chapters} of {info.chapters}")
+        if info.excluded:
+            check("tracks left out", True, "; ".join(self.detail.get("dropped_tracks", [])) + " (your setting for tracks a Matroska file cannot hold)")
+
+    # video copied, audio converted ------------------------------------------------
+    def _video_listing(self, path: str, v_index: int) -> tuple[list[tuple[int, str]], list[float] | None]:
+        """Size and checksum of every video packet in the order stored, and the pictures' times in seconds (None when one has none)."""
+        listing = os.path.join(self.workdir, f"video_packets_{'out' if path == self.temp_out else 'src'}.txt")
+        try:
+            run_ffmpeg(["-i", path, "-map", f"0:{v_index}", "-c", "copy", "-bsf:v", SOURCE_LISTING_ORDER, "-f", "framecrc", listing], cancel=self.cancel)
+            packets, times, base = [], [], 0.0
+            with open(listing, errors="replace") as fh:
+                for line in fh:  # "stream, dts, pts, duration, size, checksum"; lines beginning "#" describe the stream
+                    if line.startswith("#tb"):
+                        num, _, den = line.split(":", 1)[1].strip().partition("/")
+                        base = int(num) / int(den)
+                    parts = [x.strip() for x in line.split(",")]
+                    if len(parts) < 6 or line.startswith("#"):
+                        continue
+                    packets.append((int(parts[4]), parts[5]))
+                    try:
+                        times = None if times is None or abs(int(parts[2])) > 2 ** 62 else [*times, int(parts[2]) * base]
+                    except ValueError:
+                        times = None
+            return packets, times
+        finally:
+            if os.path.exists(listing):
+                os.remove(listing)
+
+    def _convert_audio_only(self, info: MediaInfo, plan: list[dict], grown: float) -> bool:
+        """Write the output with the video copied as it is and only the audio converted. True when it was verified and placed.
+
+        For a file whose video would not get smaller at the quality target while its audio alone saves enough
+        (seen: the video slightly larger after a long encode, the whole saving from a lossless track). The
+        copy is the picture itself, so nothing is scored: the output's video packets must be the source's, one
+        for one, by size and checksum, at the same times. When that cannot be shown (a container that stores
+        the stream differently, a time ffmpeg moved while copying), False is returned, the copy is thrown
+        away and the file is encoded as before.
+        """
+        dest = self._destination()
+        self.temp_out = self._temp_path(dest)
+        log.info("Job %d: the video is predicted to come out %.2f times its size, and the audio alone saves enough: copying the video, "
+                 "converting the audio, writing to %s", self.job["id"], grown, quote(dest))
+        self._audio_stats = {a["position"]: os.path.join(self.workdir, f"audio_{a['position']}_encoded.packets")
+                             for a in plan if a["action"] != "copy" and a.get("packets")}
+        cmd = ["-i", info.path, "-map", f"0:{info.v_index}", "-map", "0:a?", "-map", "0:s?", "-map", "0:t?",
+               *[x for spec_ in info.excluded for x in ("-map", "-" + spec_)],
+               "-map_metadata", "0", "-map_chapters", "0", "-ignore_unknown", "-c:v", "copy", *audio.ffmpeg_args(plan), "-c:s", "copy"]
+        for pos, sub in enumerate(info.subtitles):
+            if sub["codec"] == "mov_text":
+                cmd += [f"-c:s:{pos}", "srt"]
+        cmd += ["-c:t", "copy", "-metadata", f"{TAG_MARKER}={__version__}"]
+        for a in plan:
+            if a["action"] != "copy":
+                for tag in STALE_TAGS:
+                    cmd += [f"-metadata:s:a:{a['position']}", f"{tag}="]
+        for pos, path in self._audio_stats.items():
+            cmd += [f"-stats_mux_pre:a:{pos}", path, f"-stats_mux_pre_fmt:a:{pos}", "{pts} {size}"]
+        cmd += ["-max_muxing_queue_size", "4096", "-default_mode", "passthrough", "-f", "matroska", self.temp_out]
+        self._take_encode_place(1)
+        self.report("encoding", 0, "Copying the video and converting the audio (the video would not get smaller)")
+        try:
+            with self._step("encode", attempt=1, video="copied") as copied:
+                run_ffmpeg(cmd, duration=info.duration, on_progress=self._stage_progress, cancel=self.cancel,
+                           frames=info.frames or 0, rate=info.fps or 0.0)
+            took_audio = self._confirm_audio(info, plan)
+            self.report("encoding", 1, "Copied")
+            self._take_verify_place()
+            began = time.time()
+            self.report("verifying", 0, "Verifying output: every video packet against the source")
+            checks: list[dict] = []
+
+            def check(name: str, ok: bool, detail: str):
+                checks.append({"name": name, "ok": bool(ok), "detail": detail})
+
+            out = probe(self.temp_out)
+            tol = max(0.5, info.duration * 0.001)
+            check("duration", abs(out.duration - info.duration) <= tol, f"{out.duration:.2f}s vs {info.duration:.2f}s")
+            check("video codec", (out.codec, out.pix_fmt) == (info.codec, info.pix_fmt), f"{out.codec} {out.pix_fmt}, copied")
+            check("resolution", (out.width, out.height) == (info.width, info.height), f"{out.width}x{out.height}")
+            before, src_times = self._video_listing(info.path, info.v_index)
+            self.report(progress=0.5)
+            after, out_times = self._video_listing(self.temp_out, out.v_index)
+            check("video packets", bool(before) and before == after,
+                  f"all {len(before):,} are the source's own, by size and checksum" if before and before == after else
+                  f"the output's {len(after):,} are not the source's {len(before):,}, one for one")
+            times = frame_times(out_times, src_times)
+            if times["measured"]:
+                self.detail["frame_times"] = times
+                fine = times["worst_ms"] <= FRAME_TIME_LIMIT * 1000
+                check("frame times", fine, f"every picture within {times['worst_ms']:g} ms of its time in the source" if fine else
+                      f"pictures are up to {times['worst_ms']:g} ms from their time in the source (limit {FRAME_TIME_LIMIT * 1000:g} ms){_where(times)}")
+            else:
+                check("frame times", False, f"not measured: {times['why']}")
+            self._check_tracks(info, out, plan, checks)
+            self._leave_verify()
+        except (ToolError, OSError, ValueError) as exc:
+            self._leave_verify()
+            checks = [{"name": "video copy", "ok": False, "detail": ((getattr(exc, "stderr", "") or "").strip().splitlines() or [str(exc)])[-1][:300]}]
+            began, took_audio, copied = time.time(), 0.0, {"seconds": 0.0}
+        failed = [c for c in checks if not c["ok"]]
+        if failed:
+            # Not this file's fault and not a result: the video is encoded as it would have been without this path.
+            why = "; ".join(f"{c['name']} ({c['detail']})" for c in failed)
+            log.warning("Job %d: the copy of the video could not be verified (%s); encoding the video instead", self.job["id"], why)
+            self.detail["video_copy"] = {"used": False, "why": why, "checks": failed}
+            if os.path.exists(self.temp_out):
+                os.remove(self.temp_out)
+            self._audio_rows = [r for r in self._audio_rows if "kept" in r["detail"]]
+            return False
+        out_size = os.path.getsize(self.temp_out)
+        timing = self.detail.setdefault("timing", {})
+        for key, took in (("encode_seconds", copied["seconds"]), ("verify_seconds", round(time.time() - began, 1)),
+                          ("audio_check_seconds", round(took_audio, 1))):
+            timing[key] = round(timing.get(key, 0) + took, 1)
+        self.detail["checks"] = checks
+        self.detail["video_copy"] = {"used": True, "predicted_growth": round(grown, 3),
+                                     "why": f"the video was predicted to come out {grown:.2f} times its size at the quality target"}
+        if out_size >= info.size:
+            raise Skip("With the video copied and the audio converted the output is not smaller than the source; original kept")
+        self.report("finalizing", 0, "Moving output into place")
+        self._place(info.path, dest)
+        self.db.ledger_put(dest, "converted", "", __version__)
+        if os.path.exists(info.path) and os.path.abspath(info.path) != os.path.abspath(dest):
+            self.db.ledger_put(info.path, "converted", f"output at {dest}", __version__)
+        self.db.record_saving(dest, self.job["root"], info.size, out_size)
+        saving = 100 * (1 - out_size / info.size)
+        self.detail["result"] = {"encoder": "", "config": "video copied", "video": "copied", "saving_pct": round(saving, 1)}
+        self.db.update_job(self.job["id"], status="done", progress=1, output_size=out_size, output_path=dest, detail=self.detail,
+                           message=f"Verified, {saving:.0f}% smaller (video copied, audio converted)", finished=time.time())
+        return True
+
+    def _check_pictures(self, info: MediaInfo, check) -> None:
+        """Every picture the source stores is in the output: the source's video packets against the output's pictures.
+
+        The frame count check cannot see a picture the decoder never gave: it holds the output against what
+        the source decoded to, and a GPU decoder says nothing when it gives no picture. Without this check
+        such an output passed, and in replace mode its original was deleted. No row is written when the
+        encode ran without its packet listings (an ffmpeg build that refuses them).
+        """
+        found = self._pictures
+        if not found:
+            return
+        packets, pictures = found["source"], found["output"]
+        short = health.pictures_short(packets, pictures, info)
+        if packets - pictures <= PICTURES_ALLOWED:
+            check("pictures", True, f"{pictures:,} in the output for the source's {packets:,}")
+            return
+        self.detail["pictures"] = found
+        if not short:
+            check("pictures", True, f"{pictures:,} in the output; the source stores them in {packets:,} packets, more than one for a picture, "
+                                    "so the count is held to its length and frame rate instead")
+            return
+        missing = found.get("missing", short)
+        leading = min(found.get("leading", 0), LEADING_ALLOWED)
+        said = f"{missing:,} of the source's {packets:,} pictures are not in the output{_missing_where(found)}"
+        if leading:
+            said += f" ({found['leading']:,} of them before the first picture that can be shown)"
+        if missing - leading <= PICTURES_ALLOWED:
+            check("pictures", True, said + "; no player can show those")
+        elif self.s["damaged_sources"] == "convert" and not self.test:
+            check("pictures", True, said + ": the decoder gave no picture for them. Converted all the same, on your setting for damaged sources")
+        else:
+            check("pictures", False, said + ": the decoder gave no picture for them, so the output would be the file without them. "
+                                            "A Thorough health check of the file counts them and names damaged data where it finds any")
+
     def _finish_test(self, info: MediaInfo, out_size: int, cand: Candidate, q: float, score) -> None:
         """Record what a full test encode achieved, then discard the output, or keep it when the test is from an import list."""
         saving = 100 * (1 - out_size / info.size)
@@ -1629,7 +1871,7 @@ class Pipeline:
                 cmd += ["-map", f"0:{info.v_index}", "-c", "copy", "-bsf:v", SOURCE_LISTING_ORDER, "-f", "framecrc", src_stats]
             return cmd
 
-        self._out_rates, self._encoded_packets, self._frame_times = {}, 0, None
+        self._out_rates, self._encoded_packets, self._frame_times, self._pictures = {}, 0, None, None
         self._audio_stats = {a["position"]: os.path.join(self.workdir, f"audio_{a['position']}_encoded.packets")
                              for a in plan if a["action"] != "copy" and a.get("packets")}
 
@@ -1700,7 +1942,7 @@ class Pipeline:
                         out_times = None
             self._out_rates = quality._profile(rows)
             self._encoded_packets = len(rows)
-            source_bytes = 0
+            source_bytes = source_packets = 0
             base, src_times = 0.0, []
             with open(src_stats, errors="replace") as fh:
                 for line in fh:  # "stream, dts, pts, duration, size, checksum"; lines beginning "#" describe the stream
@@ -1716,12 +1958,18 @@ class Pipeline:
                             source_bytes += int(parts[4])
                         except ValueError:
                             continue
+                        source_packets += 1
                         try:
                             pts = int(parts[2])
                             src_times = None if src_times is None or abs(pts) > 2 ** 62 else [*src_times, pts]  # a packet without a time
                         except ValueError:
                             src_times = None
-            self._frame_times = frame_times(out_times, [t * base for t in src_times] if src_times and base > 0 else None)
+            src_seconds = [t * base for t in src_times] if src_times and base > 0 else None
+            self._frame_times = frame_times(out_times, src_seconds)
+            if source_packets:
+                self._pictures = {"source": source_packets, "output": len(rows)}
+                if source_packets - len(rows) > PICTURES_ALLOWED:
+                    self._pictures.update(missing_pictures(out_times, src_seconds) or {})
         except OSError:
             return
         finally:

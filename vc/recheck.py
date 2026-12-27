@@ -15,12 +15,11 @@ never raises, and starts nothing by itself: a paused queue stays paused.
 """
 from __future__ import annotations
 
-import logging
 import os
 
 from . import health
+from .log import log
 
-log = logging.getLogger("vc.recheck")
 DONE = "recheck_0_13_2"   # note in the database: this has run
 
 
