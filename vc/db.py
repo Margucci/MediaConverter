@@ -264,6 +264,11 @@ class Database:
             args.append(kind)
         return [dict(r) for r in self._exec(sql + " ORDER BY finished", tuple(args))]
 
+    def forget_last_outcome(self, path: str, status: str) -> int:
+        """Take the latest result of this file with this status out of Statistics: a verdict the program got wrong (vc/recheck.py)."""
+        return self._exec("DELETE FROM outcomes WHERE id = (SELECT id FROM outcomes WHERE kind='convert' AND path=? AND status=? "
+                          "ORDER BY finished DESC, id DESC LIMIT 1)", (path, status)).rowcount
+
     def backfill_outcomes(self, record) -> int:
         """Once: carry over what was finished before outcomes were kept.
 
@@ -383,6 +388,11 @@ class Database:
         sql += " ORDER BY CASE WHEN status IN ('analyzing','sampling','encoding','verifying','finalizing') THEN 0 WHEN status='queued' THEN 1 ELSE 2 END, " + ("CASE WHEN status='queued' THEN estimate IS NULL END, CASE WHEN status='queued' THEN -estimate END, " if order == "savings" else "") + "CASE WHEN status='queued' THEN id END, COALESCE(finished, created) DESC LIMIT ? OFFSET ?"
         return [self._job(r) for r in self._exec(sql, (*args, limit, offset))]
 
+    def finished_conversions(self, statuses: tuple[str, ...]) -> list[dict]:
+        """Every conversion in History with one of these outcomes, oldest first. Not paged: for the app's own passes."""
+        marks = ",".join("?" * len(statuses))
+        return [self._job(r) for r in self._exec(f"SELECT * FROM jobs WHERE kind='convert' AND status IN ({marks}) ORDER BY id", tuple(statuses))]
+
     def count_jobs(self, statuses: list[str] | None = None, kind: str | tuple | None = None) -> int:
         """How many jobs `list_jobs` would give for the same statuses and kinds without a limit."""
         sql, args, where = "SELECT COUNT(*) n FROM jobs", [], []
@@ -437,6 +447,10 @@ class Database:
         """A run of this file passed: close what earlier runs recorded for it."""
         return self._exec("UPDATE issues SET resolved=? WHERE path=? AND resolved IS NULL AND (job IS NULL OR job<?)",
                           (time.time(), path, before_job)).rowcount
+
+    def resolve_job_issues(self, job_id: int) -> int:
+        """Close what this job recorded, when the cause was the program's and is corrected (vc/recheck.py)."""
+        return self._exec("UPDATE issues SET resolved=? WHERE job=? AND resolved IS NULL", (time.time(), job_id)).rowcount
 
     def record_saving(self, path: str, root: str, source_size: int, output_size: int) -> None:
         """Permanent record of a completed conversion. Not affected by clearing history or the ledger."""

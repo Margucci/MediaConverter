@@ -3,6 +3,62 @@
 All notable changes are recorded here. Versions follow [Semantic Versioning](https://semver.org/).
 The version number lives in the `VERSION` file and is shown in the web UI under About and Settings.
 
+## [0.13.2] - 2026-12-26
+
+### Highlights
+- **Healthy files are no longer kept as "Damaged".** On the first large run in replace mode 22 of 37
+  checked files were kept as damaged and none of them was: the quick check read the second line of a
+  harmless ffmpeg notice, printed for picture subtitle tracks that start late in a file, as damage.
+- **Right conversions no longer fail on "frame times".** Two finished encodes were thrown away with
+  "pictures are up to 40 ms from their time in the source". The encodes were right; the list of the
+  source's picture times had one opening picture wrong.
+- **The files judged wrongly go back in line by themselves**, once, at the first start of this version.
+- **Retry in the details window**, in its fixed header, for a file that failed, was kept or was cancelled.
+
+### Upgrade notes
+- At the first start, every conversion still in History that an earlier version kept as "Damaged" for
+  the notice alone, or failed on "frame times" alone, is queued again as its Retry button would do. The
+  log says how many. Nothing starts by itself while the queue is paused. A file whose check found
+  anything else stays as it is. Files whose History entry was removed are not found this way: add them
+  with "Include files that were already processed".
+- Nothing else to do.
+
+### Fixed
+- Source check (quick and thorough): ffmpeg writes "Could not find codec parameters for stream N ... /
+  Consider increasing the value for the 'analyzeduration' ..." as one message of two lines, and only the
+  first line carries its level. The second line was read as an error and counted as damage, so a file
+  with a picture subtitle track whose first picture comes later than ffmpeg's opening read was kept as
+  "Damaged" (once for each such track). A line without a level now has the level of the message it
+  belongs to, and both lines are known as a routine notice.
+- Source check: "pts (N) < dts (N) in stream 0", written by the copy the check makes, was counted as
+  damage. It is a timing matter and is sorted with the timestamp faults.
+- Source check: for Matroska and WebM files the check numbers the video packets itself instead of
+  letting ffmpeg make up a decode time for each. Those containers store none, and for a file that opens
+  with a keyframe stored ahead of pictures shown before it (web downloads cut at such a keyframe)
+  ffmpeg's made-up times overtake a true one, which was reported as "non monotonically increasing dts"
+  or "pts < dts": a timestamp fault on a file whose pictures are all where they belong. Sound and
+  subtitle packets keep their stored times, so real faults there are still found.
+- Verification, "frame times": the list of the source's picture times is written by a stream copy
+  beside the encode. For the same kind of file ffmpeg rewrote the time of an opening picture in that
+  list (42 ms became 82), so a right encode failed with "pictures are up to 40 ms from their time in the
+  source (limit 3 ms)" after the whole file had been encoded. The copy now numbers the packets itself
+  and nothing is rewritten. Reproduced on a made-up file with that opening: it failed with 41 ms before
+  and passes with 0 ms now, and the two files' own picture times agree.
+- Source check: "Streams end at ...; the header says ..." was shown for healthy files, because the end
+  was read from ffmpeg's clock, which follows the track furthest behind (a subtitle track whose last
+  line comes early). The check's position and its progress bar now count the pictures copied.
+
+### Added
+- The details window has a "Retry" button in its fixed header (operators and Admins) for a file that
+  failed, was kept or was cancelled, and for a converted file whose original was put back. It does what
+  the Retry button of a History row does. It is not offered for a converted file whose original was
+  replaced, because the file at that place is then the app's own output.
+- A failed "frame times" check says how many pictures are off and where ("1 of 34,560, at 0:00:00",
+  or "between 0:00:00 and 0:23:59"), so one moved picture can be told from a file that is off
+  throughout without another run (`detail.frame_times`: `beyond`, `first_at`, `last_at`).
+- `vc/recheck.py`: the one-time pass described under Upgrade notes. For each conversion it queues again
+  it also closes the Issues entry and takes the wrong result out of the figures on the Statistics page.
+
 ## [0.13.1] - 2026-12-26
 
 ### Highlights

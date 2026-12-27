@@ -221,6 +221,19 @@ Release checklist:
   (`Pipeline._settings_used`); the page shows that one under "Chosen settings".
 - `locations.listing` writes each fixed role's reason for a person ("Can't be changed: ...", what locks
   it, what unlocks it). The page shows it as it is, and a refused change answers with the same text.
+- A stream copy made only to list or to check packets must not let ffmpeg make up decode times for the
+  video. Matroska stores none; for a file that opens with a keyframe stored ahead of pictures shown
+  before it, ffmpeg's made-up times overtake a true one, and it then reports a timestamp fault or, in
+  any muxer that keeps times, rewrites the picture's time. Number the packets instead
+  (`pipeline.SOURCE_LISTING_ORDER`, `health.VIDEO_ORDER`: `setts=pts=PTS:dts=N-...`; `pts=PTS` must be
+  named, or the filter sets the picture time from the decode time). Never trust a "non monotonically
+  increasing dts" or "Non-monotonic DTS" line about a Matroska video stream as a fact about the file.
+- ffmpeg writes some messages as two lines with one level. `health.classify` gives a line without a
+  level the level of the line before it; the app's own lines added to an `ErrorLines` carry `[error]`
+  so they never take a warning's level. A new message that is no damage goes into `health.MINOR`.
+- `vc/recheck.py` is a one-time pass for results an earlier version got wrong (note `recheck_0_13_2` in
+  the database). When a later version corrects another wrong verdict, add a pass with a note of its
+  own; narrow it to verdicts that rest on the corrected fault alone, and never start work from it.
 - All database access goes through `Database._exec`, which reads every row before it releases the
   connection's lock, or happens inside `with db._lock`. Never hand a live sqlite cursor to code that
   runs outside the lock: all threads share one connection and its statement cache.

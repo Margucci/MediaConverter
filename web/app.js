@@ -719,7 +719,15 @@ const showJob = guard(async (id) => {
     : orig.state === "restored" ? `The original was put back in the library on ${day(orig.when)} and the converted file removed.` : null;
   if (orig.state === "restoring") setTimeout(() => { if ($("#dialog").open && $("#dialog-body").dataset.job === String(job.id)) again(); }, 2000);
   const pairNote = pairing.state === "unavailable" && can("operator") && !["deleted", "restored"].includes(orig.state) ? pairing.reason : null;
-  const head = { title: base(job.path), mono: true, actions: [sideBySide, ...origActions], note: [pairNote, origNote].filter(Boolean).join(" ") || null };
+  // Retry, as on the History row: the file goes back in line although it was already processed. Offered for a file that
+  // failed, was kept or was cancelled, and for a converted one only when its original is back in the library:
+  // otherwise the file at that place is the app's own output.
+  const retryable = ["failed", "skipped", "cancelled"].includes(job.status) || (job.status === "done" && orig.state === "restored");
+  const retry = !retryable ? null : h("button", { need: "operator", id: "retry-job", class: "small quiet", onclick: guard(async () => {
+    await api(`/jobs/${job.id}/retry`, "POST");
+    $("#dialog").close(); toast("Back in line."); refresh();
+  }) }, "Retry");
+  const head = { title: base(job.path), mono: true, actions: [sideBySide, ...origActions, retry], note: [pairNote, origNote].filter(Boolean).join(" ") || null };
   const parts = [head, h("div", { class: "msg" }, job.path), h("div", { style: "margin-top:8px" }, statusCell(job), " ", h("span", { class: "msg" }, job.message)), warningBox(d)].filter(Boolean);
   if (d.source) {
     parts.push(h("h3", {}, "Source"), kv([["Video", `${codecName(src.codec)} ${src.width}×${src.height} ${src.bit_depth}-bit`], ["Frame rate", src.fps], ["Video bitrate", (src.video_bitrate_stated ? `${mbps(src.video_bitrate)}, worked out from the file size (the file states ${mbps(src.video_bitrate_stated)}, more than it can hold)` : mbps(src.video_bitrate))

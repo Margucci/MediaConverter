@@ -162,6 +162,11 @@ Decided after a run in which the encoder was idle for a third of the time while 
   on. The confirmation asked when a save turns deletion on stays.
 - The details of a file show the settings that made its output (0.13.1): when a later attempt made it,
   that attempt's settings, with the search's first choice named beside them.
+- The details window opened from History has a "Retry" button in its fixed header (0.13.2, the owner's
+  request; named "Retry" to match the History row). Offered for a file that failed, was kept or was
+  cancelled, and for a converted one only when its original was put back.
+- A file the program judged wrongly must not have to be found again by hand (0.13.2): when a version
+  corrects a wrong verdict, the files it hit are queued again by the app at the first start.
 - Exports carry what an analysis of speed needs: processor and thread count, the load per step with its
   start and end, and separate times for the audio check and for scoring.
 

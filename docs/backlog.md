@@ -9,6 +9,13 @@ Nothing is queued. New requests go here with the date; nothing is built until th
 
 ## Next data to collect
 
+From 0.13.2, on the owner's server:
+- The log line at the first start: how many files kept as damaged and how many failed on frame times
+  were queued again, and how those files fare (converted, or kept for a reason that holds).
+- The two conversions that failed on "frame times": they should verify with a distance near 0 ms. If one
+  fails again, its message now says how many pictures are off and where.
+- Whether any file is still judged "Damaged" by the quick check, and the lines it shows.
+
 From 0.13.1, on the owner's server:
 - That the Library list follows the location selector in the owner's browser.
 - The details of a file whose output a second attempt made: "Chosen settings" should show that attempt.
