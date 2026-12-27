@@ -430,7 +430,7 @@ OPEN = {("POST", "/api/auth/login"), ("GET", "/api/health")}
 OWN = {("GET", "/api/auth/me"), ("POST", "/api/auth/logout"), ("POST", "/api/auth/password")}
 ADMIN_PREFIXES = ("/api/users", "/api/settings", "/api/watch", "/api/ledger", "/api/statistics/reset",
                   "/api/logs", "/api/import", "/api/tests/profile",   # a test profile sets settings for its tests
-                  "/api/locations", "/api/storage", "/api/factory-reset")
+                  "/api/locations", "/api/storage", "/api/factory-reset", "/api/update")
 # The Issues list is read by every role and dismissed by operators and admins (the default for a change).
 
 

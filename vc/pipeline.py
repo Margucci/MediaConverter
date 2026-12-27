@@ -16,7 +16,7 @@ from .db import ACTIVE
 from .encoders import SPECS, Candidate, candidates, fmt_q, frames_on_gpu, rate_limit, video_args
 from .log import log
 from .redact import quote
-from .probe import TAG_MARKER, MediaInfo, previously_transcoded, probe, unlabelled_wide_colour
+from .probe import TAG_MARKER, MediaInfo, probe, unlabelled_wide_colour
 from .quality import whole
 from .tools import Cancelled, ErrorLines, Stalled, ToolError, Work, encoding, run_ffmpeg, working
 
@@ -126,16 +126,8 @@ def check_supported(info: MediaInfo, s: dict, test: bool = False) -> None:
         raise Skip("Source is AV1, which is already more efficient than HEVC")
     if info.extra_video:
         raise Skip("File has more than one video stream; original kept so none is dropped")
-    if s["skip_transcoded"] and info.codec in ("hevc", "av1") and previously_transcoded(info.video_encoder):
-        raise Skip(f"Already the product of a lossy transcode ({info.video_encoder}); a second generation would lose quality")
-    if info.codec == CODEC_NAMES[codec]:
-        if s["skip_same_codec"]:
-            raise Skip(f"Source is already {codec.upper()}")
-        pixels = info.width * info.height * (info.fps or 24)
-        bpp = info.video_bitrate / pixels if pixels else 0
-        floor = float(s["same_codec_min_bpp"])
-        if floor and bpp < floor:
-            raise Skip(f"Source is already {codec.upper()} at {bpp:.3f} bits per pixel, below the {floor:g} floor; little to gain")
+    if info.codec == CODEC_NAMES[codec] and s["skip_same_codec"]:
+        raise Skip(f"Source is already {codec.upper()}")
     if info.duration < 20:
         raise Skip("Shorter than 20 seconds")
     if info.video_bitrate <= 0:
@@ -514,15 +506,15 @@ class Pipeline:
             problem = testprofile.folder_problem(s["output_dir"])
             if problem:
                 raise Failed(problem + " The output of this test was to be kept there.")
-        if s["hw_decode"]:
-            tested = hardware.gpu_decode()
-            info.gpu_decode, info.gpu_measure = tested["available"], tested["measure"]
-            info.gpu_select = tested["measure"] and tested.get("select", False)
-            info.gpu_frames = tested["available"] and bool(tested.get("frames", {}).get(10 if info.bit_depth >= 10 else 8))
-            if tested["applicable"]:
-                self.detail["decode"] = {"encode": "GPU" if info.gpu_decode else "CPU", "measure": "GPU" if info.gpu_measure else "CPU",
-                                         "select_on_gpu": info.gpu_select, "encode_frames": "kept on the GPU" if info.gpu_frames else "through memory",
-                                         "self_test": tested["detail"]}
+        # decoding on the GPU is decided by its self-test alone (the switch was removed in 0.14.0)
+        tested = hardware.gpu_decode()
+        info.gpu_decode, info.gpu_measure = tested["available"], tested["measure"]
+        info.gpu_select = tested["measure"] and tested.get("select", False)
+        info.gpu_frames = tested["available"] and bool(tested.get("frames", {}).get(10 if info.bit_depth >= 10 else 8))
+        if tested["applicable"]:
+            self.detail["decode"] = {"encode": "GPU" if info.gpu_decode else "CPU", "measure": "GPU" if info.gpu_measure else "CPU",
+                                     "select_on_gpu": info.gpu_select, "encode_frames": "kept on the GPU" if info.gpu_frames else "through memory",
+                                     "self_test": tested["detail"]}
         if s["source_check"] in ("quick", "thorough") and not self.test:
             self.report("analyzing", 0, "Checking the source for damage" + (" (full decode)" if s["source_check"] == "thorough" else ""))
             report = health.check(info, s["source_check"], self.cancel, self._stage_progress)
@@ -530,7 +522,7 @@ class Pipeline:
             if report["verdict"] == "damaged" and s["damaged_sources"] != "convert":
                 raise Skip("Source is damaged; original kept so the damage is not encoded into a new file. " + report["summary"].split(": ", 1)[1])
 
-        content = s["content_override"]
+        content = s.get("content_override") or "auto"   # a choice made for this job when it was queued; no app-wide setting since 0.14.0
         if content == "auto":
             result = classify.classify(info)
             content = result["content"]

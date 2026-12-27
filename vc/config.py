@@ -20,7 +20,7 @@ DEFAULTS: dict = {
     "search_depth": "balanced",      # fast | balanced | extended | thorough
     "learned_start": True,           # begin the quality search where similar earlier files ended
     "sample_seconds": 6,
-    "nvenc_preset": "p5",            # p5 | p6 | p7: speed against size on NVIDIA. p5 encodes 1.7 times as fast as p7 for about 2% more size (docs/tuning.md)
+    "nvenc_preset": "p5",            # p5 | p7: speed against size on NVIDIA. p5 encodes 1.7 times as fast as p7 for about 2% more size (docs/tuning.md)
     "damaged_sources": "keep",       # keep | convert: what to do when the source's own data is damaged
     "min_savings_pct": 10.0,         # skip files whose predicted saving is below this
     "verify_subsample": 0,           # frames the full-file check scores: 0 = automatic (by the file's length), 1 = every frame
@@ -30,7 +30,6 @@ DEFAULTS: dict = {
     "backup_dir": "",                # replace mode: move originals here instead of deleting
     "backup_days": 0,                # delete an original this many days after the app backed it up; 0 = never (vc/storage.py)
     "min_free_gb": 0,                # no new file starts while a place the app writes to has less free space than this (GiB); 0 = no limit
-    "hw_decode": True,               # decode on the NVIDIA GPU for encodes and quality measurement (used only if its self-test passes)
     "source_check": "quick",         # off | quick | thorough: health check before a file is converted
     "cpu_limit_pct": 0,              # share of the container's CPU threads video work may use, 1 to 100; 0 = no limit (vc/cpu.py)
     "cpu_scoring_reserve": 4,        # CPUs of that share kept free of scoring and sample trials, for the encoder. Not offered in the
@@ -40,15 +39,13 @@ DEFAULTS: dict = {
     "queue_order": "added",          # added | savings (biggest expected saving first)
     "audio_mode": "copy",            # copy | auto | lossless | transparent
     "audio_offer_pct": 5.0,          # share of the file audio re-encoding must save: applied in auto mode, offered in copy mode
-    "content_override": "auto",      # auto | animation | live_action
     "skip_same_codec": False,        # skip every source already in the target codec
-    "skip_transcoded": False,        # skip sources that an earlier lossy transcode produced (ENCODER tag)
-    "same_codec_min_bpp": 0.0,       # same-codec sources below this many bits per pixel are skipped (0 = no floor)
     "schedule_enabled": False,
     "schedule_start": "00:00",
     "schedule_end": "23:59",
     "paused": False,
     "theme": "system",               # system | dark | light
+    "update_check": True,            # read the published version a few times a day and tell Admins when a newer one is out (vc/update.py)
     "dev_mode": False,               # Development mode: shows the Test bench tab and the Library's Import list button
     "log_max_mb": 100,               # total size of the application log on disk; 0 = no size limit
     "log_max_days": 30,              # log files older than this are deleted; 0 = no age limit
@@ -59,7 +56,7 @@ DEFAULTS: dict = {
 CHOICES: dict = {
     "codec": ("hevc", "av1"), "hardware": ("auto", "nvidia", "intel", "vaapi", "cpu"),
     "search_depth": ("fast", "balanced", "extended", "thorough"), "damaged_sources": ("keep", "convert"),
-    "nvenc_preset": ("p5", "p6", "p7"),
+    "nvenc_preset": ("p5", "p7"),
     "unsupported_tracks": ("skip", "convert", "drop"),
     "output_mode": ("directory", "replace"), "source_check": ("off", "quick", "thorough"),
     "queue_order": ("added", "savings"), "audio_mode": ("copy", "auto", "lossless", "transparent"),
@@ -68,11 +65,18 @@ CHOICES: dict = {
 RANGES: dict = {
     "vmaf_target": (0, 100), "vmaf_floor": (0, 100), "sample_margin": (0, 10), "sample_seconds": (1, 60),
     "min_savings_pct": (0, 100), "verify_subsample": (0, 30), "max_attempts": (1, 10), "concurrency": (1, 16),
-    "audio_offer_pct": (0, 100), "same_codec_min_bpp": (0, 10), "cpu_limit_pct": (0, 100), "cpu_scoring_reserve": (0, 64), "log_max_mb": (0, 100000), "log_max_days": (0, 3650),
+    "audio_offer_pct": (0, 100), "cpu_limit_pct": (0, 100), "cpu_scoring_reserve": (0, 64), "log_max_mb": (0, 100000), "log_max_days": (0, 3650),
     "backup_days": (0, 3650), "min_free_gb": (0, 1000000),
 }
 TIMES = ("schedule_start", "schedule_end")
 
+
+# Settings removed in 0.14.0. A stored value is not read any more; one that arrives in a save, an import, a watch
+# folder's options or a test profile is left out without an error, so files and pages of earlier versions still work.
+RETIRED = ("skip_transcoded", "same_codec_min_bpp", "hw_decode")
+# Choices that exist for a single job only (JOB_OPTIONS), with what applies when none is given. The content
+# type was an app-wide setting until 0.14.0; as one, a stored or imported value is treated like the retired ones.
+JOB_ONLY = {"content_override": "auto"}
 
 # Settings a single job or test may override when it is queued. Anything else (where output goes,
 # quality targets, what is skipped) is decided by an admin in Settings and cannot be set per job,
@@ -88,7 +92,7 @@ def job_options(options: dict, admin: bool = False) -> dict:
     """
     if not isinstance(options, dict):
         raise ValueError("options must be an object")
-    keep = DEFAULTS if admin else JOB_OPTIONS
+    keep = {*DEFAULTS, *JOB_ONLY} if admin else JOB_OPTIONS
     return {key: clean_setting(key, value) for key, value in options.items() if key in keep}
 
 
@@ -101,16 +105,20 @@ def carried_over(key: str, value):
     """A value stored or exported by an older version, as this version understands it.
 
     Verification coverage used to be a spacing (1, 3 or 5). The spacing now follows the file's
-    length, so every choice other than "every frame" becomes "automatic".
+    length, so every choice other than "every frame" becomes "automatic". The NVIDIA preset p6 was
+    removed in 0.14.0 and reads as p5, the standard one.
     """
     if key == "verify_subsample" and value not in (0, 1):
         return 0
+    if key == "nvenc_preset" and value == "p6":
+        return "p5"   # p6 was removed in 0.14.0: the standard preset takes its place
     return value
 
 
 def clean_setting(key: str, value):
     """The value in the setting's own type, or ValueError saying what is wrong with it. KeyError for an unknown setting."""
-    default = DEFAULTS[key]
+    default = DEFAULTS[key] if key in DEFAULTS else JOB_ONLY[key]
+    value = carried_over(key, value)
     if isinstance(default, bool):
         if isinstance(value, str):
             if value.strip().lower() not in ("true", "false", "1", "0"):

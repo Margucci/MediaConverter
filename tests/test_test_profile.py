@@ -168,11 +168,13 @@ def test_a_profile_may_set_only_known_settings_with_valid_values(library, settin
 def test_the_allow_list_holds_nothing_that_decides_where_files_go_or_who_may_sign_in():
     """What it tests: the list itself. A setting added to it later has to be added to this test on purpose."""
     assert set(testprofile.ALLOWED) == {
-        "codec", "hardware", "cpu_fallback", "nvenc_preset", "hw_decode", "vmaf_target", "vmaf_floor", "sample_margin", "sample_seconds",
+        "codec", "hardware", "cpu_fallback", "nvenc_preset", "vmaf_target", "vmaf_floor", "sample_margin", "sample_seconds",
         "search_depth", "learned_start", "max_attempts", "verify_subsample", "content_override", "min_savings_pct", "audio_mode",
-        "audio_offer_pct", "unsupported_tracks", "damaged_sources", "source_check", "skip_transcoded", "skip_same_codec",
-        "same_codec_min_bpp", "cpu_limit_pct", "cpu_scoring_reserve"}
-    assert set(testprofile.ALLOWED) | set(testprofile.APP_WIDE) <= set(config.DEFAULTS)
+        "audio_offer_pct", "unsupported_tracks", "damaged_sources", "source_check", "skip_same_codec",
+        "cpu_limit_pct", "cpu_scoring_reserve"}
+    # every name is a setting of this version, or a choice a single job may make (the content type, since 0.14.0)
+    assert set(testprofile.ALLOWED) | set(testprofile.APP_WIDE) <= set(config.DEFAULTS) | set(config.JOB_ONLY)
+    assert not set(config.RETIRED) & set(testprofile.ALLOWED)
     assert not {"output_mode", "output_dir", "backup_dir"} & (set(testprofile.ALLOWED) | set(testprofile.APP_WIDE))
 
 
