@@ -9,6 +9,16 @@ Nothing is queued. New requests go here with the date; nothing is built until th
 
 ## Next data to collect
 
+From 0.14.0, on the owner's server:
+- Whether the check "pictures" fails any file, and what a Thorough health check then says of it (how
+  many packets give no picture, and where).
+- A film with a TrueHD track: its stated video bitrate in the details against the file, and whether a
+  "bitrate mismatch" note still appears.
+- A file whose video was copied: that History says "video copied" and the saving is the audio's.
+- Start, Move to top and Move to bottom on the real queue; "Prepare for update" before the next install.
+- That the update notice appears when the next version is published.
+- The new layout in the owner's browsers and on a phone; what he wants changed before Classic is removed.
+
 From 0.13.2, on the owner's server:
 - The log line at the first start: how many files kept as damaged and how many failed on frame times
   were queued again, and how those files fare (converted, or kept for a reason that holds).
@@ -158,6 +168,9 @@ The owner runs the Test bench on their server and exports the results (tests and
   once, scoring later configurations on fewer samples first.
 
 ## Planned changes of direction
+
+- The Classic layout (`web/classic/`, the page of 0.13.2) is kept only while the owner adjusts the new
+  layout. He plans to remove it; AGENTS.md says what goes with it.
 
 - The Test bench will be removed once tuning is done. Do not build other features on top of it. Test
   profiles and `detail.coverage_check` exist only for tuning.

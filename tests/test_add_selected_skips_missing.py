@@ -17,7 +17,7 @@ def test_a_missing_file_is_left_out_and_the_others_are_queued(client):
     (media / "Night Train" / "Episode 05.mp4").unlink()
     paths = [str(media / "Night Train" / name) for name in names]
     added = c.post("/api/jobs", json={"paths": paths})
-    assert added.status_code == 200 and added.json() == {"found": 6, "added": 6, "missing": 2}
+    assert added.status_code == 200 and added.json() == {"found": 6, "added": 6, "missing": 2, "processed": 0}
     queued = sorted(j["path"] for j in c.get("/api/jobs").json())
     assert queued == [p for p in paths if "02" not in p and "05" not in p]
     text = "\n".join(open(f, errors="replace").read() for f in log.files())

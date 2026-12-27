@@ -1,10 +1,10 @@
-@font-face{font-family:"IBM Plex Sans";font-weight:400;src:url(fonts/ibm-plex-sans-latin-400-normal.woff2) format("woff2");font-display:swap}
-@font-face{font-family:"IBM Plex Sans";font-weight:500;src:url(fonts/ibm-plex-sans-latin-500-normal.woff2) format("woff2");font-display:swap}
-@font-face{font-family:"IBM Plex Sans";font-weight:600;src:url(fonts/ibm-plex-sans-latin-600-normal.woff2) format("woff2");font-display:swap}
-@font-face{font-family:"IBM Plex Sans";font-weight:700;src:url(fonts/ibm-plex-sans-latin-700-normal.woff2) format("woff2");font-display:swap}
-@font-face{font-family:"IBM Plex Mono";font-weight:400;src:url(fonts/ibm-plex-mono-latin-400-normal.woff2) format("woff2");font-display:swap}
-@font-face{font-family:"IBM Plex Mono";font-weight:500;src:url(fonts/ibm-plex-mono-latin-500-normal.woff2) format("woff2");font-display:swap}
-@font-face{font-family:"IBM Plex Mono";font-weight:700;src:url(fonts/ibm-plex-mono-latin-700-normal.woff2) format("woff2");font-display:swap}
+@font-face{font-family:"IBM Plex Sans";font-weight:400;src:url(../fonts/ibm-plex-sans-latin-400-normal.woff2) format("woff2");font-display:swap}
+@font-face{font-family:"IBM Plex Sans";font-weight:500;src:url(../fonts/ibm-plex-sans-latin-500-normal.woff2) format("woff2");font-display:swap}
+@font-face{font-family:"IBM Plex Sans";font-weight:600;src:url(../fonts/ibm-plex-sans-latin-600-normal.woff2) format("woff2");font-display:swap}
+@font-face{font-family:"IBM Plex Sans";font-weight:700;src:url(../fonts/ibm-plex-sans-latin-700-normal.woff2) format("woff2");font-display:swap}
+@font-face{font-family:"IBM Plex Mono";font-weight:400;src:url(../fonts/ibm-plex-mono-latin-400-normal.woff2) format("woff2");font-display:swap}
+@font-face{font-family:"IBM Plex Mono";font-weight:500;src:url(../fonts/ibm-plex-mono-latin-500-normal.woff2) format("woff2");font-display:swap}
+@font-face{font-family:"IBM Plex Mono";font-weight:700;src:url(../fonts/ibm-plex-mono-latin-700-normal.woff2) format("woff2");font-display:swap}
 
 /* Studio Blue. Dark is the base; light overrides follow. */
 :root{
@@ -441,3 +441,6 @@ button.danger:hover{border-color:var(--bad);color:var(--bad);filter:brightness(1
 .locbar{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;min-width:0}
 .locbar select{min-width:220px;max-width:100%}
 .notice .actions button{min-height:30px}
+
+/* Classic layout: the way back to the new one */
+.nav a#to-new{margin-left:auto;border:1px dashed var(--border);color:var(--accent)}

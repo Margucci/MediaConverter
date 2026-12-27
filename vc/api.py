@@ -9,7 +9,7 @@ from contextlib import asynccontextmanager
 from urllib.parse import urlsplit
 
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Response, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, RedirectResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -484,7 +484,7 @@ def _present(paths: list[str]) -> tuple[list[str], list[str]]:
 def add_jobs(body: AddJobs):
     options = job_options(body.options)
     usable, missing = _present(body.paths)
-    totals = {"found": 0, "added": 0}
+    totals = {"found": 0, "added": 0, "processed": 0}   # processed: left out because the record of processed files knows them
     for path in usable:
         result = scanner.enqueue(db, path, options, force=body.force)
         totals = {k: totals[k] + result[k] for k in totals}
@@ -921,7 +921,19 @@ def browse(path: str = ""):
             except OSError:
                 continue  # a broken link, or a file that vanished while the folder was read
     entries.sort(key=lambda x: (not x["dir"], x["name"].lower()))
-    return {"path": real, "parent": parent, "role": "library", "root": place["path"], "entries": entries}
+    # What the app knows about each file, for the columns of the folder view: looked up by path, so a folder of a
+    # large library answers as fast as one of a small library. The names are the ones the Statistics rings use.
+    known = db.folder_states([e["path"] for e in entries if not e["dir"]])
+    for e in entries:
+        if e["dir"]:
+            continue
+        k = known.get(e["path"], {})
+        traits = k.get("traits") or {}
+        e["status"] = "waiting" if k.get("waiting") else k["outcome"] if k.get("outcome") in catalog.STATES else "new"
+        e["codec"], e["resolution"] = traits.get("codec", ""), traits.get("resolution", "")
+    # The watch folders, so the folder view can mark a watched folder and offer to stop watching it.
+    watches = [{k: w[k] for k in ("id", "path", "interval_minutes", "enabled")} for w in db.watches()]
+    return {"path": real, "parent": parent, "role": "library", "root": place["path"], "entries": entries, "watches": watches}
 
 
 # Storage locations (vc/locations.py) and what may be done in them (vc/storage.py).
@@ -1327,14 +1339,14 @@ def export_logs(redact: bool = False):
 
 
 if os.path.isdir(WEB_DIR):
-    def _page() -> Response:
+    def _page(folder: str = "") -> Response:
         """The page, with this version in the address of its script and style sheet.
 
         A browser or a cache in front of the app may keep those two files for a long time. With the
         version in their address, an upgraded app asks for addresses nothing has stored yet, and the
         page itself is marked to be checked every time, so it never points at the old ones.
         """
-        with open(os.path.join(WEB_DIR, "index.html"), encoding="utf-8") as fh:
+        with open(os.path.join(WEB_DIR, folder, "index.html"), encoding="utf-8") as fh:
             html = fh.read()
         for name in ("app.css", "app.js"):
             html = html.replace(f'"{name}"', f'"{name}?v={__version__}"').replace(f'"/{name}"', f'"/{name}?v={__version__}"')
@@ -1347,5 +1359,19 @@ if os.path.isdir(WEB_DIR):
     @app.get("/index.html")
     def index_file():
         return _page()
+
+    # The layout of 0.13.2, kept beside the new one for a while (web/classic). Settings has the switch; the choice is
+    # remembered in the browser. Both pages use the same routes under /api.
+    @app.get("/classic")
+    def classic_redirect():
+        return RedirectResponse("/classic/")
+
+    @app.get("/classic/")
+    def classic_index():
+        return _page("classic")
+
+    @app.get("/classic/index.html")
+    def classic_index_file():
+        return _page("classic")
 
     app.mount("/", StaticFiles(directory=WEB_DIR), name="web")

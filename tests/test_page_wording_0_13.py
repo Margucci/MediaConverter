@@ -47,4 +47,5 @@ def test_the_new_settings_have_a_field_a_page_and_a_short_line():
     for key in ("backup_days", "min_free_gb"):
         assert key in config.DEFAULTS and config.DEFAULTS[key] == 0 and key in config.RANGES
         assert f'["{key}", "' in PAGE and re.search(rf"\n  {key}: \[", PAGE), key
-    assert '{ id: "storage", title: "Storage", groups: [["Storage", ["backup_days", "min_free_gb"]]] }' in PAGE
+    # Since 0.14.0 the two are on the merged page "Hardware and storage" (the address #settings/storage still opens it).
+    assert '["Backups and free space", ["backup_days", "min_free_gb"]]' in PAGE and 'storage: "hardware"' in PAGE

@@ -115,9 +115,8 @@ Files that a test cannot use (HDR, interlaced, under 20 seconds and so on) are l
   output is kept as well and marked: `detail.result.a_conversion_would_have` says
   "skipped this file: the saving is below the N% minimum" or "kept the original: the output is not
   smaller than the source". The minimum is `min_savings_pct` of the test's own settings. Files the
-  settings skip for another reason (HDR, interlaced, under 20 seconds, the product of an earlier
-  lossy transcode while `skip_transcoded` is on, a same-codec source under the bits-per-pixel floor,
-  and so on) are left out at the preview, as for any profile. A file this app converted before is
+  settings skip for another reason (HDR, interlaced, under 20 seconds and so on) are left out at the
+  preview, as for any profile. A file this app converted before is
   not left out of a test.
 - Nothing else is touched: no entry in the record of analyzed files, nothing in Statistics, and the
   original stays where it is.
@@ -126,11 +125,15 @@ Files that a test cannot use (HDR, interlaced, under 20 seconds and so on) are l
 
 ## Settings a profile may set
 
-`codec`, `hardware`, `cpu_fallback`, `nvenc_preset`, `hw_decode`, `vmaf_target`, `vmaf_floor`,
+`codec`, `hardware`, `cpu_fallback`, `nvenc_preset` (`p5` or `p7`), `vmaf_target`, `vmaf_floor`,
 `sample_margin`, `sample_seconds`, `search_depth`, `learned_start`, `max_attempts`,
 `verify_subsample` (0 automatic, 1 every frame), `content_override`, `min_savings_pct`, `audio_mode`,
-`audio_offer_pct`, `unsupported_tracks`, `damaged_sources`, `source_check`, `skip_transcoded`,
-`skip_same_codec`, `same_codec_min_bpp`, `cpu_limit_pct` (lower only), `cpu_scoring_reserve`.
+`audio_offer_pct`, `unsupported_tracks`, `damaged_sources`, `source_check`, `skip_same_codec`,
+`cpu_limit_pct` (lower only), `cpu_scoring_reserve`.
+
+Removed in 0.14.0 and refused with the reason when a profile names them: `skip_transcoded`,
+`same_codec_min_bpp` and `hw_decode`. A profile written for an earlier version must be edited; dropping
+a setting silently would change what the test measures. The value `p6` of `nvenc_preset` is read as `p5`.
 
 Names and allowed values are those of `vc/config.py` (`DEFAULTS`, `CHOICES`, `RANGES`). Tests use the
 search depth `thorough` unless the profile sets another.

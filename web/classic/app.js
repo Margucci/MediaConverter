@@ -1,6 +1,16 @@
 "use strict";
-/* Video Converter web UI. No build step, no dependencies.
-   All text from the server (file names, messages) is set through textContent. */
+/* Video Converter web UI, the Classic layout: the page as it was in version 0.13.2, served under /classic/.
+   It is kept beside the new layout (web/app.js) for a while and will be removed; new features go into the new
+   layout only. Changed here since 0.13.2: the settings removed in 0.14.0 are gone, a result with a copied video
+   is shown without a score, and the tab bar ends with the way back to the new layout.
+   No build step, no dependencies. All text from the server (file names, messages) is set through textContent. */
+
+// Back to the new layout. The choice is remembered in this browser; the new page sends pages that moved to their new place.
+document.getElementById("to-new").addEventListener("click", (e) => {
+  e.preventDefault();
+  localStorage.setItem("vc-layout", "new");
+  location.href = "/" + location.hash;
+});
 
 const $ = (sel) => document.querySelector(sel);
 const main = $("#main");
@@ -123,7 +133,8 @@ function conversion(job, settings) {
 function qualityText(job) {
   const d = job.detail;
   if (job.kind === "check") return "";
-  if (d.result) return `VMAF ${d.result.vmaf_mean.toFixed(1)}`;
+  if (d.result && d.result.video === "copied") return "video copied";
+  if (d.result) return typeof d.result.vmaf_mean === "number" ? `VMAF ${d.result.vmaf_mean.toFixed(1)}` : "";
   if (d.prediction) return `est. ${d.prediction.sample_vmaf.toFixed(1)}`;
   return "pending";
 }
@@ -375,6 +386,9 @@ function sidePanel(st) {
       h("span", {}, `${(counts.done || 0).toLocaleString()} converted · ${(counts.skipped || 0).toLocaleString()} kept · ${(counts.failed || 0).toLocaleString()} failed · ${total.toLocaleString()} total`))];
   const panel = h("aside", { class: "panel side" }, kids);
   requestAnimationFrame(() => {  // the chart is drawn in real pixels, so it follows the panel's width
+    // A panel that a later redraw has already replaced measures 0 wide: acting on it would redraw again, and two
+    // redraws within one frame would then chase each other without end.
+    if (!panel.isConnected) return;
     const box = panel.querySelector(".timelinebox");
     if (box && Math.abs(box.clientWidth - (state.chartW || 320)) > 3) { state.chartW = box.clientWidth; render(); }
   });
@@ -1285,21 +1299,17 @@ const SETTING_FIELDS = [
     ["vmaf_floor", "VMAF floor (worst 1% of frames)", "number", null, "Protects difficult scenes that an average would hide."],
     ["search_depth", "Search depth", "select", [["fast", "Fast"], ["balanced", "Balanced"], ["extended", "Extended"], ["thorough", "Thorough"]], "More configurations (B-frames, AQ) and samples take longer and usually find a smaller file. Counts are for the encoder in use."],
     ["learned_start", "Start the quality search where similar earlier files ended", "checkbox", null, ""],
-    ["nvenc_preset", "NVIDIA encoder preset", "select", [["p5", "p5: fastest (default)"], ["p6", "p6"], ["p7", "p7: smallest files"]], "Speed against size on NVIDIA cards; quality is held to the same target and the same checks either way. Measured on an RTX 3050: p5 encoded a 1080p episode 1.7 times as fast as p7 at practically the same size and quality; across samples of 11 files p5 came out about 2% larger and p6 about 0.5%. Not used by other encoders."],
+    ["nvenc_preset", "NVIDIA encoder preset", "select", [["p5", "p5: fastest (default)"], ["p7", "p7: smallest files"]], "Speed against size on NVIDIA cards; quality is held to the same target and the same checks either way. Measured on an RTX 3050: p5 encoded a 1080p episode 1.7 times as fast as p7 at practically the same size and quality; across samples of 11 files p5 came out about 2% larger and p6 about 0.5%. Not used by other encoders."],
     ["min_savings_pct", "Minimum saving (%)", "number", null, "Files predicted to save less than this are left untouched."],
     ["verify_subsample", "Verification coverage", "select", [[0, "Automatic: by the file's length"], [1, "Full: every frame"]], "Automatic scores every frame of a file under 10 minutes. A longer file is first scored at the widest spacing (every 12th, 6th or 3rd frame) that still scores 10,000 frames; a result within 0.3 of a limit is scored again at every 3rd frame, and one within 0.2 of a limit at every frame. Full scores every frame of every file, which takes several times as long on a film. Frame count and structural checks always cover the whole file."],
     ["max_attempts", "Encode attempts per file", "number", null, "After a whole file misses the target, the next attempt is sized to the miss: a setting already measured on the samples that covers it, or a step worked out from the file's own samples. A retry is skipped when it is predicted to save less than the minimum."],
-    ["content_override", "Content type", "select", [["auto", "Detect automatically"], ["animation", "Animation"], ["live_action", "Live action"]], ""],
     ["damaged_sources", "Sources with damaged data", "select", [["keep", "Keep the original and report it"], ["convert", "Convert anyway"]], "While a file is encoded the decoder reports damaged picture or sound data. Converting such a file encodes the damage into the new file for good, so by default the original is kept and listed for replacement. GPU decoding does not report damage; use a thorough health check from the Library for that."],
     ["unsupported_tracks", "Tracks an MKV file cannot hold", "select", [["skip", "Skip the file and name the track"], ["convert", "Convert the audio track to FLAC"], ["drop", "Leave the track out"]], "Some audio, subtitle or attachment tracks cannot be copied into a Matroska (MKV) file as they are. The file is skipped by default and the track is named in the reason. Convert decodes such an audio track and packs it as FLAC, which loses nothing but is larger, and measures it like any converted track; a subtitle or attachment cannot be converted. Leave out removes the track from the output: that is a loss, so it only happens when chosen here, and the job says which track was left out."],
-    ["skip_transcoded", "Skip HEVC and AV1 files that were already transcoded (encoder tag such as hevc_nvenc or x265)", "checkbox", null, "Off: such files are analyzed once and re-encoded only if a verified saving exists."],
     ["skip_same_codec", "Skip every file already in the target codec", "checkbox", null, ""],
-    ["same_codec_min_bpp", "Same-codec bitrate floor (bits per pixel)", "number", null, "0 analyzes every file. Set a floor to skip low-bitrate files without analysis; 0.18 is about 36 Mb/s at 2160p24 or 9 Mb/s at 1080p24."],
   ]],
   ["Hardware and audio", [
     ["hardware", "Encoder hardware", "select", [["auto", "Automatic"], ["nvidia", "NVIDIA"], ["intel", "Intel"], ["vaapi", "AMD / VAAPI"], ["cpu", "CPU only"]], ""],
     ["cpu_fallback", "Fall back to the CPU encoder when the GPU cannot reach the target", "checkbox", null, ""],
-    ["hw_decode", "Decode on the GPU (NVIDIA)", "checkbox", null, "On by default. The GPU decodes the source for encodes and for quality measurement, which frees the CPU. It is used only if a self-test decodes test clips identically on the GPU and on the CPU. A GPU decoder does not report damaged data, so the damage check during conversion stops; the health check before converting replaces it."],
     ["source_check", "Health check before converting", "select", [["off", "Off"], ["quick", "Quick: read every packet"], ["thorough", "Thorough: decode everything on the CPU"]], "Runs before the quality search. A damaged file is handled as set under Sources with damaged data."],
     ["cpu_limit_pct", "Max CPU usage (%)", "cpu", null, "The share of the server's CPU threads that video work may use: decoding, encoding on the CPU, quality scoring and audio checks. The web pages are not limited. Whole cores are used with both their threads, split evenly over the processors, and a few of them are kept free of scoring so the encoder is not held up. If the container itself has a CPU limit (Docker's --cpus), remove it or set it no lower than this: work that uses up the container's limit stalls everything in it."],
     ["concurrency", "Files analyzed at once", "number", null, "How many files have their settings searched at the same time. Analysis runs ahead of the encoder: one file encodes and one is verified at a time, up to 5 analyzed files wait to encode and up to 5 encoded files wait to be verified. Encoding also waits when the output folder is short of space for the next file while others are still to be verified."],
@@ -1347,18 +1357,14 @@ const SHORT = {
   queue_order: ["Ranks the queue only. Every file is still measured."],
   vmaf_floor: ["Protects difficult scenes that an average would hide.", "VMAF floor (worst 1%)"],
   max_attempts: ["Retries after a whole file misses the target."],
-  content_override: ["Overrides the animation detector."],
   learned_start: ["Saves search time on files like ones already done.", "Start from similar earlier files"],
   source_check: ["Runs before the quality search.", "Health check"],
   damaged_sources: ["What to do when the source's own data is damaged.", "Damaged sources"],
   unsupported_tracks: ["For tracks that cannot be copied into MKV.", "Tracks MKV cannot hold"],
-  skip_transcoded: ["Recognized by the encoder tag, such as hevc_nvenc or x265.", "Skip HEVC and AV1 files already transcoded"],
   skip_same_codec: ["Leaves every such file unanalyzed.", "Skip files already in the target codec"],
-  same_codec_min_bpp: ["0 analyzes every file. 0.18 is about 9 Mb/s at 1080p24.", "Same-codec bitrate floor (bits/pixel)"],
   audio_offer_pct: ["Automatic changes the audio at or above this saving.", "Audio saving threshold (%)"],
   nvenc_preset: ["p5 encodes faster. p7 makes slightly smaller files.", "NVIDIA preset"],
   cpu_fallback: ["Used when the GPU cannot reach the target.", "Fall back to the CPU encoder"],
-  hw_decode: ["Frees the CPU. Used only if its self-test passes."],
   dev_mode: ["Shows the Test bench tab and the Library's Import list button."],
 };
 
@@ -1370,10 +1376,10 @@ const SETTINGS_PAGES = [
     ["Files and audio", ["min_savings_pct", "audio_mode"]],
     ["Speed and hardware", ["cpu_limit_pct", "concurrency", "queue_order"]],
     ["Schedule and appearance", ["schedule_enabled", "schedule_start", "schedule_end", "theme"]]] },
-  { id: "quality", title: "Quality details", groups: [["Quality details", ["vmaf_floor", "max_attempts", "content_override", "learned_start"]]] },
-  { id: "files", title: "Files and audio", groups: [["Files and audio", ["source_check", "damaged_sources", "unsupported_tracks", "skip_transcoded", "skip_same_codec", "same_codec_min_bpp", "audio_offer_pct"]]],
+  { id: "quality", title: "Quality details", groups: [["Quality details", ["vmaf_floor", "max_attempts", "learned_start"]]] },
+  { id: "files", title: "Files and audio", groups: [["Files and audio", ["source_check", "damaged_sources", "unsupported_tracks", "skip_same_codec", "audio_offer_pct"]]],
     note: ["HDR sources", "HDR files (HDR10, HDR10+, HLG and Dolby Vision) are left untouched, because the quality measure is not proven for HDR. 10-bit 4K video labelled BT.2020 without a transfer label is left untouched as well: it may be HDR that is not labelled. Each such file says so in its result."] },
-  { id: "hardware", title: "Hardware", groups: [["Hardware", ["hardware", "nvenc_preset", "cpu_fallback", "hw_decode"]]] },
+  { id: "hardware", title: "Hardware", groups: [["Hardware", ["hardware", "nvenc_preset", "cpu_fallback"]]] },
   { id: "storage", title: "Storage", groups: [["Storage", ["backup_days", "min_free_gb"]]] },
   { id: "users", title: "Users", rule: true, admin: true },
   { id: "system", title: "System", groups: [["Development", ["dev_mode"]]] },
@@ -1420,7 +1426,7 @@ function logPanel() {
 const systemNotices = (s, sys) => [
   sys && sys.cpu && sys.cpu.notice ? h("div", { class: "st bad", style: "padding:10px 12px" }, sys.cpu.notice) : null,
   sys && !sys.libvmaf ? h("div", { class: "st bad", style: "padding:10px 12px" }, "ffmpeg was built without libvmaf. Quality measurement will fail.") : null,
-  sys && s.hw_decode && sys.gpu_decode && sys.gpu_decode.applicable && !(sys.gpu_decode.available && sys.gpu_decode.measure) ? h("div", { class: "st bad", style: "padding:10px 12px" }, `GPU decoding is on but ${sys.gpu_decode.available ? "only encodes use it" : "the CPU decoder is in use"}: ${sys.gpu_decode.detail}.`) : null,
+  sys && sys.gpu_decode && sys.gpu_decode.applicable && !(sys.gpu_decode.available && sys.gpu_decode.measure) ? h("div", { class: "st bad", style: "padding:10px 12px" }, `The GPU decoder did not pass its self-test, so ${sys.gpu_decode.available ? "only encodes use it" : "the CPU decoder is in use"}: ${sys.gpu_decode.detail}.`) : null,
   sys && sys.audio_metric === false ? h("div", { class: "st bad", style: "padding:10px 12px" }, "The audio quality metric (Zimtohrli) is not installed. Audio is copied instead of re-encoded to Opus.") : null].filter(Boolean);
 
 // Draw the settings page again although a field of it has the cursor, and put the cursor back.

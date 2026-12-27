@@ -67,6 +67,6 @@ def test_the_page_shows_the_settings_used_and_names_the_first_choice():
     assert "last.config === first.config && String(last.q) === String(first.q)) return null" in reader
     assert "if (d.used) return d.used;" in reader
     assert "(d.search || []).filter((s) => s.config === last.config)" in reader, "a record from before 0.13.1: its samples are looked up"
-    shown = PAGE[PAGE.index('parts.push(h("h3", {}, "Chosen settings")'):PAGE.index('else if (stepNote || limitNote)')]
+    shown = PAGE[PAGE.index('parts.push(h("h3", {}, "Settings used"), kv('):PAGE.index('else if (limitNote)')]   # the section's name since 0.14.0
     assert '["Configuration", used.config]' in shown and "`${used.q} (attempt ${used.attempt})`" in shown
     assert "The search's first choice was ${first.config} at q ${first.q}" in shown and "if (used !== first)" in shown

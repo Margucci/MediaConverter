@@ -1784,7 +1784,8 @@ class Pipeline:
         """Record what a full test encode achieved, then discard the output, or keep it when the test is from an import list."""
         saving = 100 * (1 - out_size / info.size)
         self.detail["result"] = {"encoder": cand.encoder, "config": cand.label, "q": whole(q),
-                                 "vmaf_mean": round(score.mean, 2), "vmaf_p1": round(score.p1, 2), "saving_pct": round(saving, 1)}
+                                 "vmaf_mean": round(score.mean, 2), "vmaf_p1": round(score.p1, 2), "saving_pct": round(saving, 1),
+                                 "target": self.s.get("vmaf_target"), "floor": self.s.get("vmaf_floor")}
         dest, fate = "", "Output discarded"
         if self.keep:
             dest = self._destination()
@@ -2007,7 +2008,9 @@ class Pipeline:
         self.db.record_saving(dest, self.job["root"], info.size, out_size)
         self.detail["result"] = {"encoder": cand.encoder, "config": cand.label, "q": whole(q),
                                  "vmaf_mean": round(score.mean, 2), "vmaf_p1": round(score.p1, 2),
-                                 "saving_pct": round(100 * (1 - out_size / info.size), 1)}
+                                 "saving_pct": round(100 * (1 - out_size / info.size), 1),
+                                 # what the scores were held to, so the details can say so after the settings change
+                                 "target": self.s.get("vmaf_target"), "floor": self.s.get("vmaf_floor")}
         self.db.update_job(self.job["id"], status="done", progress=1, output_size=out_size, output_path=dest,
                            message=f"Verified, {100 * (1 - out_size / info.size):.0f}% smaller", detail=self.detail,
                            finished=time.time())

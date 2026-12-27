@@ -35,15 +35,19 @@ body{margin:0;background:var(--bg);color:var(--text);font:14px/1.45 "IBM Plex Sa
 .mono{font-family:"IBM Plex Mono",ui-monospace,monospace}
 .panel{background:var(--panel);border:1px solid var(--border);border-radius:3px}
 .label{font-size:12px;font-weight:600;letter-spacing:.8px;text-transform:uppercase;color:var(--muted)}
-.top{display:flex;flex-wrap:wrap;gap:14px;margin-bottom:14px}
-.brand{flex:0 1 auto;display:flex;align-items:center;gap:14px;padding:12px 16px}
-.brand h1{margin:0;font-size:22px;font-weight:700;letter-spacing:.9px;text-transform:uppercase;color:var(--strong)}
+/* The header is one line: the name with what is in work, the tabs, the account. Below 1100px the tabs take a line of
+   their own; on a phone they are one row that scrolls sideways. */
+.top{display:flex;flex-wrap:nowrap;gap:14px;margin-bottom:14px;align-items:stretch}
+.brand{flex:0 0 auto;display:flex;align-items:center;gap:14px;padding:12px 16px;min-width:0}
+.brand h1{margin:0;font-size:22px;font-weight:700;letter-spacing:.9px;text-transform:uppercase;color:var(--strong);white-space:nowrap}
 .tally{width:14px;height:14px;border-radius:50%;background:var(--border);flex:none}
 .tally.live{background:var(--tally);box-shadow:0 0 10px var(--tally)}
-.onair{font-size:13px;font-weight:600;letter-spacing:.6px;text-transform:uppercase;color:var(--muted)}
+.onair{font-size:13px;font-weight:600;letter-spacing:.6px;text-transform:uppercase;color:var(--muted);white-space:nowrap}
 .onair.live{color:var(--onair)}
-.nav{flex:1 1 480px;display:flex;flex-wrap:wrap;gap:6px;align-items:center;padding:8px}
-.nav a{padding:12px 11px;color:var(--sec);font-weight:600;letter-spacing:.6px;text-transform:uppercase;text-decoration:none;border-radius:2px}
+.nav{flex:1 1 auto;min-width:0;display:flex;flex-wrap:nowrap;gap:6px;align-items:center;padding:8px;overflow-x:auto;scrollbar-width:none}
+.nav::-webkit-scrollbar{display:none}
+.nav a{padding:12px 11px;color:var(--sec);font-weight:600;letter-spacing:.6px;text-transform:uppercase;text-decoration:none;border-radius:2px;white-space:nowrap}
+.nav a[hidden]{display:none}
 .nav a:hover{color:var(--strong)}
 .nav a.on{background:var(--accent);color:var(--on-accent);font-weight:700}
 main{display:flex;flex-direction:column;gap:14px}
@@ -203,10 +207,11 @@ table.facts th{width:180px;text-align:left;vertical-align:top;white-space:nowrap
 .checks.one{grid-template-columns:1fr}
 
 /* sign-in and accounts */
-.account{flex:0 1 auto;display:flex;align-items:center;gap:10px;padding:8px 14px}
+.account{flex:0 0 auto;display:flex;align-items:center;gap:12px;padding:8px 12px 8px 16px}
 .account[hidden]{display:none}
 .account .who{display:flex;flex-direction:column;line-height:1.25}
-.account .who b{color:var(--strong);font-weight:600;overflow-wrap:anywhere}
+.account .who b{color:var(--strong);font-weight:600;max-width:160px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.account .menuwrap>button{min-height:40px}
 body.signed-out .nav{display:none}
 .signin{max-width:440px;width:100%;margin:6vh auto 0}
 .signin .form{grid-template-columns:1fr}
@@ -441,3 +446,102 @@ button.danger:hover{border-color:var(--bad);color:var(--bad);filter:brightness(1
 .locbar{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;min-width:0}
 .locbar select{min-width:220px;max-width:100%}
 .notice .actions button{min-height:30px}
+
+/* ---- 0.14.0: six tabs, one-line header, compact cards, one action bar ---- */
+@media (max-width:1280px){.brand h1{font-size:19px}.nav a{padding:12px 9px}.brand{gap:10px;padding:12px}}
+@media (max-width:1100px){.top{flex-wrap:wrap}.brand{flex:1 1 0;overflow:hidden}.onair{overflow:hidden;text-overflow:ellipsis}.nav{order:3;flex:1 1 100%}}
+@media (max-width:640px){
+  .top{gap:8px;margin-bottom:10px}
+  .brand{padding:8px 10px;gap:7px}.brand h1{font-size:14px;letter-spacing:.2px}.onair{font-size:11px;letter-spacing:.3px}.tally{width:10px;height:10px}
+  .account{padding:4px 6px;gap:8px}.account .who{display:none}.account .menuwrap>button{padding:0 8px;min-height:36px}
+  .nav{padding:4px}.nav a{padding:10px 9px;font-size:13px}
+}
+/* A button with a list of actions under it. The list is placed by script (fixed), so no scrolling box cuts it off. */
+.menuwrap{position:relative;display:inline-flex}
+.menu{position:fixed;z-index:30;min-width:190px;max-width:min(360px,92vw);padding:6px;display:flex;flex-direction:column;gap:2px;background:var(--panel);border:1px solid var(--border);border-radius:3px;box-shadow:0 8px 24px rgba(0,0,0,.45)}
+.menu[hidden]{display:none}
+.menu .menuitem{display:flex;align-items:center;justify-content:flex-start;width:100%;min-height:40px;padding:0 12px;border:0;border-radius:2px;background:none;color:var(--text);font:600 13px "IBM Plex Sans",sans-serif;letter-spacing:.3px;text-transform:none;text-align:left;text-decoration:none;white-space:normal;cursor:pointer}
+.menu .menuitem:hover,.menu .menuitem:focus-visible{background:var(--idle);color:var(--strong)}
+.menu .menuitem:disabled{opacity:.45;cursor:default;background:none}
+.menuwrap.narrow{display:none}
+/* Queue: a file in work is two lines */
+.worklist{flex:3 1 560px;min-width:0;display:flex;flex-direction:column;gap:14px}
+.strip{padding:12px 18px;gap:10px}
+.strip .line{display:flex;align-items:center;gap:14px;min-width:0}
+.strip .ch{flex:none;white-space:nowrap}
+.strip .file{flex:1 1 0;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.strip .stages{display:flex;gap:4px;flex:none}
+.strip .stage{padding:6px 9px;font-size:11px}
+.strip .codec{flex:none;text-align:right;white-space:nowrap}
+.strip .pct{flex:none;width:92px;font-size:40px;font-weight:700;color:var(--accent);line-height:1}
+.strip .pct small{font-size:18px}
+.strip .bars{flex:1 1 0;min-width:0;display:flex;flex-direction:column;gap:6px}
+.strip .seg{height:14px}
+.strip .bars .msg{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.strip .actions{flex:none;flex-wrap:nowrap}
+.strip.idle .empty{padding:14px 12px}
+.strip.held .pct{color:var(--warn)}
+.side{flex:1 1 300px}
+/* Rundown */
+table.rundown td.folder{max-width:320px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.rowacts{justify-content:flex-end;flex-wrap:nowrap}
+button.iconbtn{width:36px;padding:0;display:inline-flex;align-items:center;justify-content:center}
+.st.notice{display:block;padding:12px 16px;border:1px solid var(--border);border-left-width:4px;border-radius:3px;background:var(--panel);white-space:normal;text-transform:none;letter-spacing:0;font-weight:400;font-size:14px;color:var(--text)}
+.st.notice.bad{border-left-color:var(--bad)}.st.notice.skip{border-left-color:var(--warn)}.st.notice.ok{border-left-color:var(--ok)}.st.notice.update{border-left-color:var(--accent)}
+.st.notice.update.ok{border-left-color:var(--ok)}.st.notice.update.skip{border-left-color:var(--warn)}
+.st.notice b{color:var(--strong)}
+.st.notice .msg{margin-top:6px}
+.st.notice>button{margin:0 0 0 8px;vertical-align:middle}
+.st.notice details.more{margin:8px 18px 0 0;display:inline-block;vertical-align:top}
+.st.notice details.more[open]{display:block}
+.st.notice .more p,.changes li{font-size:13px;color:var(--text)}
+.changes{margin-top:8px;font-size:13px}
+ol.steps{margin:8px 0 0;padding-left:22px;font-size:13px;color:var(--text)}
+ol.steps li{margin:4px 0}
+/* Library: the three views, the action bar, the watch mark */
+.libviews{display:flex;gap:6px;flex-wrap:wrap}
+.libviews a{display:inline-flex;align-items:center;min-height:40px;padding:0 14px;border:2px solid var(--border);border-radius:2px;color:var(--sec);font-weight:700;font-size:13px;letter-spacing:.6px;text-transform:uppercase;text-decoration:none;white-space:nowrap}
+main .libviews a:not(.btn-link){color:var(--sec)}
+main .libviews a.on:not(.btn-link),.libviews a.on{background:var(--accent);border-color:var(--accent);color:var(--on-accent)}
+.libactions{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px 16px;padding:10px 12px;margin:0 0 10px;border-top:1px solid var(--line);border-bottom:1px solid var(--line)}
+.watchmark{margin-left:10px;color:var(--ok);font:600 12px "IBM Plex Sans",sans-serif;letter-spacing:.6px;text-transform:uppercase}
+.tag.watched{margin:0 0 0 10px;border-color:var(--ok);color:var(--ok)}
+.fviews{padding:12px 16px 0}
+/* Details: the result first, the technical parts folded */
+.figs{display:grid;grid-template-columns:minmax(0,1.5fr) minmax(0,1fr) minmax(0,1fr) minmax(0,1.3fr);gap:14px;margin-top:14px}
+.fig{border-top:2px solid var(--border);padding-top:8px;display:flex;flex-direction:column;gap:2px;min-width:0}
+.fig b{font-weight:400;font-size:17px;color:var(--strong);overflow-wrap:anywhere}
+.fig b.ok{color:var(--ok)}
+.reason{margin-top:14px;padding:12px 14px;border:1px solid var(--border);border-left:4px solid var(--warn);border-radius:2px;color:var(--strong);overflow-wrap:anywhere}
+.reason.bad{border-left-color:var(--bad)}
+.reason .label{display:block;margin-bottom:4px}
+.outpath{margin-top:8px}
+.dtech{margin-top:20px;padding-bottom:8px}
+details.dfold{padding:0 2px}
+details.dfold>summary{display:flex;align-items:center;gap:12px;list-style:none;padding:12px 0;font-size:13px;font-weight:600;letter-spacing:.8px}
+details.dfold>summary::-webkit-details-marker{display:none}
+details.dfold>summary::before{content:"▸";color:var(--accent);flex:none}
+details.dfold[open]>summary::before{content:"▾"}
+details.dfold .ftitle{color:var(--sec);flex:none}
+details.dfold .fsum{margin-left:auto;text-transform:none;letter-spacing:0;font-weight:400;color:var(--sec);text-align:right;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+details.dfold .fbody{display:flex;flex-direction:column;gap:6px}
+.issuesintro details.more{display:inline-block;vertical-align:top}
+.issuesintro details.more[open]{display:block;margin-top:4px}
+.setmenu .mk{opacity:.9}
+@media (max-width:640px){
+  .strip{padding:10px 12px}
+  .strip .line{gap:8px}
+  .strip .stage:not(.now){display:none}
+  .strip .codec{display:none}
+  .strip .pct{width:64px;font-size:30px}.strip .pct small{font-size:14px}
+  .actions.wide{display:none}
+  .menuwrap.narrow{display:inline-flex}
+  .menuwrap.narrow>button{min-height:40px;min-width:44px;padding:0 10px;font-size:18px;letter-spacing:0}
+  table.rundown{min-width:0}
+  table.rundown th:nth-child(1),table.rundown td:nth-child(1),table.rundown th:nth-child(3),table.rundown td:nth-child(3){display:none}
+  table.rundown td.name{max-width:46vw}
+  .figs{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .libviews a{min-height:36px;padding:0 10px;font-size:12px}
+  details.dfold>summary{flex-wrap:wrap}
+  details.dfold .fsum{flex:1 1 100%;margin-left:20px;text-align:left;white-space:normal}
+}

@@ -2,6 +2,11 @@
 /* Video Converter web UI. No build step, no dependencies.
    All text from the server (file names, messages) is set through textContent. */
 
+// Two layouts are installed for a while: this one, and the layout of 0.13.2 under /classic/ (web/classic). The
+// choice is made in Settings > General and remembered in this browser.
+const LAYOUT_KEY = "vc-layout";
+if (localStorage.getItem(LAYOUT_KEY) === "classic") location.replace("/classic/" + location.hash);
+
 const $ = (sel) => document.querySelector(sel);
 const main = $("#main");
 const state = { me: null, view: "queue", status: null, jobs: [], jobsTotal: 0, jobsAll: 0, pageAt: { queue: 0, history: 0 },
@@ -58,6 +63,47 @@ function toast(text) {
   toast.timer = setTimeout(() => t.classList.remove("show"), 3500);
 }
 const guard = (fn) => async (...a) => { try { await fn(...a); } catch (e) { toast(e.message); } };
+
+// A button that opens a short list of actions under it. One list is open at a time; a click elsewhere, Escape
+// or a choice closes it. While a list inside the page is open the page is not drawn again under it (see render()).
+let openMenu = null;
+function closeMenu() {
+  if (!openMenu) return;
+  openMenu.box.hidden = true;
+  openMenu.btn.setAttribute("aria-expanded", "false");
+  openMenu = null;
+}
+document.addEventListener("click", (e) => { if (openMenu && !openMenu.root.contains(e.target)) closeMenu(); });
+// The list stands still on the screen, so it is closed once its button has moved away from under it.
+window.addEventListener("scroll", () => { if (openMenu && Math.abs(openMenu.btn.getBoundingClientRect().top - openMenu.top) > 2) closeMenu(); }, true);
+window.addEventListener("resize", () => closeMenu());
+document.addEventListener("keydown", (e) => { if (e.key === "Escape" && openMenu) { const btn = openMenu.btn; closeMenu(); btn.focus(); e.stopPropagation(); } });
+// items: buttons or links made with h(); one this role cannot use is a comment node and is left out. No item, no button.
+function menuButton(label, items, attrs = {}) {
+  const real = items.flat().filter((n) => n && n.nodeType === 1);
+  if (!real.length) return null;
+  for (const item of real) { item.setAttribute("role", "menuitem"); item.classList.add("menuitem"); }
+  const box = h("div", { class: "menu" + (attrs.left ? " left" : ""), role: "menu", hidden: "" }, real);
+  const btn = h("button", { type: "button", id: attrs.id || null, class: attrs.class || "quiet small", "aria-haspopup": "menu", "aria-expanded": "false",
+    "aria-label": attrs.label || null, title: attrs.title || attrs.label || null }, label);
+  const root = h("span", { class: "menuwrap" + (attrs.wrap ? " " + attrs.wrap : "") }, btn, box);
+  btn.addEventListener("click", (e) => {
+    e.stopPropagation();
+    const was = openMenu && openMenu.root === root;
+    closeMenu();
+    if (was) return;
+    box.hidden = false;
+    btn.setAttribute("aria-expanded", "true");
+    openMenu = { root, box, btn, top: btn.getBoundingClientRect().top };
+    // Placed against the window, under the button and inside the screen, so a scrolling table or the dialog cannot cut it off.
+    const at = btn.getBoundingClientRect(), w = box.offsetWidth, hgt = box.offsetHeight;
+    const left = attrs.left ? at.left : at.right - w;
+    box.style.left = `${Math.max(8, Math.min(window.innerWidth - w - 8, left))}px`;
+    box.style.top = `${at.bottom + hgt + 8 > window.innerHeight && at.top - hgt - 4 > 0 ? at.top - hgt - 4 : at.bottom + 4}px`;
+  });
+  box.addEventListener("click", (e) => { e.stopPropagation(); closeMenu(); });   // an item's own handler has run by now
+  return root;
+}
 
 const tile = (label, value, note) => h("div", { class: "stat" }, h("span", { class: "label" }, label), h("b", {}, value), note ? h("span", { class: "msg" }, note) : null);
 
@@ -123,7 +169,8 @@ function conversion(job, settings) {
 function qualityText(job) {
   const d = job.detail;
   if (job.kind === "check") return "";
-  if (d.result) return `VMAF ${d.result.vmaf_mean.toFixed(1)}`;
+  if (d.result && d.result.video === "copied") return "video copied";
+  if (d.result) return typeof d.result.vmaf_mean === "number" ? `VMAF ${d.result.vmaf_mean.toFixed(1)}` : "";
   if (d.prediction) return `est. ${d.prediction.sample_vmaf.toFixed(1)}`;
   return "pending";
 }
@@ -134,22 +181,26 @@ const gated = () => !state.me || state.me.must_change || state.me.needs_username
 // ---------- header ----------
 const devMode = () => !!(state.status && state.status.settings.dev_mode);
 
+// What the update notice and "Prepare for update" say, from the status answer.
+const updateState = () => (state.status && state.status.update) || { notice: null, preparing: null, image: "" };
+
 function renderHeader() {
   const st = state.status;
   // Files being worked on. Files that only stand in line for the encoder or for verification are not counted.
   const running = st ? st.active.filter(Boolean) : [];
   const active = running.filter((j) => !j.detail.waiting).length || running.length;
   const paused = st && st.settings.paused;
+  const preparing = st ? updateState().preparing : null;
   const on = $("#onair");
   // Files whose work was frozen with their own Pause button. When that is every file at work, nothing is live.
   const held = st ? running.filter((j) => !j.detail.waiting && (st.paused || []).includes(j.id)).length : 0;
   const allHeld = active > 0 && held === active;
   $("#tally").classList.toggle("live", active > 0 && !allHeld);
   on.classList.toggle("live", active > 0 && !allHeld);
-  on.textContent = allHeld ? `${held} file${held > 1 ? "s" : ""} paused`
-    : active ? `${active} encode${active > 1 ? "s" : ""}${held ? `, ${held} paused` : ""}` : paused ? "Paused" : "Standby";
+  const work = allHeld ? `${held} file${held > 1 ? "s" : ""} paused` : active ? `${active} in work${held ? `, ${held} paused` : ""}` : "";
+  on.textContent = preparing ? (preparing.ready ? "Safe to update" : `Preparing for update · ${work || "finishing"}`) : work || (paused ? "Paused" : "Standby");
   document.querySelectorAll(".nav a").forEach((a) => {
-    const current = a.dataset.view === state.view || (state.view === "files" && a.dataset.view === "stats");   // the file list belongs to Statistics
+    const current = a.dataset.view === state.view || (state.view === "files" && a.dataset.view === "library");   // the list of all files is a view of the Library
     a.classList.toggle("on", current);
     if (current) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current");
   });
@@ -164,10 +215,12 @@ function renderHeader() {
   account.hidden = !state.me;
   if (state.me && account.dataset.who !== `${state.me.username}/${state.me.role}/${gated()}`) {
     account.dataset.who = `${state.me.username}/${state.me.role}/${gated()}`;
+    // Password and Sign out share one menu, so the header stays one line.
     account.replaceChildren(...[
       h("span", { class: "who" }, h("b", {}, state.me.username), h("span", { class: "msg" }, ROLE_NAME[state.me.role] || state.me.role)),
-      gated() ? null : h("button", { class: "quiet small", onclick: () => passwordDialog() }, "Password"),
-      h("button", { class: "quiet small", onclick: guard(signOut) }, "Sign out")].filter(Boolean));
+      menuButton("Account ▾", [
+        gated() ? null : h("button", { type: "button", id: "account-password", onclick: () => passwordDialog() }, "Password"),
+        h("button", { type: "button", id: "account-signout", onclick: guard(signOut) }, "Sign out")], { id: "account-menu", class: "quiet small" })].filter(Boolean));
   }
   const theme = st ? st.settings.theme : "system";
   if (theme === "system") document.documentElement.removeAttribute("data-theme");
@@ -175,6 +228,9 @@ function renderHeader() {
 }
 
 // ---------- queue view ----------
+// A file in work: two lines. The first names the channel, the file, the five steps and the codec; the second has the
+// percent, the bar, one line of what is happening (with speed, time left and the predicted saving) and the buttons.
+// On a phone only the current step is shown and the buttons sit behind one menu button.
 function programPanel(job, n, settings, paused) {
   const idx = STAGES.indexOf(job.status);
   const d = job.detail;
@@ -182,38 +238,35 @@ function programPanel(job, n, settings, paused) {
   const src = d.source || {};
   const live = d.live || {};
   let eta = "";
-  if (paused) eta = "Paused";
-  else if ((job.status === "encoding" || job.status === "verifying") && live.speed > 0 && src.duration) {
+  if ((job.status === "encoding" || job.status === "verifying") && live.speed > 0 && src.duration) {
     eta = "ETA " + clock((src.duration * (1 - job.progress)) / live.speed);
   }
   const hold = (what) => guard(() => api(`/jobs/${job.id}/${what}`, "POST").then(refresh));
   const encoder = d.prediction ? d.prediction.encoder.replace("_", " ").toUpperCase() : "";
-  return h("section", { class: "panel program" + (paused ? " held" : "") },
-    h("div", { class: "between label" }, h("span", {}, `${job.kind === "test" ? "Test" : "Program"} · Channel ${n}`, paused ? h("span", { class: "heldtag" }, "Paused") : null),
-      h("span", { class: "accent" }, [codecName(job.options.codec || settings.codec) + " 10-bit", encoder].filter(Boolean).join(" · "))),
-    h("div", { class: "file mono" }, base(job.path)),
-    h("div", { class: "stages" }, STAGE_LABEL.map((name, i) => h("div", { class: "stage" + (i < idx ? " done" : i === idx ? " now" : "") }, name))),
-    h("div", { class: "meter" },
-      h("div", { class: "big mono" }, pct, h("small", {}, "%")),
+  const codec = job.kind === "check" ? "Health check" : [codecName(job.options.codec || settings.codec) + " 10-bit", encoder].filter(Boolean).join(" · ");
+  const note = [job.message, paused ? null : live.fps ? `${Math.round(live.fps)} fps` : null, paused ? null : eta || null,
+    d.prediction ? `predicted saving ${d.prediction.predicted_saving_pct}%` : null].filter(Boolean).join(" · ");
+  const buttons = (small) => [
+    paused
+      ? h("button", { need: "operator", type: "button", class: small, onclick: hold("resume") }, "Resume")
+      : h("button", { need: "operator", type: "button", class: "quiet " + small, onclick: hold("pause"), title: "Freeze this file's work where it is. Other files carry on." }, "Pause"),
+    h("button", { need: "operator", type: "button", class: "quiet " + small, onclick: guard(() => api(`/jobs/${job.id}/cancel`, "POST").then(refresh)) }, "Cancel"),
+    h("button", { type: "button", class: "quiet " + small, onclick: () => showJob(job.id) }, "Details")];
+  return h("section", { class: "panel program strip" + (paused ? " held" : "") },
+    h("div", { class: "line" },
+      h("span", { class: "label ch" }, `${job.kind === "test" ? "Test · " : ""}Channel ${n}`, paused ? h("span", { class: "heldtag" }, "Paused") : null),
+      h("span", { class: "file mono", title: job.path }, base(job.path)),
+      h("div", { class: "stages" }, STAGE_LABEL.map((name, i) => h("div", { class: "stage" + (i < idx ? " done" : i === idx ? " now" : "") }, name))),
+      h("span", { class: "label accent codec" }, codec)),
+    h("div", { class: "line" },
+      h("div", { class: "pct mono" }, pct, h("small", {}, "%")),
       h("div", { class: "bars" },
-        h("div", { class: "seg", role: "progressbar", "aria-valuenow": pct, "aria-valuemin": 0, "aria-valuemax": 100 }, h("i", { style: `width:${pct}%` })),
-        h("div", { class: "between mono", style: "font-size:13px" },
-          h("span", {}, positionText(job, src.duration)),
-          h("span", {}, eta)))),
-    h("div", { class: "msg" }, job.message),
+        h("div", { class: "seg", role: "progressbar", "aria-valuenow": pct, "aria-valuemin": 0, "aria-valuemax": 100, "aria-label": `${STAGE_LABEL[idx] || "Progress"} of ${base(job.path)}` }, h("i", { style: `width:${pct}%` })),
+        h("div", { class: "msg", title: note }, note)),
+      h("div", { class: "actions wide" }, buttons("small")),
+      menuButton("⋯", buttons(""), { wrap: "narrow", label: `Actions for ${base(job.path)}` })),
     paused ? h("div", { class: "msg heldnote" }, "This file is paused: its work is frozen where it stopped and carries on from there when resumed. It keeps its place, so files behind it at the same step wait. Restarting the app ends the pause and the file starts again.") : null,
-    warningLine(job),
-    h("div", { class: "stats" },
-      h("div", { class: "stat" }, h("span", { class: "label" }, "Speed"), h("b", {}, paused ? "paused" : live.fps ? `${Math.round(live.fps)} fps` : "n/a")),
-      h("div", { class: "stat" }, h("span", { class: "label" }, "Source"), h("b", {}, mbps(src.video_bitrate))),
-      h("div", { class: "stat" }, h("span", { class: "label" }, "Predicted saving"), h("b", {}, d.prediction ? `${d.prediction.predicted_saving_pct}%` : "n/a")),
-      h("div", { class: "stat" }, h("span", { class: "label" }, "Target"), h("b", {}, `VMAF ${settings.vmaf_target}`))),
-    h("div", { class: "actions" },
-      paused
-        ? h("button", { need: "operator", class: "small", onclick: hold("resume") }, "Resume")
-        : h("button", { need: "operator", class: "quiet small", onclick: hold("pause"), title: "Freeze this file's work where it is. Other files carry on." }, "Pause"),
-      h("button", { need: "operator", class: "quiet small", onclick: guard(() => api(`/jobs/${job.id}/cancel`, "POST").then(refresh)) }, "Cancel"),
-      h("button", { class: "quiet small", onclick: () => showJob(job.id) }, "Details")));
+    warningLine(job));
 }
 
 // Files that have been analyzed and wait for the encoder, and encoded files that wait to be verified.
@@ -343,8 +396,6 @@ function memoryPanel(sys) {
 function sidePanel(st) {
   const sys = st.system || { gpus: st.gpus, history: [], events: [] };
   const gpu = sys.gpus[0];
-  const counts = st.stats.counts;
-  const total = Object.values(counts).reduce((a, b) => a + b, 0);
   const range = state.sysRange || "2m";
   const history = range !== "2m" && state.sysHistory && state.sysHistory.range === range ? state.sysHistory
     : { range: "2m", seconds: 120, points: sys.history || [], events: sys.events || [] };
@@ -369,37 +420,86 @@ function sidePanel(st) {
     gpu ? null : h("div", { class: "msg" }, "No GPU telemetry. Load and VRAM are reported for NVIDIA cards (nvidia-smi) and AMD cards (sysfs). Intel does not expose them here."),
     shown.length ? h("div", { class: "ranges" }, h("span", { class: "msg" }, "History"),
       RANGES.map(([name, label]) => h("button", { class: name === range ? "solid small" : "quiet small", "aria-pressed": name === range ? "true" : "false", onclick: () => setRange(name) }, label))) : null,
-    ...(shown.length ? timeline(history, shown) : []),
-    h("div", { class: "recovered" },
-      h("span", { class: "label" }, "Space recovered"), h("b", {}, bytes(st.stats.saved_bytes)),
-      h("span", {}, `${(counts.done || 0).toLocaleString()} converted · ${(counts.skipped || 0).toLocaleString()} kept · ${(counts.failed || 0).toLocaleString()} failed · ${total.toLocaleString()} total`))];
+    ...(shown.length ? timeline(history, shown) : [])];
   const panel = h("aside", { class: "panel side" }, kids);
   requestAnimationFrame(() => {  // the chart is drawn in real pixels, so it follows the panel's width
+    // A panel that a later redraw has already replaced measures 0 wide: acting on it would redraw again, and two
+    // redraws within one frame would then chase each other without end.
+    if (!panel.isConnected) return;
     const box = panel.querySelector(".timelinebox");
     if (box && Math.abs(box.clientWidth - (state.chartW || 320)) > 3) { state.chartW = box.clientWidth; render(); }
   });
   return panel;
 }
 
-function jobTable(jobs, settings, history) {
-  if (!jobs.length) return h("div", { class: "empty" }, history ? "Nothing has finished yet." : "The queue is empty. Add files or folders to begin.");
-  const first = (state.pageAt[history ? "history" : "queue"] || 0) * state.pageSize;   // the number is the place in the whole list, not on the page
+// History's table. (The Queue page lists waiting files in its own table, rundownTable below.)
+function jobTable(jobs, settings) {
+  if (!jobs.length) return h("div", { class: "empty" }, "Nothing has finished yet.");
+  const first = (state.pageAt.history || 0) * state.pageSize;   // the number is the place in the whole list, not on the page
   const rows = jobs.map((job, i) => h("tr", { class: "click", onclick: () => showJob(job.id) },
     h("td", { class: "mono", style: "font-size:13px" }, pad(first + i + 1)),
     h("td", { class: "name" }, job.kind === "test" ? h("span", { class: "tag" }, "Test") : job.kind === "check" ? h("span", { class: "tag" }, "Check") : null, base(job.path)),
     h("td", {}, conversion(job, settings)),
     h("td", { class: "mono", style: "font-size:13px" }, qualityText(job)),
-    h("td", { class: "mono", style: "font-size:13px;white-space:nowrap" }, job.status === "done" && job.output_size ? `${bytes(job.source_size)} → ${bytes(job.output_size)}` : bytes(job.source_size),
-      job.status === "queued" && job.estimate !== null && job.estimate !== undefined && settings && settings.queue_order === "savings"
-        ? h("div", { class: "msg" }, job.facts && job.facts.skip ? "likely left untouched" : `expected saving ${bytes(job.estimate)}`) : null),
-    h("td", {}, statusCell(job), warningLine(job), history && (job.status !== "done" || job.kind === "check") ? h("div", { class: "msg", style: "max-width:340px" }, job.message) : null),
+    h("td", { class: "mono", style: "font-size:13px;white-space:nowrap" }, job.status === "done" && job.output_size ? `${bytes(job.source_size)} → ${bytes(job.output_size)}` : bytes(job.source_size)),
+    h("td", {}, statusCell(job), warningLine(job), job.status !== "done" || job.kind === "check" ? h("div", { class: "msg", style: "max-width:340px" }, job.message) : null),
     h("td", {}, h("div", { class: "actions" },
-      history
-        ? [h("button", { need: "operator", class: "quiet small", onclick: guard((e) => { e.stopPropagation(); return api(`/jobs/${job.id}/retry`, "POST").then(refresh); }) }, "Retry"),
-           h("button", { need: "operator", class: "quiet small", "aria-label": "Remove from history", onclick: guard((e) => { e.stopPropagation(); return api(`/jobs/${job.id}`, "DELETE").then(refresh); }) }, "Remove")]
-        : h("button", { need: "operator", class: "quiet small", onclick: guard((e) => { e.stopPropagation(); return api(`/jobs/${job.id}/cancel`, "POST").then(refresh); }) }, "Cancel")))));
+      h("button", { need: "operator", class: "quiet small", onclick: guard((e) => { e.stopPropagation(); return api(`/jobs/${job.id}/retry`, "POST").then(refresh); }) }, "Retry"),
+      h("button", { need: "operator", class: "quiet small", "aria-label": "Remove from history", onclick: guard((e) => { e.stopPropagation(); return api(`/jobs/${job.id}`, "DELETE").then(refresh); }) }, "Remove")))));
   return h("div", { class: "scroll" }, h("table", {},
     h("thead", {}, h("tr", {}, ["#", "File", "Conversion", "Quality", "Size", "Status", ""].map((t) => h("th", { scope: "col" }, t)))),
+    h("tbody", {}, rows)));
+}
+
+const icon = (d) => svg("svg", { "aria-hidden": "true", width: 16, height: 16, viewBox: "0 0 16 16", fill: "none", stroke: "currentColor", "stroke-width": 2 }, svg("path", { d }));
+const ICON_TOP = "M3 2.5h10M8 14V6M4.5 9.5 8 6l3.5 3.5", ICON_BOTTOM = "M3 13.5h10M8 2v8M4.5 6.5 8 10l3.5-3.5";
+// The folder a file lies in, without the location it belongs to: "TV / Night Train / Season 01".
+function folderOf(path) {
+  const dir = path.slice(0, path.lastIndexOf("/"));
+  const root = places().map((p) => p.path.replace(/\/$/, "")).filter((r) => dir === r || dir.startsWith(r + "/")).sort((a, b) => b.length - a.length)[0];
+  return (root === undefined ? dir : dir.slice(root.length)).split("/").filter(Boolean).join(" / ") || "/";
+}
+
+// The Rundown: the files that have not started, in the order they will be taken. Conversions and health checks stand
+// in the same line. Each row can be started on its own while the queue is paused, moved to the top or the bottom
+// of the line, and cancelled. On a phone the row's buttons sit behind one menu button.
+function rundownTable(jobs, st) {
+  if (!jobs.length) return h("div", { class: "empty" }, "No file is waiting. Add files or folders to begin.");
+  const settings = st.settings, preparing = updateState().preparing;
+  const first = (state.pageAt.queue || 0) * state.pageSize;
+  const act = (job, what, body, said) => guard(async (e) => {
+    e.stopPropagation();
+    await api(`/jobs/${job.id}/${what}`, "POST", body);
+    await refresh();
+    if (said) toast(said);
+  });
+  const rows = jobs.map((job, i) => {
+    const name = base(job.path);
+    const started = !!job.start_now;
+    // Start is offered only while the queue is paused: with the queue running every waiting file starts by itself.
+    const start = settings.paused && !preparing && !started
+      ? (cls) => h("button", { need: "operator", type: "button", class: cls, title: "Start this file although the queue is paused. The rest of the queue stays paused.",
+        onclick: act(job, "start", undefined, `${name} starts as soon as there is room. The rest of the queue stays paused.`) }, "Start") : () => null;
+    const move = (to, label, d, cls, text) => h("button", { need: "operator", type: "button", class: cls, "aria-label": `${label}: ${name}`, title: label,
+      disabled: job.id === (to === "top" ? state.jobsFirst : state.jobsLast), onclick: act(job, "move", { to }) }, text ? label : icon(d));
+    const cancel = (cls) => h("button", { need: "operator", type: "button", class: cls, onclick: act(job, "cancel") }, "Cancel");
+    return h("tr", { class: "click", "data-job": job.id, onclick: () => showJob(job.id) },
+      h("td", { class: "mono", style: "font-size:13px" }, pad(first + i + 1)),
+      h("td", { class: "name" }, job.kind === "test" ? h("span", { class: "tag" }, "Test") : job.kind === "check" ? h("span", { class: "tag", title: conversion(job, settings) }, "Check") : null, name),
+      h("td", { class: "msg folder" }, folderOf(job.path)),
+      h("td", { class: "mono", style: "font-size:13px;white-space:nowrap" }, bytes(job.source_size),
+        job.estimate !== null && job.estimate !== undefined && settings.queue_order === "savings"
+          ? h("div", { class: "msg" }, job.facts && job.facts.skip ? "likely left untouched" : `expected saving ${bytes(job.estimate)}`) : null),
+      h("td", {}, started ? h("span", { class: "st run" }, "▶ Starts next") : h("span", { class: "st wait" }, settings.paused ? "‖ Paused" : "○ Waiting")),
+      h("td", {},
+        h("div", { class: "actions wide rowacts" }, start("small"),
+          move("top", "Move to the top of the queue", ICON_TOP, "quiet small iconbtn"), move("bottom", "Move to the bottom of the queue", ICON_BOTTOM, "quiet small iconbtn"),
+          cancel("quiet small")),
+        menuButton("⋯", [start(""), move("top", "Move to the top of the queue", ICON_TOP, "", true), move("bottom", "Move to the bottom of the queue", ICON_BOTTOM, "", true), cancel(""),
+          h("button", { type: "button", onclick: (e) => { e.stopPropagation(); showJob(job.id); } }, "Details")], { wrap: "narrow", label: `Actions for ${name}` })));
+  });
+  return h("div", { class: "scroll" }, h("table", { class: "rundown" },
+    h("thead", {}, h("tr", {}, ["#", "File", "Folder", "Size", "Status", ""].map((t) => h("th", { scope: "col" }, t)))),
     h("tbody", {}, rows)));
 }
 
@@ -421,9 +521,46 @@ function queueNotices(st) {
     out.push(h("div", { class: "st bad notice", role: "alert" },
       h("b", {}, "The queue is on hold: low space. "),
       `${st.low_space.path} has ${bytes(st.low_space.free)} free, below your limit of ${bytes(st.low_space.limit)}. Files in work go on; no new file starts. The queue goes on by itself when there is room again. `,
-      h("a", { href: "#settings/storage" }, "Change the limit in Settings"), "."));
+      h("a", { href: "#settings/hardware" }, "Change the limit in Settings"), "."));
   }
   out.push(...locationNotices());
+  return [...updateNotices(st), ...out];
+}
+
+// "Prepare for update" as its button explains it, in one place for the Queue page and for Settings.
+const PREPARE_TEXT = "Finishes the files being worked on now and starts no new ones. When it's safe to update, you'll see a message here with the install steps. Nothing is installed automatically, and you can cancel at any time.";
+const prepareForUpdate = guard(async () => { await api("/update/prepare", "POST"); await refresh(); render(); toast("Preparing for update: no new file starts."); });
+const cancelPrepare = guard(async () => { await api("/update/cancel", "POST"); await refresh(); render(); toast("Cancelled. The queue goes on as it was."); });
+function installSteps(image) {
+  return h("ol", { class: "plain steps" },
+    h("li", {}, "Fetch the new image: ", h("span", { class: "mono" }, image || "ghcr.io/margucci/mediaconverter:latest"), "."),
+    h("li", {}, "Start the app again from it. On TrueNAS: open the app under Apps and choose Update, or Edit and Save to redeploy it. With Docker Compose: ", h("span", { class: "mono" }, "docker compose pull"), ", then ", h("span", { class: "mono" }, "docker compose up -d"), "."),
+    h("li", {}, "Reload this page. The start ends the preparation, and the queue goes on by itself unless you had paused it before."));
+}
+// What changed in the versions that are newer than the one running, from their Highlights.
+const whatChanged = (notice) => (notice.entries || []).map((e) => h("div", { class: "changes" },
+  h("b", { class: "mono" }, `${e.version}${e.date ? ` · ${e.date}` : ""}`), h("ul", { class: "plain" }, (e.highlights || []).map((line) => h("li", {}, line)))));
+// On the Queue page. The state of a preparation is shown to everyone, since the queue stands still for everyone; the
+// notice of a newer version and the buttons are for Admins.
+function updateNotices(st) {
+  const u = st.update || {}, out = [];
+  const p = u.preparing, n = u.notice;
+  if (p) {
+    out.push(h("div", { class: "st notice update " + (p.ready ? "ok" : "skip"), role: "status", id: "prepare-state" },
+      p.ready ? h("b", {}, "It is safe to update now. ") : h("b", {}, `Preparing for update: ${p.in_work} file${p.in_work === 1 ? "" : "s"} still in work. `),
+      p.ready ? "No file is in work and none starts. " : "No new file starts. This message changes when the last file has finished. ",
+      h("span", { class: "msg" }, `Turned on by ${p.by} at ${timeOfDay(p.at)}. `),
+      h("button", { need: "admin", type: "button", id: "prepare-cancel", class: "quiet small", onclick: cancelPrepare }, "Cancel"),
+      p.ready && can("admin") ? installSteps(u.image) : null));
+  }
+  if (n && can("admin")) {
+    out.push(h("div", { class: "st notice update", role: "status", id: "update-notice" },
+      h("b", {}, `Version ${n.latest} is available. `), h("span", { class: "plaintext" }, `This is version ${n.running}. Nothing is installed automatically. `),
+      p ? null : h("button", { type: "button", id: "prepare-go", class: "small", onclick: prepareForUpdate }, "Prepare for update"),
+      p ? null : h("div", { class: "msg", id: "prepare-explain" }, PREPARE_TEXT),
+      (n.entries || []).length ? h("details", { class: "more" }, h("summary", {}, "What changed"), whatChanged(n)) : null,
+      p && p.ready ? null : h("details", { class: "more" }, h("summary", {}, "Install steps"), installSteps(u.image))));
+  }
   return out;
 }
 
@@ -433,23 +570,25 @@ function viewQueue() {
   const active = st.active.filter(Boolean);
   // A file that is being worked on gets a panel. Files standing in line, for the encoder or to be verified, share one list.
   const working = active.filter((job) => !job.detail.waiting);
+  const preparing = updateState().preparing;
   const programs = working.length
     ? working.map((job, i) => programPanel(job, i + 1, st.settings, (st.paused || []).includes(job.id)))
-    : [h("section", { class: "panel program" }, h("div", { class: "label" }, "Program"),
-        h("div", { class: "empty" }, st.settings.paused ? "The queue is paused." : "No encode is running."))];
+    : [h("section", { class: "panel program strip idle" }, h("div", { class: "empty" },
+        preparing ? "No file is in work. None starts while the app is prepared for an update." : st.settings.paused ? "The queue is paused." : "No file is in work."))];
   const line = linePanel(active.filter((job) => job.detail.waiting));
   if (line) programs.push(line);
+  const waiting = state.jobsTotal;
   return [
     ...queueNotices(st),
-    h("div", { class: "row" }, h("div", { style: "flex:3 1 560px;min-width:0;display:flex;flex-direction:column;gap:14px" }, programs), sidePanel(st)),
+    h("div", { class: "row" }, h("div", { class: "worklist" }, programs), sidePanel(st)),
     h("section", { class: "panel block" },
       h("div", { class: "between" },
-        h("span", { class: "label" }, `Rundown · ${state.jobsTotal.toLocaleString()} item${state.jobsTotal === 1 ? "" : "s"}`),
+        h("span", { class: "label", id: "rundown-title" }, `Rundown · ${waiting.toLocaleString()} waiting`),
         h("div", { class: "actions" },
-          h("button", { need: "operator", class: "quiet", onclick: guard(() => api("/settings", "PUT", { paused: !st.settings.paused }).then(refresh)) }, st.settings.paused ? "Resume queue" : "Pause queue"),
+          h("button", { need: "operator", class: st.settings.paused ? "solid" : "quiet", onclick: guard(() => api("/settings", "PUT", { paused: !st.settings.paused }).then(refresh)) }, st.settings.paused ? "Resume queue" : "Pause queue"),
           h("button", { need: "operator", class: "quiet", onclick: guard(() => api("/jobs/clear?which=queued", "POST").then(refresh)) }, "Clear waiting"),
           h("button", { need: "operator", onclick: () => { location.hash = "library"; } }, "+ Add files or folders"))),
-      jobTable(state.jobs, st.settings, false), pager("queue")),
+      rundownTable(state.jobs, st), pager("queue")),
   ];
 }
 
@@ -459,12 +598,14 @@ function viewQueue() {
 const PAGE_SIZES = [10, 25, 50, 100, 150, 200];
 // History is narrowed and ordered by the server, over the whole list and not only the page on screen.
 const histQuery = () => `&name=${encodeURIComponent(state.hist.name.trim())}&status=${state.hist.status}&sort=${state.hist.sort}`;
-const jobsUrl = (view) => `/jobs?view=${view}&paged=1&limit=${state.pageSize}&offset=${(state.pageAt[view] || 0) * state.pageSize}${view === "history" ? histQuery() : ""}`;
+// The Queue page lists the files that have not started: the files in work have their cards above the list.
+const jobsUrl = (view) => `/jobs?view=${view === "queue" ? "waiting" : view}&paged=1&limit=${state.pageSize}&offset=${(state.pageAt[view] || 0) * state.pageSize}${view === "history" ? histQuery() : ""}`;
 async function loadJobs(view) {
   let found = await api(jobsUrl(view));
   const last = Math.max(0, Math.ceil(found.total / state.pageSize) - 1);
   if ((state.pageAt[view] || 0) > last) { state.pageAt[view] = last; found = await api(jobsUrl(view)); }   // the list got shorter
   state.jobs = found.items; state.jobsTotal = found.total; state.jobsAll = found.all === undefined ? found.total : found.all;
+  state.jobsFirst = found.first; state.jobsLast = found.last;   // the ends of the whole line: the first row cannot move up, the last not down
 }
 function pager(view) {
   const total = state.jobsTotal, size = state.pageSize, at = state.pageAt[view] || 0, pages = Math.max(1, Math.ceil(total / size));
@@ -474,7 +615,8 @@ function pager(view) {
   const first = at * size + 1, lastShown = Math.min(total, (at + 1) * size);
   return h("nav", { class: "pager", "aria-label": "Pages of this list" },
     h("span", { class: "msg" }, `${first.toLocaleString()} to ${lastShown.toLocaleString()} of ${total.toLocaleString()}`),
-    h("div", { class: "actions" },
+    // The page buttons only where there is more than one page; the page size can always be chosen.
+    pages < 2 ? null : h("div", { class: "actions" },
       btn("« First", "First page", 0, at === 0), btn("‹ Previous", "Previous page", at - 1, at === 0),
       h("span", { class: "mono", "aria-current": "page" }, `Page ${(at + 1).toLocaleString()} of ${pages.toLocaleString()}`),
       btn("Next ›", "Next page", at + 1, at >= pages - 1), btn("Last »", "Last page", pages - 1, at >= pages - 1)),
@@ -496,7 +638,7 @@ const histCount = () => (histFiltered() ? `History · ${state.jobsTotal.toLocale
 // general redraw leaves a page alone while a box on it holds the cursor (see render()).
 function historyList() {
   const st = state.status;
-  return [!state.jobs.length && histFiltered() ? h("div", { class: "empty" }, "No entry matches. Change the name or the status above.") : jobTable(state.jobs, st ? st.settings : null, true), pager("history")];
+  return [!state.jobs.length && histFiltered() ? h("div", { class: "empty" }, "No entry matches. Change the name or the status above.") : jobTable(state.jobs, st ? st.settings : null), pager("history")];
 }
 // Draws the list, the count and the "Show all" button in place. False when History is not on screen as a page.
 function histRedraw() {
@@ -766,7 +908,41 @@ const showJob = guard(async (id) => {
     $("#dialog").close(); toast("Back in line."); refresh();
   }) }, "Retry");
   const head = { title: base(job.path), mono: true, actions: [sideBySide, ...origActions, retry], note: [pairNote, origNote].filter(Boolean).join(" ") || null };
-  const parts = [head, h("div", { class: "msg" }, job.path), h("div", { style: "margin-top:8px" }, statusCell(job), " ", h("span", { class: "msg" }, job.message)), warningBox(d)].filter(Boolean);
+  // The window opens with the result: four figures for a converted file, the reason for a file that was kept or failed.
+  // Then the source and the settings used. Everything else is technical detail, folded, each with a one-line summary.
+  const secs = (n) => (n >= 90 ? `${(n / 60).toFixed(1)} min` : `${Math.round(n)} s`);
+  const mins = (n) => (n / 60 >= 10 ? Math.round(n / 60) : (n / 60).toFixed(1));
+  const finishedBadly = ["failed", "skipped", "cancelled"].includes(job.status);
+  const parts = [head, h("div", { class: "msg" }, job.path),
+    h("div", { style: "margin-top:8px" }, statusCell(job), " ", finishedBadly ? null : h("span", { class: "msg" }, job.message)), warningBox(d)].filter(Boolean);
+  const tm = d.timing || {}, res = d.result;
+  if (res) {
+    const copied = res.video === "copied";
+    const target = res.target !== undefined && res.target !== null ? res.target : null, floor = res.floor !== undefined && res.floor !== null ? res.floor : null;
+    const total = (tm.search_seconds || 0) + (tm.encode_seconds || 0) + (tm.verify_seconds || 0);
+    const split = [tm.search_seconds ? `search ${mins(tm.search_seconds)}` : null, tm.encode_seconds ? `encode ${mins(tm.encode_seconds)}` : null, tm.verify_seconds ? `verify ${mins(tm.verify_seconds)}` : null].filter(Boolean).join(" · ");
+    const fig = (label, value, note, cls) => h("div", { class: "fig" }, h("span", { class: "label" }, label), h("b", { class: "mono" + (cls ? " " + cls : "") }, value), note ? h("span", { class: "msg" }, note) : null);
+    const kept = job.kind === "test" && !job.output_path;
+    parts.push(h("div", { class: "figs", id: "result-figures" },
+      fig("Size", job.output_size ? `${bytes(job.source_size)} → ${bytes(job.output_size)}` : bytes(job.source_size), `${res.saving_pct}% smaller${kept ? ", output discarded (a test)" : ""}`, "ok"),
+      copied ? fig("Video", "copied", "not encoded again: only the audio saved space, so the picture is the source's, packet for packet")
+        : fig("VMAF mean", res.vmaf_mean, target !== null ? `target ${target}` : null),
+      copied ? fig("Audio", "converted", "checked track by track")
+        : fig("VMAF 1% low", res.vmaf_p1, floor !== null ? `floor ${floor}` : null),
+      fig("Time", total ? secs(total) : "n/a", split ? `${split} min` : null)));
+    if (res.a_conversion_would_have) parts.push(h("div", { class: "msg" }, `A conversion would have: ${res.a_conversion_would_have}`));
+    if (job.output_path) parts.push(h("div", { class: "msg outpath" }, "Output: ", h("span", { class: "mono" }, job.output_path)));
+  } else if (finishedBadly) {
+    const why = { failed: "Why it failed", skipped: "Why the original was kept", cancelled: "Cancelled" }[job.status];
+    parts.push(h("div", { class: "reason " + (job.status === "failed" ? "bad" : "kept"), id: "result-reason" }, h("span", { class: "label" }, why), h("div", {}, job.message || "No reason was recorded.")));
+  }
+  // Health checks: the report is the result, so it is shown open.
+  const healthNodes = (report) => {
+    const list = (name, items) => (items && items.length ? [h("div", { class: "label", style: "margin-top:8px" }, name),
+      h("div", { class: "checks one" }, items.map((e) => h("div", { class: name === "Minor notes" ? "ok" : "no" }, `${e.count > 1 ? `${e.count} × ` : ""}${e.message}${e.near !== null && e.near !== undefined ? ` (first near ${clock(e.near)})` : ""}`)))] : []);
+    return [h("div", { class: "msg" }, report.summary), ...list("Damaged data", report.damage), ...list("Timestamp faults", report.timestamps), ...list("Minor notes", report.notes)];
+  };
+  if (job.kind === "check" && d.health) parts.push(h("h3", {}, `File health · ${d.health.depth} check`), ...healthNodes(d.health));
   if (d.source) {
     parts.push(h("h3", {}, "Source"), kv([["Video", `${codecName(src.codec)} ${src.width}×${src.height} ${src.bit_depth}-bit`], ["Frame rate", src.fps], ["Video bitrate", (src.video_bitrate_stated ? `${mbps(src.video_bitrate)}, worked out from the file size (the file states ${mbps(src.video_bitrate_stated)}, more than it can hold)` : mbps(src.video_bitrate))
         + (src.video_bitrate_measured ? `; measured while the whole file was read: ${mbps(src.video_bitrate_measured)}` : "")],
@@ -775,57 +951,73 @@ const showJob = guard(async (id) => {
   }
   const stepNote = d.quality_step ? `steps of ${d.quality_step.step}: ${d.quality_step.test}` : "";
   const limitNote = d.rate_limit ? (d.rate_limit.measuring ? `${d.rate_limit.max_mbps} Mb/s, level chosen by the encoder (Test bench: high enough not to interfere)` : `${d.rate_limit.max_mbps} Mb/s, HEVC level ${d.rate_limit.level}`) : "";
-  if (d.prediction) {
+  if (d.video_copy && d.video_copy.used) parts.push(h("h3", {}, "Settings used"), h("div", { class: "msg" }, "The video was copied as it is and only the audio converted: encoding the video again was predicted to make it no smaller, while the audio saved enough on its own."));
+  else if (d.prediction) {
     // The settings that made the output. When a later attempt made it, these are that attempt's, and the search's first choice is named below them.
     const first = d.prediction, used = settingsUsed(job) || first;
     const size = (x) => (x.predicted_size ? bytes(x.predicted_size) : ""), saving = (x) => (x.predicted_saving_pct !== undefined && x.predicted_saving_pct !== null ? x.predicted_saving_pct + "%" : "");
-    parts.push(h("h3", {}, "Chosen settings"), kv([["Encoder", used.encoder || first.encoder], ["Configuration", used.config],
-      ["Quality parameter", used === first ? first.q : `${used.q} (attempt ${used.attempt})`], ["Quality steps", stepNote], ["Stated bitrate maximum", limitNote],
+    parts.push(h("h3", {}, "Settings used"), kv([["Encoder", used.encoder || first.encoder], ["Configuration", used.config],
+      ["Quality parameter", used === first ? first.q : `${used.q} (attempt ${used.attempt})`], ["Stated bitrate maximum", limitNote],
       ["Sample VMAF", used.sample_vmaf], ["Sample 1% low", used.sample_p1], ["Predicted size", size(used)], ["Predicted saving", saving(used)],
       ["Bitrate needed", d.bitrate_need ? `average ${d.bitrate_need.avg_mbps} Mb/s, highest second ${d.bitrate_need.peak_mbps} Mb/s (${d.bitrate_need.from})` : ""]]));
     if (used !== first) parts.push(h("div", { class: "msg", id: "first-choice" },
       `The search's first choice was ${first.config} at q ${first.q} (sample VMAF ${first.sample_vmaf}, 1% low ${first.sample_p1}, predicted ${size(first)}, ${saving(first)} saving). `
       + `The whole file missed the quality target at that setting, so the output was made on attempt ${used.attempt} with the settings above. Every attempt is listed under Encode attempts.`));
   }
-  else if (stepNote || limitNote) parts.push(h("h3", {}, "Encoder"), kv([["Quality steps", stepNote], ["Stated bitrate maximum", limitNote]]));
-  if (d.result) parts.push(h("h3", {}, "Result"), kv([["Output size", bytes(job.output_size)], ["Saving", d.result.saving_pct + "%"], ["VMAF mean", d.result.vmaf_mean], ["VMAF 1% low", d.result.vmaf_p1], ["Output", job.output_path || (job.kind === "test" ? "discarded (a test)" : "")],
-    ...(d.result.a_conversion_would_have ? [["A conversion would have", d.result.a_conversion_would_have]] : [])]));
-  const healthPart = (title, report) => {
-    const list = (name, items) => (items && items.length ? [h("div", { class: "label", style: "margin-top:8px" }, name),
-      h("div", { class: "checks one" }, items.map((e) => h("div", { class: name === "Minor notes" ? "ok" : "no" }, `${e.count > 1 ? `${e.count} × ` : ""}${e.message}${e.near !== null && e.near !== undefined ? ` (first near ${clock(e.near)})` : ""}`)))] : []);
-    parts.push(h("h3", {}, title), h("div", { class: "msg" }, report.summary),
-      ...list("Damaged data", report.damage), ...list("Timestamp faults", report.timestamps), ...list("Minor notes", report.notes));
-  };
-  if (d.decode) parts.push(h("h3", {}, "Decoding"), kv([["Encode", d.decode.encode], ["Quality measurement", d.decode.measure], ["Self-test", d.decode.self_test]]));
-  if (d.health) healthPart(`File health · ${d.health.depth} check`, d.health);
-  if (d.source_health) healthPart("Source health during conversion", d.source_health);
-  if (d.audio_offer) parts.push(h("h3", {}, "Audio"), h("div", { class: "msg" }, `Re-encoding the lossless audio would save about ${bytes(d.audio_estimate.transparent.saved_bytes)} (${d.audio_estimate.transparent.saved_pct}% of the file). Set Audio to Automatic in Settings and retry to apply it.`));
-  if (d.audio_note) parts.push(h("h3", {}, "Audio"), h("div", { class: "msg" }, d.audio_note));
-  if (d.blocked_tracks && d.blocked_tracks.length) parts.push(h("h3", {}, "Tracks an MKV file cannot hold"), h("div", { class: "checks one" },
-    d.blocked_tracks.map((b) => h("div", { class: "no" }, `${b.name}: ${b.reason}`))),
-    h("div", { class: "msg" }, d.dropped_tracks ? "Left out of the output, as chosen in Settings." : d.converted_tracks ? "Decoded and packed as FLAC, as chosen in Settings." : "The file was left as it is. Settings has a choice to convert such audio tracks or to leave such tracks out."));
-  if (d.margin_missed) parts.push(h("h3", {}, "Sample margin"), h("div", { class: "msg" }, `No setting reached the target plus the sample margin of ${d.margin_missed.margin}. ${d.margin_missed.config} at q ${d.margin_missed.q} reached the target itself on the samples (VMAF ${d.margin_missed.sample_vmaf}, 1% low ${d.margin_missed.sample_p1}), so the file was encoded and the whole-file check decided.`));
-  if (d.extra_samples) parts.push(h("h3", {}, "More samples before the encode"), h("div", { class: "msg" }, `A long file and a close call (${d.extra_samples.reason}), so ${d.extra_samples.samples} more samples were scored first.`),
-    h("div", { class: "checks one" }, (d.extra_samples.rounds || []).map((r) => h("div", { class: r.passed ? "ok" : "no" }, `q ${r.q}: VMAF ${r.vmaf}, 1% low ${r.p1}, ${r.passed ? "passed" : "missed"}`))));
-  if (d.checks) parts.push(h("h3", {}, "Verification"), h("div", { class: "checks" }, d.checks.map((c) => h("div", { class: c.ok ? "ok" : "no" }, `${c.name}: ${c.detail}`))));
+  else if (limitNote) parts.push(h("h3", {}, "Encoder"), kv([["Stated bitrate maximum", limitNote]]));
+
+  // Technical details: folded sections. "Open all" is remembered in this browser.
+  const folds = [];
+  const fold = (title, summary, nodes, open) => folds.push(h("details", { class: "fold dfold", open: open || localStorage.getItem("vc-details-open") === "1" ? "" : null },
+    h("summary", {}, h("span", { class: "ftitle" }, title), h("span", { class: "fsum" }, summary || "")), h("div", { class: "fbody" }, nodes)));
+  if (d.checks && d.checks.length) {
+    const failed = d.checks.filter((c) => !c.ok);
+    fold("Verification", failed.length ? `failed: ${failed.map((c) => c.name).join(", ")}` : `${d.checks.length} of ${d.checks.length} checks passed`,
+      [h("div", { class: "checks" }, d.checks.map((c) => h("div", { class: c.ok ? "ok" : "no" }, `${c.name}: ${c.detail}`)))], failed.length > 0);
+  }
+  if (d.video_copy && !d.video_copy.used) fold("Video copy", "tried and set aside; the file was encoded instead",
+    [h("div", { class: "msg" }, `Only the audio was predicted to save space, so the video was copied first. The copy did not pass its checks (${d.video_copy.why || "see below"}), so it was removed and the file encoded in the normal way.`),
+      h("div", { class: "checks" }, (d.video_copy.checks || []).map((c) => h("div", { class: c.ok ? "ok" : "no" }, `${c.name}: ${c.detail}`)))]);
   if (d.lowest_moments && d.lowest_moments.moments && d.lowest_moments.moments.length) {
     const low = d.lowest_moments;
-    parts.push(h("h3", {}, "Lowest-scoring moments"),
+    fold("Lowest-scoring moments", `${low.moments.length} frame${low.moments.length === 1 ? "" : "s"}: ${low.moments.slice(0, 2).map((m) => `${clock(m.seconds)} at ${m.vmaf.toFixed(1)}`).join(", ")}`, [
       h("div", { class: "msg" }, `The ${low.moments.length === 1 ? "lowest-scoring frame" : `${low.moments.length} lowest-scoring frames`} of ${low.of === "every frame" ? "the file (every frame was scored)" : low.of}, lowest first and at least ${low.apart_seconds || 10} seconds apart: where to look first when you check the output by eye. Times are from the start of the file.`),
-      h("div", { class: "checks one moments" }, low.moments.map((m) => h("div", {}, h("b", { class: "mono" }, clock(m.seconds)), ` VMAF ${m.vmaf.toFixed(1)} (frame ${m.frame.toLocaleString()})`))));
+      h("div", { class: "checks one moments" }, low.moments.map((m) => h("div", {}, h("b", { class: "mono" }, clock(m.seconds)), ` VMAF ${m.vmaf.toFixed(1)} (frame ${m.frame.toLocaleString()})`)))]);
   }
-  if (d.search && d.search.length) {
-    parts.push(h("h3", {}, "Quality search"), h("div", { class: "scroll" }, h("table", { style: "min-width:520px" },
-      h("thead", {}, h("tr", {}, ["Configuration", "Trials (q: VMAF mean / 1% low)", "Result"].map((t) => h("th", { scope: "col" }, t)))),
-      h("tbody", {}, d.search.map((s) => h("tr", {},
-        h("td", {}, `${s.encoder} · ${s.config}`),
-        h("td", { class: "mono", style: "font-size:12px" }, s.error ? (Array.isArray(s.error) ? s.error.join("\n") : String(s.error)) : (s.trials || []).map((t) => `${t.q}: ${t.vmaf}/${t.p1}${t.peak_mbps ? ` (peak ${t.peak_mbps} Mb/s)` : ""}`).join("   ")),
-        h("td", {}, s.error ? "encoder error" : s.no_saving ? "stopped: too large to save space" : s.ceiling && !s.reached_target ? "stopped: encoder at its bitrate ceiling" : s.reached_target ? `q ${s.q}, ${bytes(s.sample_bytes)}${s.ceiling ? " (search ended at a bitrate ceiling)" : ""}` : "target not reached")))))));
-    const method = (d.timing || {}).sample_method;
-    if (method) parts.push(h("div", { class: "msg" }, method === "combined" ? "Samples were encoded as one stream and scored while it was produced (one process per trial)." : `Each sample was encoded and scored on its own (one process per sample)${d.sampling_fallback ? `: ${d.sampling_fallback}` : ""}.`));
+  if ((d.search && d.search.length) || stepNote) {
+    const search = d.search || [], trials = search.reduce((a, x) => a + (x.trials || []).length, 0);
+    const method = tm.sample_method;
+    fold("Quality search", `${trials} trial${trials === 1 ? "" : "s"}${d.prediction ? `, chose q ${d.prediction.q}` : ""}`, [
+      stepNote ? h("div", { class: "msg" }, `Quality steps: ${stepNote}`) : null,
+      search.length ? h("div", { class: "scroll" }, h("table", { style: "min-width:520px" },
+        h("thead", {}, h("tr", {}, ["Configuration", "Trials (q: VMAF mean / 1% low)", "Result"].map((t) => h("th", { scope: "col" }, t)))),
+        h("tbody", {}, search.map((x) => h("tr", {},
+          h("td", {}, `${x.encoder} · ${x.config}`),
+          h("td", { class: "mono", style: "font-size:12px" }, x.error ? (Array.isArray(x.error) ? x.error.join("\n") : String(x.error)) : (x.trials || []).map((t) => `${t.q}: ${t.vmaf}/${t.p1}${t.peak_mbps ? ` (peak ${t.peak_mbps} Mb/s)` : ""}`).join("   ")),
+          h("td", {}, x.error ? "encoder error" : x.no_saving ? "stopped: too large to save space" : x.ceiling && !x.reached_target ? "stopped: encoder at its bitrate ceiling" : x.reached_target ? `q ${x.q}, ${bytes(x.sample_bytes)}${x.ceiling ? " (search ended at a bitrate ceiling)" : ""}` : "target not reached")))))) : null,
+      method ? h("div", { class: "msg" }, method === "combined" ? "Samples were encoded as one stream and scored while it was produced (one process per trial)." : `Each sample was encoded and scored on its own (one process per sample)${d.sampling_fallback ? `: ${d.sampling_fallback}` : ""}.`) : null,
+      d.samples_short && d.samples_short.length ? h("div", { class: "msg", id: "samples-short" }, `Samples that gave fewer pictures than they have packets, by their place in the file: ${d.samples_short.map((x) => `${clock(x.at)} (${x.scored} of ${x.packets})`).join(", ")}.`) : null,
+      d.margin_missed ? h("div", { class: "msg" }, `No setting reached the target plus the sample margin of ${d.margin_missed.margin}. ${d.margin_missed.config} at q ${d.margin_missed.q} reached the target itself on the samples (VMAF ${d.margin_missed.sample_vmaf}, 1% low ${d.margin_missed.sample_p1}), so the file was encoded and the whole-file check decided.`) : null,
+      d.extra_samples ? h("div", { class: "msg" }, `More samples before the encode: a long file and a close call (${d.extra_samples.reason}), so ${d.extra_samples.samples} more samples were scored first.`) : null,
+      d.extra_samples ? h("div", { class: "checks one" }, (d.extra_samples.rounds || []).map((r) => h("div", { class: r.passed ? "ok" : "no" }, `q ${r.q}: VMAF ${r.vmaf}, 1% low ${r.p1}, ${r.passed ? "passed" : "missed"}`))) : null]);
   }
+  const health = [job.kind !== "check" && d.health ? [`File health · ${d.health.depth} check`, d.health] : null, d.source_health ? ["Source health during conversion", d.source_health] : null].filter(Boolean);
+  if (health.length || d.decode) {
+    const verdicts = health.map(([, r]) => r.verdict ? healthName(r.verdict) : null).filter(Boolean);
+    fold("Source and file health", verdicts.length ? [...new Set(verdicts)].join(", ") : d.decode ? "how the file was decoded" : "", [
+      ...health.flatMap(([title, report]) => [h("div", { class: "label", style: "margin-top:6px" }, title), ...healthNodes(report)]),
+      d.decode ? h("div", { class: "label", style: "margin-top:10px" }, "Decoding") : null,
+      d.decode ? kv([["Encode", d.decode.encode], ["Quality measurement", d.decode.measure], ["Self-test", d.decode.self_test]]) : null]);
+  }
+  const audio = [];
+  if (d.audio_offer) audio.push(h("div", { class: "msg" }, `Re-encoding the lossless audio would save about ${bytes(d.audio_estimate.transparent.saved_bytes)} (${d.audio_estimate.transparent.saved_pct}% of the file). Set Audio to Automatic in Settings and retry to apply it.`));
+  if (d.audio_note) audio.push(h("div", { class: "msg" }, d.audio_note));
+  if (d.blocked_tracks && d.blocked_tracks.length) audio.push(h("div", { class: "label", style: "margin-top:6px" }, "Tracks an MKV file cannot hold"), h("div", { class: "checks one" },
+    d.blocked_tracks.map((b) => h("div", { class: "no" }, `${b.name}: ${b.reason}`))),
+    h("div", { class: "msg" }, d.dropped_tracks ? "Left out of the output, as chosen in Settings." : d.converted_tracks ? "Decoded and packed as FLAC, as chosen in Settings." : "The file was left as it is. Settings has a choice to convert such audio tracks or to leave such tracks out."));
+  if (audio.length) fold("Audio and tracks", d.audio_offer ? "a saving is possible" : d.blocked_tracks && d.blocked_tracks.length ? `${d.blocked_tracks.length} track${d.blocked_tracks.length === 1 ? "" : "s"} an MKV file cannot hold` : "a note", audio);
   if (d.timing) {
-    const tm = d.timing, secs = (n) => n >= 90 ? `${(n / 60).toFixed(1)} min` : `${Math.round(n)} s`, rows = [];
+    const rows = [];
     if (tm.search_seconds) {
       const enc = tm.search_encode_seconds, mea = tm.search_measure_seconds, known = enc + mea > 0;
       // With one process per trial the samples are encoded and measured at the same time, so there is no split to show.
@@ -837,26 +1029,36 @@ const showJob = guard(async (id) => {
     if (tm.encode_seconds) rows.push(["Encode", secs(tm.encode_seconds) + (tm.encode_fps ? ` at ${tm.encode_fps} fps` : "")]);
     if (tm.verify_wait_seconds) rows.push(["Waiting to be verified", secs(tm.verify_wait_seconds)]);
     if (tm.verify_seconds) rows.push(["Verification", secs(tm.verify_seconds) + (tm.score_seconds ? `, of which ${secs(tm.score_seconds)} scoring the picture` : "")]);
-    if (rows.length) parts.push(h("h3", {}, "Time"), kv(rows));
     // Every step with when it ran and how busy the whole machine was meanwhile (steps of other files overlap).
     const steps = tm.steps || [], stepName = { search: "Quality search", audio_check: "Audio check", extra_samples: "More samples", encode: "Encode", score: "Quality scoring" };
     const pct = (v) => (v === null || v === undefined ? "" : `${Math.round(v)}%`);
-    if (steps.length) parts.push(h("h3", {}, "Steps and machine load"), h("div", { class: "scroll" }, h("table", { style: "min-width:560px" },
-      h("thead", {}, h("tr", {}, ["Step", "Started", "Took", "CPU", "GPU encoder", "GPU decoder"].map((x) => h("th", { scope: "col" }, x)))),
-      h("tbody", {}, steps.map((x) => h("tr", {},
-        h("td", {}, (stepName[x.step] || x.step) + (x.attempt > 1 ? `, attempt ${x.attempt}` : "") + (x.frames ? `, ${x.frames}` : "") + (x.when ? `, ${x.when}` : "")),
-        h("td", { class: "mono" }, timeOfDay(x.start, true)), h("td", { class: "mono" }, secs(x.seconds)),
-        h("td", { class: "mono" }, pct(x.cpu_pct)), h("td", { class: "mono" }, pct(x.gpu_encoder_pct)), h("td", { class: "mono" }, pct(x.gpu_decoder_pct))))))),
-      h("div", { class: "msg" }, "Load is the whole machine's average while the step ran, including other files being worked on at the same time."));
+    if (rows.length || steps.length) fold("Time, steps and machine load", `${steps.length} step${steps.length === 1 ? "" : "s"}`, [
+      rows.length ? kv(rows) : null,
+      steps.length ? h("div", { class: "scroll", style: "margin-top:8px" }, h("table", { style: "min-width:560px" },
+        h("thead", {}, h("tr", {}, ["Step", "Started", "Took", "CPU", "GPU encoder", "GPU decoder"].map((x) => h("th", { scope: "col" }, x)))),
+        h("tbody", {}, steps.map((x) => h("tr", {},
+          h("td", {}, (stepName[x.step] || x.step) + (x.attempt > 1 ? `, attempt ${x.attempt}` : "") + (x.frames ? `, ${x.frames}` : "") + (x.when ? `, ${x.when}` : "")),
+          h("td", { class: "mono" }, timeOfDay(x.start, true)), h("td", { class: "mono" }, secs(x.seconds)),
+          h("td", { class: "mono" }, pct(x.cpu_pct)), h("td", { class: "mono" }, pct(x.gpu_encoder_pct)), h("td", { class: "mono" }, pct(x.gpu_decoder_pct))))))) : null,
+      steps.length ? h("div", { class: "msg" }, "Load is the whole machine's average while the step ran, including other files being worked on at the same time.") : null]);
   }
-  const secs2 = (n) => (n >= 90 ? `${(n / 60).toFixed(1)} min` : `${Math.round(n)} s`);
   if (d.attempts && d.attempts.length) {
     const last = d.attempts[d.attempts.length - 1];
-    if (last.bitrate && last.bitrate.avg_mbps) parts.push(h("h3", {}, "Output bitrate"), kv([["Video, average", `${last.bitrate.avg_mbps} Mb/s`], ["Video, highest second", `${last.bitrate.peak_mbps} Mb/s`], ["Stated maximum", limitNote]]));
+    if (last.bitrate && last.bitrate.avg_mbps) fold("Output bitrate", `average ${last.bitrate.avg_mbps} Mb/s`, [kv([["Video, average", `${last.bitrate.avg_mbps} Mb/s`], ["Video, highest second", `${last.bitrate.peak_mbps} Mb/s`], ["Stated maximum", limitNote]])]);
   }
-  if (d.attempts && d.attempts.length > 1) parts.push(h("h3", {}, "Encode attempts"), h("div", { class: "checks one" }, d.attempts.map((a, i) => h("div", { class: i === d.attempts.length - 1 && job.status === "done" ? "ok" : "no" },
-    `${a.config}, q ${a.q}: ${bytes(a.size)}${a.vmaf ? `, VMAF ${a.vmaf.mean} / 1% low ${a.vmaf.p1}` : ""}${a.encode_seconds ? `, encode ${secs2(a.encode_seconds)}, verification ${secs2(a.verify_seconds)}` : ""}${a.then ? `. ${a.then}` : ""}`))));
-  if (d.error_output) parts.push(h("h3", {}, "Encoder output"), h("pre", {}, d.error_output));
+  if (d.attempts && d.attempts.length > 1) fold("Encode attempts", `${d.attempts.length} attempts`, [h("div", { class: "checks one" }, d.attempts.map((a, i) => h("div", { class: i === d.attempts.length - 1 && job.status === "done" ? "ok" : "no" },
+    `${a.config}, q ${a.q}: ${bytes(a.size)}${a.vmaf ? `, VMAF ${a.vmaf.mean} / 1% low ${a.vmaf.p1}` : ""}${a.encode_seconds ? `, encode ${secs(a.encode_seconds)}, verification ${secs(a.verify_seconds)}` : ""}${a.then ? `. ${a.then}` : ""}`)))]);
+  if (d.error_output) fold("Encoder output", "what the encoder printed", [h("pre", {}, d.error_output)], job.status === "failed");
+  if (folds.length) {
+    const allOpen = () => localStorage.getItem("vc-details-open") === "1";
+    const toggle = h("button", { type: "button", class: "quiet small", id: "open-all", "aria-pressed": allOpen() ? "true" : "false", onclick: () => {
+      const open = !allOpen();
+      localStorage.setItem("vc-details-open", open ? "1" : "0");
+      folds.forEach((f) => { f.open = open; });
+      toggle.textContent = open ? "Close all" : "Open all"; toggle.setAttribute("aria-pressed", open ? "true" : "false");
+    } }, allOpen() ? "Close all" : "Open all");
+    parts.push(h("div", { class: "between dtech" }, h("h3", { style: "margin:0" }, "Technical details"), toggle), ...folds);
+  }
   openDialog(...parts);
   $("#dialog-body").dataset.job = String(job.id);   // which job the window shows, for the follow-up while an original is copied back
 });
@@ -889,7 +1091,8 @@ function viewIssues() {
           if (!confirm(`Dismiss all ${list.length} entries? They leave this list; the jobs and the log keep their records.`)) return;
           await api("/issues/dismiss", "POST", {}); await reload();
         }) }, "Dismiss all") : null)),
-    h("div", { class: "msg", style: "padding:0 12px 12px" }, "Files whose result points at something the program should handle better: an encoder that stopped answering to the quality level, a header that disagrees with what the file decodes to, an encoder or tool error, a stalled step, a whole-file quality miss. A file whose output name already belongs to another file is listed too: that one is yours to settle by renaming one of the two. A damaged file, or a file that simply could not be made smaller, is not listed. An entry leaves the list when it is dismissed or when a later run of the same file finishes. To have these addressed, export the redacted list and take it back to Claude."),
+    h("div", { class: "msg issuesintro", style: "padding:0 12px 12px" }, "Files whose result points at something the program should handle better. To have them addressed, export the redacted list and take it back to Claude. ",
+      h("details", { class: "more" }, h("summary", {}, "More"), h("p", {}, "Listed are: an encoder that stopped answering to the quality level, a header that disagrees with what the file decodes to, an encoder or tool error, a stalled step, a whole-file quality miss. A file whose output name already belongs to another file is listed too: that one is yours to settle by renaming one of the two. A damaged file, or a file that simply could not be made smaller, is not listed. An entry leaves the list when it is dismissed or when a later run of the same file finishes."))),
     list.length ? h("div", { class: "scroll" }, h("table", { style: "min-width:820px" },
       h("thead", {}, h("tr", {}, ["File", "Kind", "What happened", "Found", ""].map((t) => h("th", { scope: "col" }, t)))),
       h("tbody", {}, rows))) : h("div", { class: "empty" }, "Nothing is listed. No file has met a problem that needs a program change."))];
@@ -961,22 +1164,45 @@ async function refreshBrowse() {
   libSync();
 }
 
-const addPaths = guard(async (paths) => {
+// What the Library's buttons act on: the ticked rows, or the open folder when nothing is ticked.
+const libTarget = () => (state.selected.size ? [...state.selected] : state.browse ? [state.browse.path] : []);
+const libDone = async () => { state.selected.clear(); await refreshBrowse(); render(); };
+// Convert: the files go into the queue. Files that were processed before are left out at first; only when there are
+// such files among the chosen ones is it asked whether they should be converted again.
+const convertPaths = guard(async (paths) => {
   if (!paths.length) return toast("Select at least one file or folder.");
-  const force = $("#force") ? $("#force").checked : false;
-  const r = await api("/jobs", "POST", { paths, force });
-  toast(`${r.added} of ${r.found} video files added. ${r.found - r.added} already queued or processed before.${leftOut(r)}`);
-  state.selected.clear();
-  await refreshBrowse();
-  render();
+  const r = await api("/jobs", "POST", { paths, force: false });
+  let added = r.added, again = false;
+  if (r.processed && confirm(`${r.processed.toLocaleString()} of the ${r.found.toLocaleString()} chosen files ${r.processed === 1 ? "was" : "were"} already processed, so ${r.processed === 1 ? "it was" : "they were"} left out: each file is looked at once, then remembered.\n\nInclude files already processed? OK queues ${r.processed === 1 ? "it" : "them"} again as well. Cancel leaves ${r.processed === 1 ? "it" : "them"} out.`)) {
+    const more = await api("/jobs", "POST", { paths, force: true });
+    added += more.added; again = true;
+  }
+  const rest = r.found - added;
+  toast(`${added.toLocaleString()} of ${r.found.toLocaleString()} video files added to the queue.${rest > 0 ? ` ${rest.toLocaleString()} left out: already in the queue${again ? "" : " or processed before"}.` : ""}${leftOut(r)}`);
+  await libDone();
 });
-const checkPaths = guard(async (paths) => {
+const checkPaths = guard(async (paths, depth, repair) => {
   if (!paths.length) return toast("Select at least one file or folder.");
-  const r = await api("/checks", "POST", { paths, depth: $("#checkDepth").value, repair: $("#checkRepair").checked });
-  toast(`${r.added} of ${r.found} files queued for a health check. Results appear under History.${leftOut(r)}`);
-  state.selected.clear();
-  await refreshBrowse();
-  render();
+  const r = await api("/checks", "POST", { paths, depth, repair: !!repair });
+  toast(`${r.added} of ${r.found} files queued for a ${depth} health check${repair ? " with repair" : ""}. Results appear under History.${leftOut(r)}`);
+  await libDone();
+});
+// Watch folders as the open folder's answer lists them. A folder is watched itself, or lies inside a watched folder.
+const libWatches = () => (state.browse && state.browse.watches) || [];
+const watchOf = (path) => libWatches().find((w) => w.path === path) || null;
+const watchAbove = (path) => libWatches().filter((w) => path.startsWith(w.path.replace(/\/$/, "") + "/")).sort((a, b) => b.path.length - a.path.length)[0] || null;
+const watchPaths = guard(async (paths) => {
+  for (const path of paths) await api("/watch", "POST", { path, interval_minutes: 60 });
+  toast(paths.length === 1 ? "Folder is now watched: scanned every 60 minutes. Change that under Watched." : `${paths.length} folders are now watched.`);
+  state.watches = null;
+  await libDone();
+});
+const stopWatching = guard(async (watch) => {
+  if (!confirm(`Stop watching ${watch.path}?\n\nNew files in it are no longer queued by themselves. Files already in the queue stay there.`)) return;
+  await api(`/watch/${watch.id}`, "DELETE");
+  toast("No longer watched.");
+  state.watches = null;
+  await libDone();
 });
 // Deleting in storage: the server first says how much it would be and what it refuses; nothing goes before the second button.
 const deletePaths = guard(async (paths) => {
@@ -1021,11 +1247,19 @@ function locationNotices() {
 
 const libHit = (name) => !state.filter || name.toLowerCase().includes(state.filter.toLowerCase());
 const libShown = (b) => { const n = b.entries.filter((e) => libHit(e.name)).length; return state.filter ? `${n} of ${b.entries.length} shown` : `${b.entries.length} items`; };
-// After a tick changed: the counts on the buttons and the box in the header that stands for every row shown.
+// After a tick changed: what the buttons say they act on, and the box in the header that stands for every row shown.
 function libSync() {
   const b = state.browse;
   if (!b) return;
-  for (const [id, word] of [["addsel", "Add"], ["checksel", "Check"], ["delsel", "Delete"]]) { const el = document.getElementById(id); if (el) el.textContent = `${word} selected (${state.selected.size})`; }
+  const n = state.selected.size, of = n ? `${n} selected` : "this folder";
+  const set = (id, text) => { const el = document.getElementById(id); if (el) el.textContent = text; };
+  set("lib-convert", `Convert ${of}`);
+  set("lib-check", `Health check ${of} ▾`);
+  set("delsel", `Delete selected (${n})`);
+  const folders = [...state.selected].filter((p) => b.entries.some((e) => e.dir && e.path === p && !watchOf(p)));
+  const watchBtn = document.getElementById("lib-watch");
+  if (watchBtn && watchBtn.dataset.kind === "watch") { watchBtn.textContent = folders.length ? `Watch ${folders.length} folder${folders.length === 1 ? "" : "s"}` : "Watch this folder"; }
+  set("lib-acts", n ? `${n} of ${b.entries.length} selected` : b.role === "library" ? "Nothing is ticked: the buttons act on this whole folder" : "");
   const all = $("#libAll"), shown = b.entries.filter((e) => libHit(e.name)), ticked = shown.filter((e) => state.selected.has(e.path)).length;
   if (all) { all.checked = shown.length > 0 && ticked === shown.length; all.indeterminate = ticked > 0 && ticked < shown.length; }
   const count = $("#libCount");
@@ -1033,19 +1267,35 @@ function libSync() {
   const total = $("#libTotal");
   if (total && b.total) total.textContent = `In this folder: ${b.total.files.toLocaleString()} file${b.total.files === 1 ? "" : "s"}, ${bytes(b.total.bytes)}${b.total.complete ? "" : " and more (some folders are still being added up)"}`;
 }
+// What the app knows of a library file, as the Statistics rings name it.
+const FILE_STATE = { new: ["wait", "○ Not looked at yet"], waiting: ["run", "◌ Waiting"], kept: ["skip", "■ Kept as is"], converted: ["ok", "✓ Converted"], failed: ["bad", "✗ Failed"] };
 function libRows(b) {
   const library = b.role === "library";
   return b.entries.map((e) => h("tr", { "data-name": e.name, hidden: libHit(e.name) ? null : "" },
     h("td", { style: "width:44px" }, h("input", { type: "checkbox", "aria-label": `Select ${e.name}`, checked: state.selected.has(e.path),
       onchange: (ev) => { if (ev.target.checked) state.selected.add(e.path); else state.selected.delete(e.path); libSync(); } })),
-    h("td", { class: "name" }, e.dir ? h("button", { class: "small quiet", style: "text-transform:none;letter-spacing:0;font:13px 'IBM Plex Mono',monospace;border:0;padding:0;color:var(--accent)", onclick: guard(() => loadBrowse(e.path)) }, e.name + "/") : e.name),
+    h("td", { class: "name" }, e.dir ? h("button", { class: "small quiet", style: "text-transform:none;letter-spacing:0;font:13px 'IBM Plex Mono',monospace;border:0;padding:0;color:var(--accent)", onclick: guard(() => loadBrowse(e.path)) }, e.name + "/") : e.name,
+      e.dir && library && watchOf(e.path) ? h("span", { class: "tag watched", title: `Scanned every ${watchOf(e.path).interval_minutes} minutes${watchOf(e.path).enabled ? "" : " (switched off)"}` }, "Watched") : null),
+    // What the app knows of the file. Folders have none of the three; a file the library scan has not read yet shows a dash.
+    library ? h("td", {}, e.dir || !FILE_STATE[e.status] ? null : h("span", { class: "st " + FILE_STATE[e.status][0] }, FILE_STATE[e.status][1])) : null,
+    library ? h("td", { class: "mono", style: "font-size:13px" }, e.dir ? "" : e.codec ? (CODEC_NAMES[e.codec] || codecName(e.codec)) : "–") : null,
+    library ? h("td", { class: "mono", style: "font-size:13px" }, e.dir ? "" : e.resolution || "–") : null,
     h("td", { class: "mono", style: "font-size:13px;white-space:nowrap" }, library ? (e.dir ? "folder" : bytes(e.size))
       : e.size === null ? "folder" : e.dir ? `${bytes(e.size)} · ${e.files.toLocaleString()} file${e.files === 1 ? "" : "s"}` : bytes(e.size)),
-    h("td", {}, e.dir ? null : library ? h("button", { need: "operator", class: "quiet small", onclick: () => analyze(e.path) }, "Analyze")
+    h("td", {}, e.dir ? null : library ? h("button", { need: "operator", class: "quiet small", title: "Read the file now and show its video, audio and what a conversion would do", onclick: () => analyze(e.path) }, "Details")
       : b.role === "storage" ? h("a", { need: "operator", class: "btn quiet small", href: "/api/storage/download?path=" + encodeURIComponent(e.path), download: e.name }, "Download") : null)));
 }
 
+// The Library has three views: the folders of a location, every file of the libraries as one list that can be
+// filtered (it is also what a Statistics ring opens), and the watched folders.
+function libraryViews(current) {
+  const tab = (id, href, text) => h("a", { href, class: current === id ? "on" : null, "aria-current": current === id ? "page" : null }, text);
+  return h("nav", { class: "libviews", "aria-label": "Library views" },
+    tab("folders", "#library", "Folders"), tab("files", "#files", "All files"), tab("watched", "#library/watched", "Watched"));
+}
+
 function viewLibrary() {
+  if (state.libraryView === "watched") return viewWatch();
   if (!state.status) return [h("div", { class: "panel empty" }, "Loading…")];
   const all = places();
   if (!all.length) return [h("div", { class: "panel empty" }, "No media folders are mounted. Mount your library under /media in the container.")];
@@ -1063,6 +1313,9 @@ function viewLibrary() {
     const target = acc;
     crumbs.push("/", h("button", { onclick: guard(() => loadBrowse(target)) }, part));
   }
+  // The open folder's watch: its own, or the one of a folder above it.
+  const own = library ? watchOf(b.path) : null, above = library && !own ? watchAbove(b.path) : null, watch = own || above;
+  if (watch) crumbs.push(h("span", { class: "watchmark", id: "lib-watched" }, `● Watched${above ? ` with ${above.path}` : ""}, every ${watch.interval_minutes} min${watch.enabled ? "" : " (switched off)"}`));
   // The list is filtered in place: a redraw is skipped while an input has focus, so typing must not depend on one.
   const applyFilter = (ev) => {
     state.filter = ev.target.value;
@@ -1081,45 +1334,60 @@ function viewLibrary() {
     h("select", { id: "libLocation", onchange: guard((ev) => loadBrowse(ev.target.value)) },
       all.map((p) => h("option", { value: p.path, selected: p.path === b.root }, `${p.path} · ${ROLE_LABEL[p.role]}`))),
     h("span", { class: "msg" }, [ROLE_LABEL[place.role], place.free !== null && place.free !== undefined ? `${bytes(place.free)} free of ${bytes(place.total)}` : null].filter(Boolean).join(" · ")));
+  const columns = library ? ["Name", "Status", "Codec", "Resolution", "Size", ""] : ["Name", "Size", ""];
   const table = b.entries.length ? h("div", { class: "scroll" }, h("table", {},
     h("thead", {}, h("tr", {},
       h("th", { scope: "col", style: "width:44px" }, h("input", { id: "libAll", type: "checkbox", "aria-label": "Select everything shown", title: "Select everything shown", onchange: tickAll })),
-      ["Name", "Size", ""].map((t) => h("th", { scope: "col" }, t)))),
+      columns.map((t) => h("th", { scope: "col" }, t)))),
     h("tbody", { id: "libRows" }, libRows(b))))
     : h("div", { class: "empty" }, library ? "No folders or video files here." : "Nothing here.");
+  // One bar of actions. Each acts on the ticked rows, or on the open folder when nothing is ticked, and says which.
+  const check = (depth, repair, text) => h("button", { type: "button", onclick: () => checkPaths(libTarget(), depth, repair) }, text);
+  const watchable = () => dirs().filter((p) => !watchOf(p));
+  const actionBar = library ? h("div", { class: "libactions" },
+    h("span", { class: "msg", id: "lib-acts" }),
+    h("div", { class: "actions" },
+      devMode() ? h("button", { need: "admin", class: "quiet", onclick: () => profileDialog(true), title: "Paste a list of files to encode into the output folder, to check by hand" }, "Import list") : null,
+      !devMode() ? null : h("button", { need: "operator", class: "quiet", onclick: () => { const d = dirs(); if (!d.length) return toast("Tick at least one folder first.");
+        state.tb.paths = [...new Set([...state.tb.paths, ...d])]; state.selected.clear(); location.hash = "tests"; } }, "Test selected folders"),
+      h("button", { need: "operator", id: "lib-convert", onclick: () => convertPaths(libTarget()) }, "Convert this folder"),
+      can("operator") ? menuButton("Health check this folder ▾", [
+        check("quick", false, "Quick: read every packet"),
+        check("thorough", false, "Thorough: decode everything"),
+        check("quick", true, "Quick, and repair timestamp faults"),
+        check("thorough", true, "Thorough, and repair timestamp faults")],
+        { id: "lib-check", class: "quiet", title: "A health check reports on a file. A repair rewrites the file without re-encoding it." }) : null,
+      own ? h("button", { need: "admin", id: "lib-watch", "data-kind": "stop", class: "quiet", onclick: () => stopWatching(own) }, "Stop watching this folder")
+        : above ? null
+        : h("button", { need: "admin", id: "lib-watch", "data-kind": "watch", class: "quiet", title: "New files in a watched folder are queued by themselves",
+          onclick: () => watchPaths(watchable().length ? watchable() : [b.path]) }, "Watch this folder"))) : null;
   const out = [...locationNotices(), h("section", { class: "panel block" },
-    h("div", { class: "between" }, picker,
-      h("div", { class: "actions" },
-        library && devMode() ? h("button", { need: "admin", class: "quiet", onclick: () => profileDialog(true), title: "Paste a list of files to encode into the output folder, to check by hand" }, "Import list") : null,
-        library ? h("button", { need: "admin", class: "quiet", onclick: guard(async () => { await api("/watch", "POST", { path: b.path, interval_minutes: 60 }); toast("Folder is now watched."); }) }, "Watch this folder") : null,
-        library ? h("button", { need: "operator", class: "quiet", onclick: () => addPaths([b.path]) }, "Add entire folder") : null,
-        !library || !devMode() ? null : h("button", { need: "operator", class: "quiet", onclick: () => { const d = dirs(); if (!d.length) return toast("Tick at least one folder first.");
-          state.tb.paths = [...new Set([...state.tb.paths, ...d])]; state.selected.clear(); location.hash = "tests"; } }, "Test selected folders"),
-        library ? h("button", { need: "operator", id: "addsel", onclick: () => addPaths([...state.selected]) }, `Add selected (${state.selected.size})`) : null,
-        storage ? h("button", { need: "admin", id: "delsel", class: "danger", onclick: () => deletePaths([...state.selected]) }, `Delete selected (${state.selected.size})`) : null)),
+    h("div", { class: "between" }, picker, libraryViews("folders")),
     h("div", { class: "crumbs" }, crumbs),
     !place.role ? h("div", { class: "msg", style: "padding:0 12px 10px" }, "No role has been chosen for this location yet, so it can only be browsed: nothing here is converted, scanned or deleted.",
-      can("admin") ? " Choose its role in the notice above, or under Settings > Storage." : " An Admin chooses its role.") : null,
-    storage ? h("div", { class: "msg", style: "padding:0 12px 10px" }, "Storage: files here are never scanned or converted. ", can("admin") ? "Deleting is for good." : "Only an Admin can delete here.",
-      deep || b.entries.length ? "" : " It is empty.") : null,
+      can("admin") ? " Choose its role in the notice above, or under Settings > Hardware and storage." : " An Admin chooses its role.") : null,
+    storage ? h("div", { class: "libactions" },
+      h("span", { class: "msg" }, "Storage: files here are never scanned or converted. ", can("admin") ? "Deleting is for good." : "Only an Admin can delete here.", deep || b.entries.length ? "" : " It is empty."),
+      h("div", { class: "actions" }, h("button", { need: "admin", id: "delsel", class: "danger", onclick: () => deletePaths([...state.selected]) }, `Delete selected (${state.selected.size})`))) : null,
+    actionBar,
     b.entries.length ? h("div", { class: "filterbar" }, h("input", { id: "libFilter", type: "text", placeholder: "Filter this folder by name", "aria-label": "Filter this folder by name", value: state.filter, oninput: applyFilter }),
       h("span", { id: "libCount", class: "msg" }, libShown(b)), b.total ? h("span", { id: "libTotal", class: "msg" }) : null) : null,
-    library ? h("div", { class: "field check", style: "padding:0 12px 10px" }, h("input", { id: "force", type: "checkbox" }),
-      h("label", { for: "force" }, "Include files that were already processed (by default each file is looked at once, then remembered)")) : null,
-    library ? h("div", { class: "healthbar" }, h("span", { class: "label" }, "Health check"),
-      h("select", { id: "checkDepth", "aria-label": "Health check depth" }, h("option", { value: "quick" }, "Quick: read every packet"), h("option", { value: "thorough" }, "Thorough: decode everything")),
-      h("span", { class: "field check" }, h("input", { id: "checkRepair", type: "checkbox" }), h("label", { for: "checkRepair" }, "Repair timestamp faults by rewriting the file (no re-encode)")),
-      h("button", { need: "operator", id: "checksel", class: "quiet small", onclick: () => checkPaths([...state.selected]) }, `Check selected (${state.selected.size})`),
-      h("button", { need: "operator", class: "quiet small", onclick: () => checkPaths([b.path]) }, "Check entire folder")) : null,
     table)];
-  // The header box and the totals are set from the rows once they are on the page.
+  // The header box, the button labels and the totals are set from the rows once they are on the page.
   setTimeout(libSync, 0);
   return out;
 }
 
-// ---------- watch folders ----------
+// ---------- watched folders (a view of the Library) ----------
 function viewWatch() {
-  if (!state.watches) { api("/watch").then((w) => { state.watches = w; render(); }).catch((e) => toast(e.message)); return [h("div", { class: "panel empty" }, "Loading…")]; }
+  const top = h("div", { class: "between" }, h("span", { class: "label" }, "Watched folders"), libraryViews("watched"));
+  if (!state.watches) {
+    if (!state.watchesLoading) {
+      state.watchesLoading = true;
+      api("/watch").then((w) => { state.watches = w; }).catch((e) => toast(e.message)).finally(() => { state.watchesLoading = false; render(); });
+    }
+    return [h("section", { class: "panel block" }, top, h("div", { class: "empty" }, "Loading…"))];
+  }
   const reload = async () => { state.watches = await api("/watch"); render(); };
   const rows = state.watches.map((w) => h("tr", {},
     h("td", { class: "name" }, w.path),
@@ -1129,12 +1397,11 @@ function viewWatch() {
     h("td", { class: "mono", style: "font-size:13px" }, w.last_scan ? new Date(w.last_scan * 1000).toLocaleString() : "never"),
     h("td", {}, h("div", { class: "actions" },
       h("button", { need: "operator", class: "quiet small", onclick: guard(async () => { const r = await api(`/watch/${w.id}/scan`, "POST"); toast(`${r.added} of ${r.found} video files added.`); reload(); }) }, "Scan now"),
-      h("button", { need: "admin", class: "quiet small", onclick: guard(() => api(`/watch/${w.id}`, "DELETE").then(reload)) }, "Remove")))));
-  return [h("section", { class: "panel block" },
-    h("div", { class: "between" }, h("span", { class: "label" }, "Watch folders"), h("button", { need: "admin", onclick: () => { location.hash = "library"; } }, "+ Add from library")),
+      h("button", { need: "admin", class: "quiet small", onclick: guard(() => api(`/watch/${w.id}`, "DELETE").then(reload)) }, "Stop watching")))));
+  return [h("section", { class: "panel block" }, top,
     state.watches.length ? h("div", { class: "scroll" }, h("table", {}, h("thead", {}, h("tr", {}, ["Folder", "Scan every", "Enabled", "Last scan", ""].map((t) => h("th", { scope: "col" }, t)))), h("tbody", {}, rows)))
-      : h("div", { class: "empty" }, "No watch folders. Open a folder in Library and choose Watch this folder."),
-    h("div", { class: "msg", style: "padding:10px 12px" }, "Watched folders are rescanned on their interval. Files modified in the last 5 minutes are left for the next scan so that downloads in progress are not picked up."))];
+      : h("div", { class: "empty" }, "No folder is watched. Open a folder under Folders and choose Watch this folder."),
+    h("div", { class: "msg", style: "padding:10px 12px" }, "Watched folders are rescanned on their interval, and new files in them are queued by themselves. Files modified in the last 5 minutes are left for the next scan so that downloads in progress are not picked up."))];
 }
 
 // ---------- sign-in and accounts ----------
@@ -1278,6 +1545,7 @@ const SETTING_FIELDS = [
     ["min_free_gb", "Hold the queue below this much free space (GB)", "number", null, "0 = no limit. With a limit, no new file starts while a place the app writes to has less free space than this: the work folder, and in Replace original mode the media folders and the backup folder, otherwise the output folder. Files already in work go on. The Queue page shows a warning, and the queue goes on by itself when there is room again."],
   ]],
   ["Development", [
+    ["update_check", "Tell me when a newer version is available", "checkbox", null, "A few times a day the app reads two public files of its own source repository on GitHub (the version number and the changelog) and, when a newer version exists, says so to Admins on the Queue page with what changed. Nothing about this installation is sent: no identifier, no settings and no file names. Nothing is ever installed by the app. Off: the app makes no such request."],
     ["dev_mode", "Development mode", "checkbox", null, "Shows the Test bench tab and the Import list button on the Library page. Off by default. Turning it off only hides them: tests that are running go on, and tests and their results are kept."],
   ]],
   ["Quality", [
@@ -1285,21 +1553,17 @@ const SETTING_FIELDS = [
     ["vmaf_floor", "VMAF floor (worst 1% of frames)", "number", null, "Protects difficult scenes that an average would hide."],
     ["search_depth", "Search depth", "select", [["fast", "Fast"], ["balanced", "Balanced"], ["extended", "Extended"], ["thorough", "Thorough"]], "More configurations (B-frames, AQ) and samples take longer and usually find a smaller file. Counts are for the encoder in use."],
     ["learned_start", "Start the quality search where similar earlier files ended", "checkbox", null, ""],
-    ["nvenc_preset", "NVIDIA encoder preset", "select", [["p5", "p5: fastest (default)"], ["p6", "p6"], ["p7", "p7: smallest files"]], "Speed against size on NVIDIA cards; quality is held to the same target and the same checks either way. Measured on an RTX 3050: p5 encoded a 1080p episode 1.7 times as fast as p7 at practically the same size and quality; across samples of 11 files p5 came out about 2% larger and p6 about 0.5%. Not used by other encoders."],
+    ["nvenc_preset", "NVIDIA encoder preset", "select", [["p5", "p5: fastest (default)"], ["p7", "p7: smallest files"]], "Speed against size on NVIDIA cards; quality is held to the same target and the same checks either way. Measured on an RTX 3050: p5 encoded a 1080p episode 1.7 times as fast as p7 at practically the same size and quality; across samples of 11 files p5 came out about 2% larger and p6 about 0.5%. Not used by other encoders."],
     ["min_savings_pct", "Minimum saving (%)", "number", null, "Files predicted to save less than this are left untouched."],
     ["verify_subsample", "Verification coverage", "select", [[0, "Automatic: by the file's length"], [1, "Full: every frame"]], "Automatic scores every frame of a file under 10 minutes. A longer file is first scored at the widest spacing (every 12th, 6th or 3rd frame) that still scores 10,000 frames; a result within 0.3 of a limit is scored again at every 3rd frame, and one within 0.2 of a limit at every frame. Full scores every frame of every file, which takes several times as long on a film. Frame count and structural checks always cover the whole file."],
     ["max_attempts", "Encode attempts per file", "number", null, "After a whole file misses the target, the next attempt is sized to the miss: a setting already measured on the samples that covers it, or a step worked out from the file's own samples. A retry is skipped when it is predicted to save less than the minimum."],
-    ["content_override", "Content type", "select", [["auto", "Detect automatically"], ["animation", "Animation"], ["live_action", "Live action"]], ""],
     ["damaged_sources", "Sources with damaged data", "select", [["keep", "Keep the original and report it"], ["convert", "Convert anyway"]], "While a file is encoded the decoder reports damaged picture or sound data. Converting such a file encodes the damage into the new file for good, so by default the original is kept and listed for replacement. GPU decoding does not report damage; use a thorough health check from the Library for that."],
     ["unsupported_tracks", "Tracks an MKV file cannot hold", "select", [["skip", "Skip the file and name the track"], ["convert", "Convert the audio track to FLAC"], ["drop", "Leave the track out"]], "Some audio, subtitle or attachment tracks cannot be copied into a Matroska (MKV) file as they are. The file is skipped by default and the track is named in the reason. Convert decodes such an audio track and packs it as FLAC, which loses nothing but is larger, and measures it like any converted track; a subtitle or attachment cannot be converted. Leave out removes the track from the output: that is a loss, so it only happens when chosen here, and the job says which track was left out."],
-    ["skip_transcoded", "Skip HEVC and AV1 files that were already transcoded (encoder tag such as hevc_nvenc or x265)", "checkbox", null, "Off: such files are analyzed once and re-encoded only if a verified saving exists."],
     ["skip_same_codec", "Skip every file already in the target codec", "checkbox", null, ""],
-    ["same_codec_min_bpp", "Same-codec bitrate floor (bits per pixel)", "number", null, "0 analyzes every file. Set a floor to skip low-bitrate files without analysis; 0.18 is about 36 Mb/s at 2160p24 or 9 Mb/s at 1080p24."],
   ]],
   ["Hardware and audio", [
     ["hardware", "Encoder hardware", "select", [["auto", "Automatic"], ["nvidia", "NVIDIA"], ["intel", "Intel"], ["vaapi", "AMD / VAAPI"], ["cpu", "CPU only"]], ""],
     ["cpu_fallback", "Fall back to the CPU encoder when the GPU cannot reach the target", "checkbox", null, ""],
-    ["hw_decode", "Decode on the GPU (NVIDIA)", "checkbox", null, "On by default. The GPU decodes the source for encodes and for quality measurement, which frees the CPU. It is used only if a self-test decodes test clips identically on the GPU and on the CPU. A GPU decoder does not report damaged data, so the damage check during conversion stops; the health check before converting replaces it."],
     ["source_check", "Health check before converting", "select", [["off", "Off"], ["quick", "Quick: read every packet"], ["thorough", "Thorough: decode everything on the CPU"]], "Runs before the quality search. A damaged file is handled as set under Sources with damaged data."],
     ["cpu_limit_pct", "Max CPU usage (%)", "cpu", null, "The share of the server's CPU threads that video work may use: decoding, encoding on the CPU, quality scoring and audio checks. The web pages are not limited. Whole cores are used with both their threads, split evenly over the processors, and a few of them are kept free of scoring so the encoder is not held up. If the container itself has a CPU limit (Docker's --cpus), remove it or set it no lower than this: work that uses up the container's limit stalls everything in it."],
     ["concurrency", "Files analyzed at once", "number", null, "How many files have their settings searched at the same time. Analysis runs ahead of the encoder: one file encodes and one is verified at a time, up to 5 analyzed files wait to encode and up to 5 encoded files wait to be verified. Encoding also waits when the output folder is short of space for the next file while others are still to be verified."],
@@ -1347,49 +1611,53 @@ const SHORT = {
   queue_order: ["Ranks the queue only. Every file is still measured."],
   vmaf_floor: ["Protects difficult scenes that an average would hide.", "VMAF floor (worst 1%)"],
   max_attempts: ["Retries after a whole file misses the target."],
-  content_override: ["Overrides the animation detector."],
   learned_start: ["Saves search time on files like ones already done.", "Start from similar earlier files"],
   source_check: ["Runs before the quality search.", "Health check"],
   damaged_sources: ["What to do when the source's own data is damaged.", "Damaged sources"],
   unsupported_tracks: ["For tracks that cannot be copied into MKV.", "Tracks MKV cannot hold"],
-  skip_transcoded: ["Recognized by the encoder tag, such as hevc_nvenc or x265.", "Skip HEVC and AV1 files already transcoded"],
   skip_same_codec: ["Leaves every such file unanalyzed.", "Skip files already in the target codec"],
-  same_codec_min_bpp: ["0 analyzes every file. 0.18 is about 9 Mb/s at 1080p24.", "Same-codec bitrate floor (bits/pixel)"],
   audio_offer_pct: ["Automatic changes the audio at or above this saving.", "Audio saving threshold (%)"],
   nvenc_preset: ["p5 encodes faster. p7 makes slightly smaller files.", "NVIDIA preset"],
   cpu_fallback: ["Used when the GPU cannot reach the target.", "Fall back to the CPU encoder"],
-  hw_decode: ["Frees the CPU. Used only if its self-test passes."],
   dev_mode: ["Shows the Test bench tab and the Library's Import list button."],
+  update_check: ["Reads the published version number from GitHub. Nothing about this installation is sent, and nothing is installed."],
 };
 
 // The pages of the side menu. A setting is on one page only. `when` hides a field that does nothing under the current settings.
+// The ids are part of the address (#settings/<id>). Pages that were merged in 0.14.0 keep their old ids as other
+// names of the page they went into (SETTINGS_ALIAS), so an address saved before still opens the right page.
 const SETTINGS_PAGES = [
-  { id: "common", title: "Common", groups: [
+  { id: "common", title: "General", groups: [
     ["Output", ["codec", "output_mode", "output_dir", "backup_dir"]],
     ["Quality", ["vmaf_target", "search_depth", "verify_subsample"]],
-    ["Files and audio", ["min_savings_pct", "audio_mode"]],
-    ["Speed and hardware", ["cpu_limit_pct", "concurrency", "queue_order"]],
+    ["Savings and audio", ["min_savings_pct", "audio_mode"]],
+    ["Speed", ["cpu_limit_pct", "concurrency", "queue_order"]],
     ["Schedule and appearance", ["schedule_enabled", "schedule_start", "schedule_end", "theme"]]] },
-  { id: "quality", title: "Quality details", groups: [["Quality details", ["vmaf_floor", "max_attempts", "content_override", "learned_start"]]] },
-  { id: "files", title: "Files and audio", groups: [["Files and audio", ["source_check", "damaged_sources", "unsupported_tracks", "skip_transcoded", "skip_same_codec", "same_codec_min_bpp", "audio_offer_pct"]]],
+  { id: "quality", title: "Quality and files", groups: [
+    ["Quality details", ["vmaf_floor", "max_attempts", "learned_start"]],
+    ["Files and audio", ["source_check", "damaged_sources", "unsupported_tracks", "skip_same_codec", "audio_offer_pct"]]],
     note: ["HDR sources", "HDR files (HDR10, HDR10+, HLG and Dolby Vision) are left untouched, because the quality measure is not proven for HDR. 10-bit 4K video labelled BT.2020 without a transfer label is left untouched as well: it may be HDR that is not labelled. Each such file says so in its result."] },
-  { id: "hardware", title: "Hardware", groups: [["Hardware", ["hardware", "nvenc_preset", "cpu_fallback", "hw_decode"]]] },
-  { id: "storage", title: "Storage", groups: [["Storage", ["backup_days", "min_free_gb"]]] },
+  { id: "hardware", title: "Hardware and storage", groups: [
+    ["Hardware", ["hardware", "nvenc_preset", "cpu_fallback"]],
+    ["Backups and free space", ["backup_days", "min_free_gb"]]] },
   { id: "users", title: "Users", rule: true, admin: true },
-  { id: "system", title: "System", groups: [["Development", ["dev_mode"]]] },
+  { id: "system", title: "System", groups: [["Updates", ["update_check"]], ["Development", ["dev_mode"]]] },
+  { id: "about", title: "About" },
 ];
+const SETTINGS_ALIAS = { general: "common", files: "quality", storage: "hardware" };
 const SHOWN_WHEN = {
   output_dir: (s) => s.output_mode === "directory", backup_dir: (s) => s.output_mode === "replace",
   schedule_start: (s) => s.schedule_enabled, schedule_end: (s) => s.schedule_enabled,
 };
 const pageKeys = (page) => (page.groups || []).flatMap(([, keys]) => keys);
 
-// The log's size on disk, its limits and the purge, on the About page beside the log exports. Admin only.
+// The log's size on disk, its limits and the purge, under Settings > System beside the log exports. Admin only.
 function logPanel() {
   if (!can("admin") || !state.status) return null;
-  if (!state.logUsage) { api("/logs").then((u) => { state.logUsage = u; render(); }).catch(() => {}); return null; }
+  const redraw = () => (state.view === "settings" ? redrawSettings() : render());   // the settings page is drawn again even under the cursor
+  if (!state.logUsage) { api("/logs").then((u) => { state.logUsage = u; redraw(); }).catch(() => {}); return null; }
   const u = state.logUsage, s = state.status.settings;
-  const reload = async () => { state.logUsage = await api("/logs"); render(); };
+  const reload = async () => { state.logUsage = await api("/logs"); redraw(); };
   const saveLimits = guard(async (e) => {
     e.preventDefault();
     await api("/settings", "PUT", { log_max_mb: Number($("#log-mb").value), log_max_days: Number($("#log-days").value) });
@@ -1420,7 +1688,7 @@ function logPanel() {
 const systemNotices = (s, sys) => [
   sys && sys.cpu && sys.cpu.notice ? h("div", { class: "st bad", style: "padding:10px 12px" }, sys.cpu.notice) : null,
   sys && !sys.libvmaf ? h("div", { class: "st bad", style: "padding:10px 12px" }, "ffmpeg was built without libvmaf. Quality measurement will fail.") : null,
-  sys && s.hw_decode && sys.gpu_decode && sys.gpu_decode.applicable && !(sys.gpu_decode.available && sys.gpu_decode.measure) ? h("div", { class: "st bad", style: "padding:10px 12px" }, `GPU decoding is on but ${sys.gpu_decode.available ? "only encodes use it" : "the CPU decoder is in use"}: ${sys.gpu_decode.detail}.`) : null,
+  sys && sys.gpu_decode && sys.gpu_decode.applicable && !(sys.gpu_decode.available && sys.gpu_decode.measure) ? h("div", { class: "st bad", style: "padding:10px 12px" }, `The GPU decoder did not pass its self-test, so ${sys.gpu_decode.available ? "only encodes use it" : "the CPU decoder is in use"}: ${sys.gpu_decode.detail}.`) : null,
   sys && sys.audio_metric === false ? h("div", { class: "st bad", style: "padding:10px 12px" }, "The audio quality metric (Zimtohrli) is not installed. Audio is copied instead of re-encoded to Opus.") : null].filter(Boolean);
 
 // Draw the settings page again although a field of it has the cursor, and put the cursor back.
@@ -1593,6 +1861,45 @@ async function pickFolder(key, current, choose) {
   await show(current || "");
 }
 
+// Which of the two installed layouts this browser shows. Not a setting of the app: each browser keeps its own choice.
+function layoutField() {
+  const go = (e) => {
+    if (e.target.value !== "classic") return;
+    localStorage.setItem(LAYOUT_KEY, "classic");
+    location.href = "/classic/#settings";
+  };
+  return h("div", { class: "field" }, h("div", { class: "lab" }, h("label", { for: "set-layout", class: "label" }, "Layout")),
+    h("select", { id: "set-layout", onchange: go }, h("option", { value: "new", selected: "" }, "New: six tabs"), h("option", { value: "classic" }, "Classic: the layout of version 0.13.2")),
+    h("span", { class: "help" }, "Remembered in this browser only. Classic has a link back at the end of its tab bar and will be removed in a later version. Start, Move to top or bottom and the update notice are in the new layout only."));
+}
+
+// Settings > System, Updates: the switch of the check, what the last check found, and Prepare for update.
+function updatePanel(st, switchGroup) {
+  const u = st.update || {}, n = u.notice, p = u.preparing;
+  const checkNow = guard(async () => {
+    const r = await api("/update/check", "POST");
+    await refresh();
+    toast(r.error ? `The published version could not be read: ${r.error}` : r.latest === r.running ? `Version ${r.running} is the newest.` : `Published version: ${r.latest}. Running: ${r.running}.`);
+    if (state.view === "settings") redrawSettings();
+  });
+  const sys = state.system;
+  const state_ = p ? (p.ready ? "It is safe to update now: no file is in work and none starts." : `Preparing for update: ${p.in_work} file${p.in_work === 1 ? "" : "s"} still in work, no new file starts.`) : null;
+  return [switchGroup,
+    h("section", { class: "panel block", id: "update-panel" },
+      h("h2", { class: "label", style: "margin:0" }, `Update · running version ${sys ? sys.version : ""}`),
+      h("div", { class: "export-row", style: "padding-top:12px" },
+        h("span", { class: "msg" }, n ? h("b", {}, `Version ${n.latest} is available. `) : null,
+          n ? null : st.settings.update_check ? "No newer version was found at the last check. " : "The check for newer versions is switched off. ",
+          "Check now reads the published version once, whatever the switch above says."),
+        h("button", { need: "admin", type: "button", class: "quiet", onclick: checkNow }, "Check now")),
+      n && (n.entries || []).length ? h("div", { class: "export-row" }, h("details", { class: "more" }, h("summary", {}, "What changed"), whatChanged(n))) : null,
+      h("div", { class: "export-row" },
+        h("span", { class: "msg" }, h("b", {}, "Prepare for update. "), PREPARE_TEXT, state_ ? h("div", { class: "st " + (p.ready ? "ok" : "skip"), style: "margin-top:6px;white-space:normal" }, state_) : null),
+        p ? h("button", { need: "admin", type: "button", class: "quiet", onclick: cancelPrepare }, "Cancel preparation")
+          : h("button", { need: "admin", type: "button", onclick: prepareForUpdate }, "Prepare for update")),
+      h("div", { class: "export-row" }, h("details", { class: "more", open: p && p.ready ? "" : null }, h("summary", {}, "Install steps"), installSteps(u.image))))];
+}
+
 function viewSettings() {
   const st = state.status;
   if (!st) return [h("div", { class: "panel empty" }, "Connecting…")];
@@ -1600,10 +1907,6 @@ function viewSettings() {
   const s = st.settings, sys = state.system;
   const defaults = sys ? sys.defaults : null;
   const locked = !can("admin");
-  if (!locked && !state.users && !state.usersAsked) {   // for the number beside "Users" in the menu
-    state.usersAsked = true;
-    api("/users").then((u) => { state.users = u; if (state.view === "settings") redrawSettings(); }).catch(() => {});
-  }
   const pages = SETTINGS_PAGES.filter((p) => !p.admin || !locked);
   const page = pages.find((p) => p.id === state.settingsPage) || pages[0];
   const changed = (key) => !!defaults && key in defaults && JSON.stringify(s[key]) !== JSON.stringify(defaults[key]);
@@ -1680,28 +1983,28 @@ function viewSettings() {
     return h("div", { class: "field" }, h("div", { class: "lab" }, h("label", { for: id, class: "label" }, label), mark), input, helpFor(key, full));
   };
   const menu = h("nav", { class: "panel setmenu", "aria-label": "Settings sections" }, pages.flatMap((p) => {
-    const keys = pageKeys(p), differ = keys.filter(changed).length;
-    const count = p.id === "users" ? (state.users ? state.users.users.length : "") : keys.length || "";
+    const differ = pageKeys(p).filter(changed).length;   // only what differs from the defaults is worth a number here
     return [p.rule ? h("hr", {}) : null,
       h("a", { href: `#settings/${p.id}`, "aria-current": p.id === page.id ? "page" : null },
         h("span", {}, p.title),
-        h("span", { class: "end" }, differ ? h("span", { class: "mk" }, `${differ} changed`) : null, h("span", { class: "cnt" }, count)))];
+        differ ? h("span", { class: "end" }, h("span", { class: "mk" }, `${differ} changed`)) : null)];
   }));
+  const group = ([title, keys]) => h("section", { class: "panel block" }, h("h2", { class: "label", style: "margin:0" }, title), h("div", { class: "form" }, keys.map(field),
+    title === "Schedule and appearance" ? layoutField() : null));
   let body;
   if (page.id === "users") body = [usersPanel()];
+  else if (page.id === "about") body = aboutPanels();
   else if (page.id === "system") {
     // The figures move slowly: fetched when the page is opened and again after 15 seconds away from it.
     if (!state.stats || Date.now() - state.statsAt > 15000) {
       state.statsAt = Date.now();
       api(statsUrl()).then((x) => { state.stats = x; if (state.view === "settings" && state.settingsPage === "system") redrawSettings(); }).catch((e) => toast(e.message));
     }
-    body = [...page.groups.map(([title, keys]) => h("section", { class: "panel block" }, h("h2", { class: "label", style: "margin:0" }, title), h("div", { class: "form" }, keys.map(field)))),
-      systemPanel(st, sys), learnedPanel(), resetPanel()];
+    body = [exportPanel(), ...updatePanel(st, group(page.groups[0])), group(page.groups[1]), systemPanel(st, sys), learnedPanel(), resetPanel()];
   }
-  else if (page.id === "storage") body = [locationsPanel(),
-    ...page.groups.map(([title, keys]) => h("section", { class: "panel block" }, h("h2", { class: "label", style: "margin:0" }, "Backups and free space"), h("div", { class: "form" }, keys.map(field))))];
+  else if (page.id === "hardware") body = [group(page.groups[0]), locationsPanel(), group(page.groups[1])];
   else {
-    body = page.groups.map(([title, keys]) => h("section", { class: "panel block" }, h("h2", { class: "label", style: "margin:0" }, title), h("div", { class: "form" }, keys.map(field))));
+    body = page.groups.map(group);
     if (page.note) body.push(h("section", { class: "panel block" }, h("h2", { class: "label", style: "margin:0" }, page.note[0]), h("div", { class: "msg" }, page.note[1])));
   }
   return [
@@ -2326,11 +2629,12 @@ function changelogNodes(text) {
   return out;
 }
 
-function viewAbout() {
+// Settings > About: what the app is, its licence and source, the included software and the changelog.
+function aboutPanels() {
   if (!state.about) {
     if (!state.aboutLoading) {
       state.aboutLoading = true;
-      api("/about").then((a) => { state.about = a; }).catch((e) => toast(e.message)).finally(() => { state.aboutLoading = false; render(); });
+      api("/about").then((a) => { state.about = a; }).catch((e) => toast(e.message)).finally(() => { state.aboutLoading = false; if (state.view === "settings") redrawSettings(); });
     }
     return [h("div", { class: "panel empty" }, "Loading…")];
   }
@@ -2347,22 +2651,6 @@ function viewAbout() {
         row("Source code", link(a.repository, a.repository.replace("https://", ""))),
         row("Report a problem", link(a.issues, a.issues.replace("https://", "")))))),
       h("p", { class: "msg", style: "padding:12px 12px 4px;margin:0" }, a.license.notice)),
-    h("section", { class: "panel block exports" },
-      h("div", { class: "between" }, h("span", { class: "label" }, "Export")),
-      h("div", { class: "export-row", style: "padding-top:12px" },
-        h("span", { class: "msg" }, "Settings: every setting and watch folder, as one JSON file."),
-        h("a", { class: "btn-link", href: "/api/export/settings", download: "" }, "Export settings")),
-      can("admin") ? h("div", { class: "export-row" },
-        h("span", { class: "msg" }, "Import settings: read a settings file exported here. You see every change before anything is applied. Users and passwords are never part of it."),
-        h("button", { class: "quiet", onclick: () => $("#importFile").click() }, "Import settings"),
-        h("input", { id: "importFile", type: "file", accept: "application/json,.json", hidden: "", onchange: guard(importSettings) })) : null,
-      h("div", { need: "admin", class: "export-row" },
-        h("span", { class: "msg" }, "Logs, full: one zip with the application log, the last 500 jobs in full, system details and the settings. It contains file names and folder paths from your library."),
-        h("a", { class: "btn-link", href: "/api/export/logs", download: "" }, "Export logs")),
-      h("div", { need: "admin", class: "export-row" },
-        h("span", { class: "msg" }, "Logs, redacted: the same zip with file and folder names replaced by codes and track titles removed. The same name always gets the same code, so a file can still be followed through the log. Read it before sharing."),
-        h("a", { class: "btn-link", href: "/api/export/logs?redact=true", download: "" }, "Export redacted logs")),
-      logPanel()),
     h("section", { class: "panel block" },
       h("div", { class: "between" }, h("span", { class: "label" }, "Included software")),
       h("div", { class: "scroll" }, h("table", { style: "min-width:520px" },
@@ -2372,6 +2660,25 @@ function viewAbout() {
       h("div", { class: "between" }, h("span", { class: "label" }, "Changelog")),
       h("div", { class: "prose" }, a.changelog ? changelogNodes(a.changelog) : h("p", { class: "msg" }, "The changelog is not part of this installation."))),
   ];
+}
+// Settings > System: the settings as a file, and the logs with their limits.
+function exportPanel() {
+  return h("section", { class: "panel block exports" },
+    h("div", { class: "between" }, h("span", { class: "label" }, "Settings file and logs")),
+    h("div", { class: "export-row", style: "padding-top:12px" },
+      h("span", { class: "msg" }, "Settings: every setting and watch folder, as one JSON file."),
+      h("a", { class: "btn-link", href: "/api/export/settings", download: "" }, "Export settings")),
+    can("admin") ? h("div", { class: "export-row" },
+      h("span", { class: "msg" }, "Import settings: read a settings file exported here. You see every change before anything is applied. Users and passwords are never part of it."),
+      h("button", { class: "quiet", onclick: () => $("#importFile").click() }, "Import settings"),
+      h("input", { id: "importFile", type: "file", accept: "application/json,.json", hidden: "", onchange: guard(importSettings) })) : null,
+    h("div", { need: "admin", class: "export-row" },
+      h("span", { class: "msg" }, "Logs, full: one zip with the application log, the last 500 jobs in full, system details and the settings. It contains file names and folder paths from your library."),
+      h("a", { class: "btn-link", href: "/api/export/logs", download: "" }, "Export logs")),
+    h("div", { need: "admin", class: "export-row" },
+      h("span", { class: "msg" }, "Logs, redacted: the same zip with file and folder names replaced by codes and track titles removed. The same name always gets the same code, so a file can still be followed through the log. Read it before sharing."),
+      h("a", { class: "btn-link", href: "/api/export/logs?redact=true", download: "" }, "Export redacted logs")),
+    logPanel());
 }
 
 // ---------- settings import ----------
@@ -2401,6 +2708,7 @@ async function importSettings(e) {
     ...list(`Watch folders updated · ${w.update.length}`, w.update.map((f) => `${f.path} (every ${f.interval_minutes} min${f.enabled ? "" : ", disabled"})`)),
     ...list(`Left out: values this version does not accept · ${plan.invalid.length}`, plan.invalid.map((x) => `${x.key} = ${x.value}: ${x.reason}`)),
     ...list(`Left out: settings this version does not have · ${plan.unknown.length}`, plan.unknown),
+    ...list(`Left out: settings that were removed from the app · ${(plan.retired || []).length}`, plan.retired || []),
     ...list(`Left out: watch folders that cannot be used here · ${w.invalid.length}`, w.invalid.map((x) => `${x.path}: ${x.reason}`)),
     h("div", { class: "actions", style: "margin-top:18px" },
       todo ? h("button", { onclick: guard(async () => {
@@ -2443,7 +2751,7 @@ function buildFiles() {
   E.filters = h("div", { class: "ffilters" });
   E.table = h("div", { class: "scroll ftable" });
   E.foot = h("div", { class: "pager" });
-  E.list = h("section", { class: "panel flist", "aria-label": "Files" }, E.crumb, E.filters, E.table, E.foot);
+  E.list = h("section", { class: "panel flist", "aria-label": "Files" }, h("div", { class: "between fviews" }, h("span", { class: "label" }, "All files"), libraryViews("files")), E.crumb, E.filters, E.table, E.foot);
   E.panel = h("aside", { class: "panel fpanel", "aria-label": "File information", hidden: true });
   u.root = h("div", { class: "files" }, E.list, E.panel);
   u.root.addEventListener("keydown", (e) => { if (e.key === "Escape" && u.fileKey && !["INPUT", "SELECT"].includes(e.target.tagName)) filesSet({ file: "" }, true); });
@@ -2695,7 +3003,9 @@ function drawFilesPanel() {
 }
 
 // ---------- routing and refresh ----------
-const VIEWS = { queue: viewQueue, library: viewLibrary, watch: viewWatch, history: viewHistory, stats: viewStats, files: viewFiles, tests: viewTests, issues: viewIssues, settings: viewSettings, about: viewAbout, compare: viewCompare };
+const VIEWS = { queue: viewQueue, library: viewLibrary, history: viewHistory, stats: viewStats, files: viewFiles, tests: viewTests, issues: viewIssues, settings: viewSettings, compare: viewCompare };
+// Addresses of pages that moved in 0.14.0 lead to where their content is now.
+const MOVED = { watch: "library/watched", about: "settings/about" };
 
 function render() {
   renderHeader();
@@ -2712,6 +3022,7 @@ function render() {
   delete main.dataset.gate;
   const active = document.activeElement;
   if (!wasGated && active && main.contains(active) && ["INPUT", "SELECT"].includes(active.tagName)) return; // do not redraw under the user's cursor
+  if (!wasGated && openMenu && main.contains(openMenu.root)) return;   // nor under an open menu: the list is drawn again once it is closed
   main.replaceChildren(...VIEWS[state.view]().filter(Boolean));
 }
 
@@ -2723,7 +3034,7 @@ async function refresh() {
     if (state.view === "queue" || state.view === "history") await loadJobs(state.view);
     if (state.view === "queue" && state.sysRange !== "2m") state.sysHistory = await api("/system/history?range=" + state.sysRange);
     if (state.view === "tests") state.tests = await api("/tests");
-    if (state.view === "library" && state.browse && state.browse.root && Date.now() - (state.browseAt || 0) >= BROWSE_EVERY) await refreshBrowse();
+    if (state.view === "library" && state.libraryView !== "watched" && state.browse && state.browse.root && Date.now() - (state.browseAt || 0) >= BROWSE_EVERY) await refreshBrowse();
     if (state.view === "issues" && state.issues && state.issues.issues.length !== state.status.issues) { state.issues = await api("/issues"); render(); }
     if (state.view === "stats" && Date.now() - state.statsAt > 15000) {  // slow-moving figures: every 15 seconds is enough
       const fresh = await api(statsUrl()), changed = JSON.stringify(fresh) !== JSON.stringify(state.stats);
@@ -2739,6 +3050,8 @@ async function refresh() {
 function route() {
   const [address, query = ""] = location.hash.slice(1).split("?");   // "?" first: a folder in the file list's filters holds "/"
   const [view, page] = address.split("/");
+  if (MOVED[view]) { location.replace("#" + MOVED[view]); return; }   // replace: Back does not land on the old address again
+  closeMenu();
   if (view === "files") {
     state.filesQuery = query;
     if (state.view === "files" && filesUI && main.firstChild === filesUI.root) { filesSync(); renderHeader(); return; }   // only the filters changed
@@ -2746,9 +3059,9 @@ function route() {
   if (view !== "compare") { closeCompare(); state.compareFrom = location.hash; }   // leaving the player lets go of its stream
   state.view = VIEWS[view] ? view : "queue";
   if (state.view === "compare") state.compareId = Number(page) || 0;
-  if (state.view === "settings") state.settingsPage = page || "common";   // each settings page has its own address, so a reload keeps it
+  if (state.view === "settings") state.settingsPage = SETTINGS_ALIAS[page] || page || "common";   // each settings page has its own address, so a reload keeps it
   state.jobs = []; state.jobsTotal = 0;
-  if (state.view === "watch") state.watches = null;
+  if (state.view === "library") { state.libraryView = page === "watched" ? "watched" : "folders"; state.watches = null; }
   if (state.view === "stats") state.statsAt = 0;
   if (state.view === "issues") state.issues = null;
   main.replaceChildren();

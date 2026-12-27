@@ -132,6 +132,7 @@ the handles (`Manager.pause`, `resume`, `paused_ids`); the routes are `POST /api
 | `cpu.py` | The CPU limit: which CPUs video work may use, the smaller set for scoring, the container quota |
 | `compare.py` | The side-by-side player: which two files a finished job can be played from, the paired stream and the exact stills, the one player and its processes |
 | `health.py` | Detects damaged sources, classifies the fault, repairs container faults by a verified remux |
+| `update.py` | The update notice (reads the published `VERSION` and `CHANGELOG.md`, sends nothing about the installation, installs nothing) and the state "Prepare for update" |
 | `recheck.py` | One-time pass at start-up: conversions an earlier version kept as damaged or failed on frame times for a fault of the program are queued again |
 | `learn.py` | The outcomes table: statistics (also narrowed to one library folder and grouped by folder), learned starting point for the search, expected saving |
 | `catalog.py` | The library as a whole for the Statistics page: the rings grouped from the stored catalog, the record and the queue; the library scan (daily and on request) with its guard for a missing media folder; one file's entry read again after a conversion |
@@ -235,6 +236,18 @@ drops the video's source, which ends the server's process. Leaving the address c
   Recording the same kind again refreshes and reopens it. A job that ends "done" closes the entries
   earlier jobs left for its path. Kinds in `issues.HANDLED` are held back while the job runs and are
   recorded only if it does not end "done"; kinds in `issues.JOB_ONLY` are never recorded.
+- `jobs.place` and `jobs.start_now` (0.14.0): a move to the top or bottom of the queue, and a press on
+  Start while the queue is paused. `db.QUEUE_ORDER` is the one order the list and the worker read;
+  `db.claim_next(order, started_only)` takes only started files while the queue is paused. Both marks
+  are cleared when a file is queued again.
+- Meta rows `update_check_result` (what the last update check read) and `update_preparing` (who turned
+  "Prepare for update" on and when). The state ends at the next start of the app.
+- A converted file's `detail.result` records the `target` and `floor` it was held to (0.14.0), and
+  `{"video": "copied"}` without scores when the video was copied (`detail.video_copy` says why, or why a
+  copy was thrown away).
+- `detail.pictures` (0.14.0): the source's stored video packets against the output's pictures when they
+  differ, with `missing`, `leading`, `first_at` and `last_at`. `detail.samples_short`: a list of the
+  samples that gave fewer pictures than their packets, each with its place in the file.
 - `settings`: key and JSON value; keys starting with `_` are internal state.
 - One connection serves every thread (web routes, the queue manager, each job). `Database._exec` runs
   a statement and reads all of its rows under one lock and returns them as a `_Result`; a cursor read
@@ -285,3 +298,22 @@ panel has the same header. The Rundown and the History ask for one page (`loadJo
 size is kept in the browser (`vc-page-size`). The file list (`#files?status=...&file=<key>`) keeps every
 filter in the address and is not redrawn by the two-second refresh; `route()` reloads only what the
 address changed. `devMode()` decides whether the Test bench tab and the Library's import buttons show.
+
+Since 0.14.0 the tabs are Queue, History, Issues, Statistics, Library, Test bench (Development mode) and
+Settings. `VIEWS` names the pages; `MOVED` sends the address of a page that moved to its new place
+(`#watch` to `#library/watched`, `#about` to `#settings/about`), and `SETTINGS_ALIAS` does the same for
+the settings pages that were merged. The Library has three views (`libraryViews`): Folders, All files
+(the file list) and Watched. Its buttons act on the ticked rows, or on the open folder when nothing is
+ticked (`libTarget`). `/api/browse` gives each file's status, codec and resolution by direct lookups
+(`db.folder_states`), not from the Statistics snapshot, so a folder is current the moment it opens.
+
+The Queue page draws a file in work with `programPanel` (two lines) and the waiting files with
+`rundownTable` from `GET /api/jobs?view=waiting`, whose answer names the first and last file of the whole
+line so the move buttons can be greyed out on any page. `updateNotices` draws the update notice and the
+state of "Prepare for update" from `/api/status`. A menu is built with `menuButton`; while one is open
+inside `main`, `render()` leaves the page alone. The details window (`showJob`) shows the result or the
+reason first and builds every other part with `fold(title, summary, nodes, open)`.
+
+`web/classic/` holds the page of 0.13.2, served at `/classic/`. The choice is kept in the browser
+(`vc-layout`); the first lines of `web/app.js` leave for `/classic/` when it says "classic", and the
+Classic page's "New layout" link comes back. Both pages use the same routes.

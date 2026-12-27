@@ -52,15 +52,26 @@ def video_files(path: str, min_age: float = 0.0, leave_out=()):
             yield full
 
 
+def _processed(db, file: str) -> bool:
+    """Whether the file was left out because it was processed before (and not because it is in the queue)."""
+    try:
+        st = os.stat(file)
+    except OSError:
+        return False
+    return bool(db.ledger_seen(file, st.st_size, st.st_mtime))
+
+
 def enqueue(db, path: str, options: dict | None = None, min_age: float = 0.0, force: bool = False, kind: str = "convert") -> dict:
     """Queue every eligible file under path. Files already queued or handled are not added again."""
     root = path if os.path.isdir(path) else os.path.dirname(path)
-    found = added = 0
+    found = added = processed = 0
     for file in video_files(path, min_age, kept_out(db)):
         found += 1
         if db.add_job(file, root=root, options=options, force=force, kind=kind) is not None:
             added += 1
-    return {"found": found, "added": added}
+        elif kind == "convert" and not force and _processed(db, file):
+            processed += 1
+    return {"found": found, "added": added, "processed": processed}
 
 
 def scan_due_watches(db) -> None:

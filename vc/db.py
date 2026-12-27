@@ -619,6 +619,27 @@ class Database:
         marks = ",".join("?" * (len(ACTIVE) + 1))
         return {r["path"] for r in self._exec(f"SELECT path FROM jobs WHERE kind='convert' AND status IN ({marks})", ("queued", *ACTIVE)).fetchall()}
 
+    def folder_states(self, paths: list[str]) -> dict[str, dict]:
+        """For the files named: what the library scan read, the record's outcome and whether a conversion waits.
+
+        The Library page's folder view asks this for the files of one folder. Every lookup is by a
+        key (path), so the time follows the folder's size and not the library's. A file the scan has
+        not read yet is left out of the answer.
+        """
+        found: dict[str, dict] = {}
+        marks_active = ",".join("?" * (len(ACTIVE) + 1))
+        for at in range(0, len(paths), 400):
+            part = paths[at:at + 400]
+            marks = ",".join("?" * len(part))
+            for r in self._exec(f"SELECT path, traits FROM catalog WHERE path IN ({marks})", part).fetchall():
+                found.setdefault(r["path"], {})["traits"] = json.loads(r["traits"])
+            for r in self._exec(f"SELECT path, outcome FROM ledger WHERE path IN ({marks})", part).fetchall():
+                found.setdefault(r["path"], {})["outcome"] = r["outcome"]
+            for r in self._exec(f"SELECT path FROM jobs WHERE path IN ({marks}) AND kind='convert' AND status IN ({marks_active})",
+                                (*part, "queued", *ACTIVE)).fetchall():
+                found.setdefault(r["path"], {})["waiting"] = True
+        return found
+
     def busy_paths(self) -> set[str]:
         """The files of every job that is queued or running, whatever its kind."""
         marks = ",".join("?" * (len(ACTIVE) + 1))
