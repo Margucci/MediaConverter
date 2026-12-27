@@ -28,14 +28,18 @@ from .tools import FFPROBE, ErrorLines, ToolError, run, run_ffmpeg
 # Faults a new container fixes.
 TIMESTAMPS = re.compile(
     r"non[- ]monoton|DTS \S+ .*out of order|invalid dts|invalid pts|pts has no value|Timestamps are unset|"
-    r"timestamp discontinuity|Invalid timestamps|Packet with invalid duration|Unknown-sized element", re.I)
+    r"timestamp discontinuity|Invalid timestamps|Packet with invalid duration|Unknown-sized element|"
+    r"pts \(\S+\) < dts \(\S+\)", re.I)
 # Messages decoders also print for streams that play correctly: a recording that starts in the
 # middle of a group of pictures, or an encoder that broke a rule decoders tolerate.
 MINOR = re.compile(
     r"mmco: unref short failure|co located POCs unavailable|number of reference frames|"
     r"reference picture missing during reorder|Missing reference picture|illegal short term buffer state|"
     r"Could not find ref with POC|Increasing reorder buffer|unknown SEI|SEI type \d+|"
-    r"Skipping invalid undecodable NALU|Application provided duration|Last message repeated", re.I)
+    r"Skipping invalid undecodable NALU|Application provided duration|Last message repeated|"
+    # A track ffmpeg could not size up in its opening read: a picture subtitle track whose first picture comes
+    # later in the file. The second pattern is that same notice's second line, which carries no level of its own.
+    r"Could not find codec parameters for stream|Consider increasing the value for the 'analyzeduration'", re.I)
 # While a file is being converted the same stream of messages also carries the encoder's and
 # the muxer's. Only lines that come from reading or decoding the source count.
 FROM_SOURCE = re.compile(
@@ -49,6 +53,16 @@ CORRUPT = re.compile(r"corrupt", re.I)
 # The checks ask ffmpeg for warnings too, with each line's level shown: timestamp faults and
 # packets the container flags as corrupt are only warnings when nothing is being decoded.
 VERBOSITY = ["-v", "level+warning"]
+# Matroska stores one time for each picture, the time it is shown. The decode time a copy needs is made up
+# by ffmpeg, and for a file that opens with a keyframe stored ahead of pictures shown before it the made-up
+# ladder overtakes the true time of an opening picture: the copy then reports "non monotonically increasing
+# dts" or "pts < dts" for a file whose pictures are all where they belong. So in such containers the check
+# numbers the video packets itself instead; sound and subtitle packets keep their stored times.
+NO_DECODE_TIMES = ("matroska", "webm")
+VIDEO_ORDER = ["-bsf:v", "setts=pts=PTS:dts=N-1000000000000"]
+# What earlier versions (to 0.13.1) counted as damage and is none: the second line of the notice above, and
+# a timing complaint of the copy's own making. A verdict that rests on these alone was wrong.
+NOT_DAMAGE = re.compile(r"Consider increasing the value for the 'analyzeduration'|pts \(\S+\) < dts \(\S+\)", re.I)
 NUMBERS = re.compile(r"\b(0x[0-9a-f]+|\d+)\b")
 VERDICTS = {"healthy": "Healthy", "repairable": "Repairable", "repaired": "Repaired", "damaged": "Damaged", "unreadable": "Unreadable"}
 
@@ -64,19 +78,29 @@ def classify(errors: ErrorLines, source_only: bool = False, timed: bool = True) 
     Lines that differ only in numbers are counted as one finding, with the first time seen.
     """
     groups: dict[str, dict[str, dict]] = {"damage": {}, "timestamps": {}, "notes": {}}
+    carried = None   # the level of the message a line without one belongs to
     for position, raw in errors.lines:
+        found = LEVEL.search(raw)
+        # ffmpeg writes a message of several lines with one call: only its first line carries the level.
+        # A line without one, after a line that had one, is the rest of that message and has its level.
+        level = carried = found.group(1) if found else carried
         if source_only and not FROM_SOURCE.search(raw):
             continue
-        level = LEVEL.search(raw)
         line = LEVEL.sub("", ADDRESS.sub("", raw)).strip()
         kind = "notes" if MINOR.search(line) else "timestamps" if TIMESTAMPS.search(line) else "damage"
-        if level and level.group(1) == "warning" and (kind == "notes" or (kind == "damage" and not CORRUPT.search(line))):
+        if level == "warning" and (kind == "notes" or (kind == "damage" and not CORRUPT.search(line))):
             continue  # other warnings are routine
         entry = groups[kind].setdefault(NUMBERS.sub("#", line), {"message": line, "count": 0, "near": round(position, 1) if timed and position > 0 else None})
         entry["count"] += 1
     result = {kind: sorted(found.values(), key=lambda e: (e["near"] is None, e["near"] or 0))[:25] for kind, found in groups.items()}
     result["lines"] = errors.total
     return result
+
+
+def wrongly_damaged(report: dict | None) -> bool:
+    """True for a stored "damaged" verdict that rests only on lines that are no damage (see NOT_DAMAGE)."""
+    damage = (report or {}).get("damage") or []
+    return bool(report) and report.get("verdict") == "damaged" and bool(damage) and all(NOT_DAMAGE.search(e.get("message", "")) for e in damage)
 
 
 def verdict(findings: dict) -> str:
@@ -106,11 +130,15 @@ def check(info: MediaInfo, depth: str = "quick", cancel=None, on_progress=None) 
     """
     started = time.time()
     packets = ErrorLines()
+    order = VIDEO_ORDER if info.v_index >= 0 and any(name in NO_DECODE_TIMES for name in (info.container or "").split(",")) else []
     try:
-        run_ffmpeg([*VERBOSITY, "-i", info.path, "-map", "0:v?", "-map", "0:a?", "-map", "0:s?", "-c", "copy", "-f", "null", "-"],
-                   duration=info.duration, on_progress=on_progress if depth != "thorough" else None, cancel=cancel, errors=packets)
+        # Position and progress by the pictures copied: ffmpeg's clock follows the track furthest behind, and
+        # a subtitle track whose last line comes early would end the count there (see run_ffmpeg).
+        run_ffmpeg([*VERBOSITY, "-i", info.path, "-map", "0:v?", "-map", "0:a?", "-map", "0:s?", "-c", "copy", *order, "-f", "null", "-"],
+                   duration=info.duration, on_progress=on_progress if depth != "thorough" else None, cancel=cancel, errors=packets,
+                   frames=info.frames or 0, rate=info.fps or 0.0)
     except ToolError as exc:
-        packets.add(f"The file could not be read to the end ({exc})")
+        packets.add(f"[error] The file could not be read to the end ({exc})")   # our own line: it must not take a warning's level
     findings = classify(packets, timed=False)
     if depth == "thorough":
         decoded = ErrorLines()
@@ -119,7 +147,7 @@ def check(info: MediaInfo, depth: str = "quick", cancel=None, on_progress=None) 
             run_ffmpeg([*VERBOSITY, "-err_detect", "crccheck", "-i", info.path, *video, "-map", "0:a?", "-f", "null", "-"],
                        duration=info.duration, on_progress=on_progress, cancel=cancel, errors=decoded)
         except ToolError as exc:
-            decoded.add(f"Decoding error: the file could not be decoded to the end ({exc})")
+            decoded.add(f"[error] Decoding error: the file could not be decoded to the end ({exc})")
         # Only what the demuxer and the decoders said. The discarded output has timestamp rules of its own.
         inside = classify(decoded, source_only=True)
         known = {NUMBERS.sub("#", e["message"]) for e in findings["damage"]}

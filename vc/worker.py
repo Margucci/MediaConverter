@@ -5,7 +5,7 @@ import datetime as dt
 import threading
 import time
 
-from . import catalog, config, learn, locations, scanner, storage
+from . import catalog, config, learn, locations, recheck, scanner, storage
 from .log import log
 from .pipeline import Failed, HealthCheck, Pipeline, Skip, check_supported, purge_leftovers
 from .probe import probe
@@ -88,6 +88,10 @@ class Manager:
         except Exception:
             log.exception("Earlier backups could not be noted")
         self.db.requeue_interrupted()
+        try:
+            recheck.run(self.db)
+        except Exception:  # a pass over old results must never stop the app from starting
+            log.exception("Files judged wrongly by an earlier version could not be queued again")
         self._thread = threading.Thread(target=self._loop, name="vc-manager", daemon=True)
         self._thread.start()
         threading.Thread(target=self._estimate_loop, name="vc-estimates", daemon=True).start()

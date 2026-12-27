@@ -143,6 +143,14 @@ def check_supported(info: MediaInfo, s: dict, test: bool = False) -> None:
 
 
 FRAME_TIME_LIMIT = 0.003   # seconds a picture's time in the output may differ from the source's
+# The listing of the source's picture times is written by a stream copy, and a stream copy puts packets in
+# order by a decode time. Matroska stores none, so ffmpeg makes one up, and for a file that opens with a
+# keyframe stored ahead of pictures shown before it (web downloads cut at such a keyframe) its made-up
+# ladder overtakes the true time of an opening picture. ffmpeg then "corrects" that picture's time in what
+# it writes (measured: 42 ms listed as 82, on files whose pictures are all where they belong). The listing
+# needs no decode time, so each packet gets its number as one: nothing is out of order, nothing is rewritten.
+# The picture time is named as well, because without it the filter sets it from the decode time.
+SOURCE_LISTING_ORDER = "setts=pts=PTS:dts=N-1000000000000"
 
 
 def frame_times(output: list[float] | None, source: list[float] | None) -> dict:
@@ -158,9 +166,28 @@ def frame_times(output: list[float] | None, source: list[float] | None) -> dict:
     if len(output) != len(source):
         return {"measured": False, "why": f"the listings hold {len(output)} and {len(source)} entries, so times cannot be paired"}
     a, b = sorted(output), sorted(source)
-    worst = max(abs((x - a[0]) - (y - b[0])) for x, y in zip(a, b))
+    apart = [abs((x - a[0]) - (y - b[0])) for x, y in zip(a, b)]
+    worst = max(apart)
     shared = sum(1 for x, y in zip(a, a[1:]) if y - x < 1e-6) - sum(1 for x, y in zip(b, b[1:]) if y - x < 1e-6)
-    return {"measured": True, "worst_ms": round(worst * 1000, 2), "shared": max(0, shared), "frames": len(a)}
+    found = {"measured": True, "worst_ms": round(worst * 1000, 2), "shared": max(0, shared), "frames": len(a)}
+    if worst > FRAME_TIME_LIMIT:
+        # How many and where, so a report tells one moved picture from a file that is off throughout. Counted
+        # against the distance most pictures have, not against the first picture: when the first one is the
+        # picture that moved, every other is off by as much when counted from it.
+        gaps = [x - y for x, y in zip(a, b)]
+        usual = sorted(gaps)[len(gaps) // 2]
+        beyond = [i for i, g in enumerate(gaps) if abs(g - usual) > FRAME_TIME_LIMIT]
+        if beyond:
+            found.update(beyond=len(beyond), first_at=round(b[beyond[0]] - b[0], 3), last_at=round(b[beyond[-1]] - b[0], 3))
+    return found
+
+
+def _where(times: dict) -> str:
+    """How many pictures are beyond the limit and where, when that was counted: ": 1 of 34,560, at 0:00:00"."""
+    if not times.get("beyond"):
+        return ""
+    first, last = health.clock(times["first_at"]), health.clock(times["last_at"])
+    return f": {times['beyond']:,} of {times['frames']:,}, " + (f"at {first}" if first == last else f"between {first} and {last}")
 
 
 def temp_name(dest: str, job_id: int | str = "") -> str:
@@ -1414,7 +1441,7 @@ class Pipeline:
             self.detail["frame_times"] = times
             fine = times["worst_ms"] <= FRAME_TIME_LIMIT * 1000   # shared times are told, the distance decides
             check("frame times", fine, f"every picture within {times['worst_ms']:g} ms of its time in the source" if fine else
-                  f"pictures are up to {times['worst_ms']:g} ms from their time in the source (limit {FRAME_TIME_LIMIT * 1000:g} ms)"
+                  f"pictures are up to {times['worst_ms']:g} ms from their time in the source (limit {FRAME_TIME_LIMIT * 1000:g} ms){_where(times)}"
                   + (f"; {times['shared']} share a time with the picture before, which they do not in the source" if times["shared"] else ""))
         else:
             check("frame times", True, f"not measured: {times['why']}")
@@ -1599,7 +1626,7 @@ class Pipeline:
                 # A second output that only counts: the source's video packets, copied to nowhere. Their sizes
                 # add up to what the video stream really takes in the file, whatever its header says.
                 # (The packet figures above exist only for encoded streams, so this one is a packet listing.)
-                cmd += ["-map", f"0:{info.v_index}", "-c", "copy", "-f", "framecrc", src_stats]
+                cmd += ["-map", f"0:{info.v_index}", "-c", "copy", "-bsf:v", SOURCE_LISTING_ORDER, "-f", "framecrc", src_stats]
             return cmd
 
         self._out_rates, self._encoded_packets, self._frame_times = {}, 0, None

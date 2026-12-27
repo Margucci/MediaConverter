@@ -264,6 +264,11 @@ class Database:
             args.append(kind)
         return [dict(r) for r in self._exec(sql + " ORDER BY finished", tuple(args))]
 
+    def forget_last_outcome(self, path: str, status: str) -> int:
+        """Take the latest result of this file with this status out of Statistics: a verdict the program got wrong (vc/recheck.py)."""
+        return self._exec("DELETE FROM outcomes WHERE id = (SELECT id FROM outcomes WHERE kind='convert' AND path=? AND status=? "
+                          "ORDER BY finished DESC, id DESC LIMIT 1)", (path, status)).rowcount
+
     def backfill_outcomes(self, record) -> int:
         """Once: carry over what was finished before outcomes were kept.
 
@@ -368,9 +373,10 @@ class Database:
             finally:
                 self._conn.execute("COMMIT")
 
-    def list_jobs(self, statuses: list[str] | None = None, limit: int = 200, offset: int = 0,
-                  kind: str | tuple | None = None, order: str = "added") -> list[dict]:
-        sql, args, where = "SELECT * FROM jobs", [], []
+    @staticmethod
+    def _job_filter(statuses, kind, name: str = "") -> tuple[str, list]:
+        """The WHERE part shared by a job list and its count: statuses, kinds, and text the file's path must contain."""
+        args, where = [], []
         if statuses:
             where.append(f"status IN ({','.join('?' * len(statuses))})")
             args += statuses
@@ -378,24 +384,31 @@ class Database:
             kinds = [kind] if isinstance(kind, str) else list(kind)
             where.append(f"kind IN ({','.join('?' * len(kinds))})")
             args += kinds
-        if where:
-            sql += " WHERE " + " AND ".join(where)
-        sql += " ORDER BY CASE WHEN status IN ('analyzing','sampling','encoding','verifying','finalizing') THEN 0 WHEN status='queued' THEN 1 ELSE 2 END, " + ("CASE WHEN status='queued' THEN estimate IS NULL END, CASE WHEN status='queued' THEN -estimate END, " if order == "savings" else "") + "CASE WHEN status='queued' THEN id END, COALESCE(finished, created) DESC LIMIT ? OFFSET ?"
+        if name:  # as typed: % and _ are letters here, not wildcards
+            where.append("path LIKE ? ESCAPE '\\'")
+            args.append("%" + name.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%")
+        return (" WHERE " + " AND ".join(where) if where else ""), args
+
+    def list_jobs(self, statuses: list[str] | None = None, limit: int = 200, offset: int = 0,
+                  kind: str | tuple | None = None, order: str = "added", name: str = "") -> list[dict]:
+        """One page of jobs. `order` "status" is for History: failed first, then kept, cancelled and converted, newest first in each."""
+        where, args = self._job_filter(statuses, kind, name)
+        sql = "SELECT * FROM jobs" + where
+        if order == "status":
+            sql += " ORDER BY CASE status WHEN 'failed' THEN 0 WHEN 'skipped' THEN 1 WHEN 'cancelled' THEN 2 WHEN 'done' THEN 3 ELSE 4 END, COALESCE(finished, created) DESC, id DESC LIMIT ? OFFSET ?"
+        else:
+            sql += " ORDER BY CASE WHEN status IN ('analyzing','sampling','encoding','verifying','finalizing') THEN 0 WHEN status='queued' THEN 1 ELSE 2 END, " + ("CASE WHEN status='queued' THEN estimate IS NULL END, CASE WHEN status='queued' THEN -estimate END, " if order == "savings" else "") + "CASE WHEN status='queued' THEN id END, COALESCE(finished, created) DESC LIMIT ? OFFSET ?"
         return [self._job(r) for r in self._exec(sql, (*args, limit, offset))]
 
-    def count_jobs(self, statuses: list[str] | None = None, kind: str | tuple | None = None) -> int:
-        """How many jobs `list_jobs` would give for the same statuses and kinds without a limit."""
-        sql, args, where = "SELECT COUNT(*) n FROM jobs", [], []
-        if statuses:
-            where.append(f"status IN ({','.join('?' * len(statuses))})")
-            args += statuses
-        if kind:
-            kinds = [kind] if isinstance(kind, str) else list(kind)
-            where.append(f"kind IN ({','.join('?' * len(kinds))})")
-            args += kinds
-        if where:
-            sql += " WHERE " + " AND ".join(where)
-        return self._exec(sql, tuple(args)).fetchone()["n"]
+    def finished_conversions(self, statuses: tuple[str, ...]) -> list[dict]:
+        """Every conversion in History with one of these outcomes, oldest first. Not paged: for the app's own passes."""
+        marks = ",".join("?" * len(statuses))
+        return [self._job(r) for r in self._exec(f"SELECT * FROM jobs WHERE kind='convert' AND status IN ({marks}) ORDER BY id", tuple(statuses))]
+
+    def count_jobs(self, statuses: list[str] | None = None, kind: str | tuple | None = None, name: str = "") -> int:
+        """How many jobs `list_jobs` would give for the same statuses, kinds and name without a limit."""
+        where, args = self._job_filter(statuses, kind, name)
+        return self._exec("SELECT COUNT(*) n FROM jobs" + where, tuple(args)).fetchone()["n"]
 
     def delete_jobs(self, statuses: tuple[str, ...], kind: str = "convert") -> int:
         cur = self._exec(f"DELETE FROM jobs WHERE kind=? AND status IN ({','.join('?' * len(statuses))})", (kind, *statuses))
@@ -437,6 +450,10 @@ class Database:
         """A run of this file passed: close what earlier runs recorded for it."""
         return self._exec("UPDATE issues SET resolved=? WHERE path=? AND resolved IS NULL AND (job IS NULL OR job<?)",
                           (time.time(), path, before_job)).rowcount
+
+    def resolve_job_issues(self, job_id: int) -> int:
+        """Close what this job recorded, when the cause was the program's and is corrected (vc/recheck.py)."""
+        return self._exec("UPDATE issues SET resolved=? WHERE job=? AND resolved IS NULL", (time.time(), job_id)).rowcount
 
     def record_saving(self, path: str, root: str, source_size: int, output_size: int) -> None:
         """Permanent record of a completed conversion. Not affected by clearing history or the ledger."""
