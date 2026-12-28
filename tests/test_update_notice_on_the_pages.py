@@ -28,7 +28,8 @@ def test_the_notice_is_for_admins_and_the_state_is_for_everyone():
     assert notices.index("if (p) {") < notices.index('if (n && can("admin")) {'), "a preparation is shown whoever is signed in"
     assert 'h("button", { need: "admin", type: "button", id: "prepare-cancel"' in notices
     assert '`Version ${n.latest} is available. `' in notices and '"Nothing is installed automatically. `' not in notices
-    assert 'h("summary", {}, "What changed"), whatChanged(n)' in notices and 'h("summary", {}, "Install steps"), installSteps(u.image)' in notices
+    # Since 0.15.1 both folds are built by keptFold, which keeps them open across the page's redraws.
+    assert 'keptFold("notice-changes", "What changed", whatChanged(n))' in notices and 'keptFold("notice-steps", "Install steps", installSteps(u.image))' in notices
     assert "It is safe to update now. " in notices and "still in work. " in notices
 
 

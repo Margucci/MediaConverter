@@ -195,6 +195,8 @@ class Database:
             self._conn.execute("ALTER TABLE jobs ADD COLUMN warned TEXT")
         self._conn.execute("CREATE INDEX IF NOT EXISTS jobs_reason ON jobs(reason)")
         self._label_finished()
+        # The list of the one-time subtitle mark tool of 0.15.0, which is gone since 0.15.1.
+        self._conn.execute("DELETE FROM settings WHERE key='_submark'")
 
     def _label_finished(self) -> None:
         """Give every finished job that has none its reason and warnings: the entries a database held before 0.15.0."""
@@ -665,20 +667,6 @@ class Database:
     def backups_at(self, path: str) -> list[dict]:
         """The backups that are `path` or lie below it."""
         return [dict(r) for r in self._exec("SELECT * FROM backups WHERE path=? OR path LIKE ? ESCAPE '\\'", (path, _like(path.rstrip("/") + "/") + "%"))]
-
-    def backups_of(self, output: str) -> list[str]:
-        """Where the original of this converted file lies in the backup folder, newest backup first (usually one or none)."""
-        return [r["path"] for r in self._exec("SELECT path FROM backups WHERE output=? ORDER BY made DESC", (output,))]
-
-    def output_changed(self, path: str) -> None:
-        """A converted file was changed in place by the app (its header, not its content): bring the records that know it
-        by size and time in step, so it still counts as processed and its job still opens side by side."""
-        try:
-            st = os.stat(path)
-        except OSError:
-            return
-        self._exec("UPDATE ledger SET size=?, mtime=? WHERE path=?", (st.st_size, st.st_mtime, path))
-        self._exec("UPDATE jobs SET output_size=? WHERE output_path=? AND status='done' AND output_size > 0", (st.st_size, path))
 
     def backup_forget(self, paths: list[str]) -> None:
         for path in paths:

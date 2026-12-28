@@ -203,6 +203,15 @@ Decided after a run in which the encoder was idle for a third of the time while 
 - No track of an output is marked default unless the source marked it (0.15.0). Files converted before
   are listed once on the Issues page (the owner's pick from four places) and cleared on a click; that
   list is to be removed again when it has done its work.
+- Queue page (0.15.1, the owner's requests): "Recently finished" as a panel of the full width above the
+  Rundown; both can be closed, remembered per browser; the Rundown's heading shows how many files are
+  in the queue, in the style of the header's count of files in work; on a phone both are closed at
+  every page load. The Library's view of watch folders is called "Watched folders".
+- Statistics (0.15.1): a bar and the list it opens must show the same number, and every bar opens a
+  list. A page that cannot load says so.
+- The pages must stay usable while files are in work, also through a tunnel (0.15.1): a click shows at
+  once.
+- The one-time subtitle mark list was removed in 0.15.1, as planned, after the owner had cleared it.
 - Old MPEG-4 files: an entry that holds no picture is not a missing picture (0.15.0, the owner's yes).
 - A waiting file can be started on its own while the queue is paused, and moved to the top or the
   bottom of the queue (0.14.0, the owner's requests), for conversions and health checks.

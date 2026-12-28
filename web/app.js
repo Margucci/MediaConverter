@@ -17,6 +17,18 @@ const state = { me: null, view: "queue", status: null, jobs: [], jobsTotal: 0, j
   chartOpen: localStorage.getItem("vc-chart") !== "closed", memOpen: localStorage.getItem("vc-memory") === "open", recent: [],
   sysHistory: null, sysHover: null, chartW: 0, stats: null, statsDays: 30, statsAt: 0, statsFolder: "", statsBy: "files", statsOpen: {}, tb: { paths: [], count: 50, share: 0, codec: "hevc", plan: null, planFor: "", seed: null } };
 
+// The two panels under the cards of the Queue page, "Recently finished" and the Rundown, open and close. On a wide
+// screen the choice is kept in this browser. On a phone both start closed every time the page is loaded, whatever was
+// open before, and a tap holds until the next load: nothing is written, so a look from the phone, or from a narrow
+// window, never changes what the desktop remembers. The width is judged once, when the page is loaded.
+const NARROW_AT_LOAD = window.matchMedia("(max-width:640px)").matches;
+state.queueOpen = { recent: !NARROW_AT_LOAD && localStorage.getItem("vc-queue-recent") !== "closed",
+  rundown: !NARROW_AT_LOAD && localStorage.getItem("vc-queue-rundown") !== "closed" };
+function setQueuePanel(key, open) {
+  state.queueOpen[key] = open;
+  if (!NARROW_AT_LOAD) localStorage.setItem("vc-queue-" + key, open ? "open" : "closed");
+}
+
 // ---------- helpers ----------
 const RANK = { viewer: 0, operator: 1, admin: 2 };
 const ROLE_NAME = { viewer: "Viewer", operator: "Operator", admin: "Admin" };
@@ -64,7 +76,13 @@ function toast(text) {
   clearTimeout(toast.timer);
   toast.timer = setTimeout(() => t.classList.remove("show"), 3500);
 }
-const guard = (fn) => async (...a) => { try { await fn(...a); } catch (e) { toast(e.message); } };
+// A handler that asks the server. The control that was pressed shows at once that the press was taken ("busy"),
+// until the answer is in: on a slow line nothing else on the page moves before that.
+const guard = (fn) => async (...a) => {
+  const el = a[0] && a[0].currentTarget && a[0].currentTarget.setAttribute ? a[0].currentTarget : null;
+  if (el) el.setAttribute("aria-busy", "true");
+  try { await fn(...a); } catch (e) { toast(e.message); } finally { if (el) el.removeAttribute("aria-busy"); }
+};
 
 // A button that opens a short list of actions under it. One list is open at a time; a click elsewhere, Escape
 // or a choice closes it. While a list inside the page is open the page is not drawn again under it (see render()).
@@ -245,7 +263,9 @@ function programPanel(job, n, settings, paused) {
   if ((job.status === "encoding" || job.status === "verifying") && live.speed > 0 && src.duration) {
     eta = "ETA " + clock((src.duration * (1 - job.progress)) / live.speed);
   }
-  const hold = (what) => guard(() => api(`/jobs/${job.id}/${what}`, "POST").then(refresh));
+  // Shown at once, then asked of the server: see drawnAhead().
+  const hold = (what) => guard(() => drawnAhead((st) => { st.paused = what === "pause" ? [...(st.paused || []), job.id] : (st.paused || []).filter((id) => id !== job.id); },
+    api(`/jobs/${job.id}/${what}`, "POST")));
   const encoder = d.prediction ? d.prediction.encoder.replace("_", " ").toUpperCase() : "";
   const codec = job.kind === "check" ? "Health check" : [codecName(job.options.codec || settings.codec) + " 10-bit", encoder].filter(Boolean).join(" · ");
   // Under the bar: where the step is in the file and the time left, then what is happening with speed and predicted saving.
@@ -329,6 +349,24 @@ function setRange(name) {
   refresh();
 }
 
+// Which stage changes get their name written above the chart, and where. Every change has its line; a name is
+// written only where it has room. A name stands right of its line, or left of it when it would run past the chart's
+// right edge. Each name's whole width is held against the end of the name before it: holding only the lines apart
+// let a name written to the left run into the one before it, written to the right.
+const LABEL_CHAR = 6.6, LABEL_GAP = 6;   // px: one character of the 11 px fixed-width label, and the room between two names
+function stageLabels(events, rightEdge) {
+  const out = [];
+  let end = -Infinity;
+  for (const e of events) {
+    const width = e.label.length * LABEL_CHAR, flip = e.at + 3 + width > rightEdge;
+    const from = flip ? e.at - 3 - width : e.at + 3;
+    if (from < end + LABEL_GAP) continue;
+    out.push({ ...e, flip, from, to: from + width });
+    end = from + width;
+  }
+  return out;
+}
+
 function timeline(history, shown) {
   // CPU, GPU, decoder and encoder on one 0 to 100% chart, with a mark wherever a job changed stage.
   const W = state.chartW || 320, H = 196, left = 34, right = 6, top = 22, bottom = 22;
@@ -345,15 +383,9 @@ function timeline(history, shown) {
     chart.append(svg("line", { x1: tx, x2: tx, y1: top + ph, y2: top + ph + 4, class: "grid base" }),
       svg("text", { x: tx, y: H - 5, "text-anchor": ago ? "middle" : "end", class: "tick" }, label));
   }
-  let lastLabel = -Infinity;
-  for (const e of history.events) {
-    const ex = x(e.t);
-    chart.append(svg("line", { x1: ex, x2: ex, y1: top - 6, y2: top + ph, class: "event" }));
-    if (ex - lastLabel > 66) {  // only where a label has room; near the right edge it sits left of its line
-      const flip = ex > left + pw - 60;
-      chart.append(svg("text", { x: flip ? ex - 3 : ex + 3, y: top - 9, "text-anchor": flip ? "end" : "start", class: "tick event-label" }, e.label));
-      lastLabel = ex;
-    }
+  for (const e of history.events) chart.append(svg("line", { x1: x(e.t), x2: x(e.t), y1: top - 6, y2: top + ph, class: "event" }));
+  for (const l of stageLabels(history.events.map((e) => ({ at: x(e.t), label: e.label })), left + pw)) {
+    chart.append(svg("text", { x: l.flip ? l.at - 3 : l.at + 3, y: top - 9, "text-anchor": l.flip ? "end" : "start", class: "tick event-label", "data-from": l.from.toFixed(1), "data-to": l.to.toFixed(1) }, l.label));
   }
   for (const [key, , color, dash] of [...shown].reverse()) {  // drawn so the first series ends up on top
     let run = [];
@@ -447,7 +479,7 @@ function sidePanel(st) {
     gpu ? null : h("div", { class: "msg" }, "No GPU telemetry. Load and VRAM are reported for NVIDIA cards (nvidia-smi) and AMD cards (sysfs). Intel does not expose them here."),
     shown.length ? h("div", { class: "ranges" },
       h("button", { type: "button", class: "foldhead", id: "chart-fold", "aria-expanded": open ? "true" : "false", title: open ? "Hide the chart" : "Show the chart",
-        onclick: () => { state.chartOpen = !open; localStorage.setItem("vc-chart", state.chartOpen ? "open" : "closed"); if (state.chartOpen) refresh(); else render(); } },
+        onclick: () => { state.chartOpen = !open; localStorage.setItem("vc-chart", state.chartOpen ? "open" : "closed"); render(); if (state.chartOpen) refresh(); } },
         foldArrow(open), h("span", { class: "msg" }, "History")),
       open ? RANGES.map(([name, label]) => h("button", { class: name === range ? "solid small" : "quiet small", "aria-pressed": name === range ? "true" : "false", onclick: () => setRange(name) }, label)) : null) : null,
     ...(shown.length && open ? timeline(history, shown) : [])];
@@ -464,12 +496,18 @@ function sidePanel(st) {
 
 // The last files that finished, on the Queue page: a file that ends within a second (a quick check of a file that
 // cannot be opened) would otherwise never be seen there.
+// The heading of one of the Queue page's two panels: an arrow and the name, which open and close the panel.
+function queueFoldHead(key, name) {
+  const open = state.queueOpen[key];
+  return h("button", { type: "button", class: "foldhead", id: key + "-fold", "aria-expanded": open ? "true" : "false", "aria-controls": key + "-body",
+    title: open ? `Hide ${name}` : `Show ${name}`, onclick: () => { setQueuePanel(key, !open); render(); } }, foldArrow(open), h("span", { class: "label" }, name));
+}
 function recentPanel() {
   const rows = state.recent || [];
   if (!rows.length) return null;
-  return h("section", { class: "panel block recent" },
-    h("div", { class: "between" }, h("span", { class: "label" }, "Recently finished"), h("a", { href: "#history", class: "msg" }, "All of History")),
-    h("div", { class: "recentlist" }, rows.map((job) => h("button", { type: "button", class: "recentrow", onclick: () => showJob(job.id), "aria-label": `Details of ${base(job.path)}` },
+  return h("section", { class: "panel block recent", id: "recent" },
+    h("div", { class: "between" }, queueFoldHead("recent", "Recently finished"), h("a", { href: "#history", class: "msg" }, "All of History")),
+    !state.queueOpen.recent ? null : h("div", { class: "recentlist", id: "recent-body" }, rows.map((job) => h("button", { type: "button", class: "recentrow", onclick: () => showJob(job.id), "aria-label": `Details of ${base(job.path)}` },
       h("span", { class: "file mono" }, job.kind === "check" ? h("span", { class: "tag" }, "Check") : null, base(job.path)),
       h("span", { class: "result" }, statusCell(job), job.status !== "done" || job.kind === "check" ? h("span", { class: "msg" }, job.message) : null),
       h("span", { class: "msg when" }, job.finished ? timeOfDay(job.finished) : "")))));
@@ -588,6 +626,12 @@ function installSteps(image) {
 // What changed in the versions that are newer than the one running, from their Highlights.
 const whatChanged = (notice) => (notice.entries || []).map((e) => h("div", { class: "changes" },
   h("b", { class: "mono" }, `${e.version}${e.date ? ` · ${e.date}` : ""}`), h("ul", { class: "plain" }, (e.highlights || []).map((line) => h("li", {}, line)))));
+// A fold on a page that is drawn again every two seconds: it is built anew each time, so whether it is open is
+// kept here. Without that an opened fold closed by itself at the next refresh.
+function keptFold(key, title, ...inside) {
+  const open = state.foldOpen || (state.foldOpen = {});
+  return h("details", { class: "more", id: "fold-" + key, open: !!open[key], ontoggle: (e) => { open[key] = e.target.open; } }, h("summary", {}, title), ...inside);
+}
 // On the Queue page. The state of a preparation is shown to everyone, since the queue stands still for everyone; the
 // notice of a newer version and the buttons are for Admins.
 function updateNotices(st) {
@@ -606,8 +650,8 @@ function updateNotices(st) {
       h("b", {}, `Version ${n.latest} is available. `), h("span", { class: "plaintext" }, `This is version ${n.running}. Nothing is installed automatically. `),
       p ? null : h("button", { type: "button", id: "prepare-go", class: "small", onclick: prepareForUpdate }, "Prepare for update"),
       p ? null : h("div", { class: "msg", id: "prepare-explain" }, PREPARE_TEXT),
-      (n.entries || []).length ? h("details", { class: "more" }, h("summary", {}, "What changed"), whatChanged(n)) : null,
-      p && p.ready ? null : h("details", { class: "more" }, h("summary", {}, "Install steps"), installSteps(u.image))));
+      (n.entries || []).length ? keptFold("notice-changes", "What changed", whatChanged(n)) : null,
+      p && p.ready ? null : keptFold("notice-steps", "Install steps", installSteps(u.image))));
   }
   return out;
 }
@@ -630,15 +674,18 @@ function viewQueue() {
   const waiting = state.jobsTotal;
   return [
     ...queueNotices(st),
-    h("div", { class: "row" }, h("div", { class: "worklist" }, programs, recentPanel()), sidePanel(st)),
-    h("section", { class: "panel block" },
+    h("div", { class: "row" }, h("div", { class: "worklist" }, programs), sidePanel(st)),
+    recentPanel(),   // across the page, above the Rundown
+    h("section", { class: "panel block", id: "rundown" },
       h("div", { class: "between" },
-        h("span", { class: "label", id: "rundown-title" }, `Rundown · ${waiting.toLocaleString()} waiting`),
+        // The count stands beside the name, in the style of the header's "3 in work", so it shows while the panel is closed.
+        h("span", { class: "foldtitle" }, queueFoldHead("rundown", "Rundown"),
+          h("span", { class: "onair" + (waiting ? " live" : ""), id: "rundown-title" }, `${waiting.toLocaleString()} in queue`)),
         h("div", { class: "actions" },
-          h("button", { need: "operator", class: st.settings.paused ? "solid" : "quiet", onclick: guard(() => api("/settings", "PUT", { paused: !st.settings.paused }).then(refresh)) }, st.settings.paused ? "Resume queue" : "Pause queue"),
+          h("button", { need: "operator", class: st.settings.paused ? "solid" : "quiet", onclick: guard(() => { const to = !st.settings.paused; return drawnAhead((now) => { now.settings.paused = to; }, api("/settings", "PUT", { paused: to })); }) }, st.settings.paused ? "Resume queue" : "Pause queue"),
           h("button", { need: "operator", class: "quiet", onclick: guard(() => api("/jobs/clear?which=queued", "POST").then(refresh)) }, "Clear waiting"),
           h("button", { need: "operator", onclick: () => { location.hash = "library"; } }, "+ Add files or folders"))),
-      rundownTable(state.jobs, st), pager("queue")),
+      state.queueOpen.rundown ? h("div", { id: "rundown-body" }, rundownTable(state.jobs, st), pager("queue")) : null),
   ];
 }
 
@@ -655,6 +702,7 @@ async function loadJobs(view) {
   let found = await api(jobsUrl(view));
   const last = Math.max(0, Math.ceil(found.total / state.pageSize) - 1);
   if ((state.pageAt[view] || 0) > last) { state.pageAt[view] = last; found = await api(jobsUrl(view)); }   // the list got shorter
+  if (state.view !== view) return;   // another page was opened meanwhile: its list is not this one
   state.jobs = found.items; state.jobsTotal = found.total; state.jobsAll = found.all === undefined ? found.total : found.all;
   state.jobsFirst = found.first; state.jobsLast = found.last;   // the ends of the whole line: the first row cannot move up, the last not down
   if (view === "history" && found.subs) {
@@ -1141,50 +1189,12 @@ const showJob = guard(async (id) => {
   $("#dialog-body").dataset.job = String(job.id);   // which job the window shows, for the follow-up while an original is copied back
 });
 
-// ---------- subtitle default mark: a one-time list on the Issues page (vc/submark.py). To be removed with that module. ----------
-async function loadSubmark() { try { state.submark = await api("/submark"); } catch (e) { state.submark = { state: "ready", items: [], tool: true }; } }
-function submarkPanel() {
-  const sm = state.submark;
-  if (!sm || (sm.state !== "searching" && !sm.items.length)) return null;   // gone when empty
-  const after = async (r) => {
-    await loadSubmark(); await refresh(); render();
-    const failed = r && r.failed && r.failed.length ? ` ${r.failed.length} not changed: ${r.failed[0].name}: ${r.failed[0].reason}` : "";
-    if (r) toast(`${r.cleared} mark${r.cleared === 1 ? "" : "s"} cleared.${r.gone ? ` ${r.gone} no longer needed it.` : ""}${failed}`);
-  };
-  const clear = (keys, n) => guard(async () => {
-    if (!keys && !confirm(`Clear the default mark of the first subtitle track in ${n} file${n === 1 ? "" : "s"}? Only each file's header is rewritten; video, audio and subtitles are not encoded again.`)) return;
-    await after(await api("/submark/clear", "POST", keys ? { keys } : {}));
-  });
-  const keep = (key) => guard(async () => { await api("/submark/keep", "POST", { keys: [key] }); await after(null); });
-  const plain = sm.items.filter((x) => !x.forced).length;
-  const known = (x) => `${x.tracks} subtitle tracks, ${x.known === "original" ? "the original had none marked" : "may be affected"}${x.forced ? "; the first one is also forced" : ""}`;
-  const when = (ts) => new Date(ts * 1000).toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
-  const rows = sm.items.map((x) => h("tr", {},
-    h("td", { class: "name" }, x.name, h("div", { class: "msg mono", style: "font-size:12px" }, x.folder)),
-    h("td", {}, known(x)),
-    h("td", { class: "mono", style: "font-size:13px;white-space:nowrap" }, when(x.written), h("div", { class: "msg" }, `version ${x.version}`)),
-    h("td", {}, h("div", { class: "actions" },
-      h("button", { need: "operator", class: "small", disabled: sm.tool ? null : "", onclick: clear([x.key]) }, "Clear the mark"),
-      h("button", { need: "operator", class: "quiet small", title: "Take it off this list and leave the file as it is", onclick: keep(x.key) }, "Leave as it is")))));
-  return h("section", { class: "panel block", id: "submark" },
-    h("div", { class: "between" }, h("span", { class: "label" }, `Subtitle default mark · ${sm.items.length}`),
-      h("div", { class: "actions" }, plain ? h("button", { need: "operator", class: "quiet", disabled: sm.tool ? null : "", onclick: clear(null, plain) }, `Clear all ${plain}`) : null)),
-    h("div", { class: "msg issuesintro", style: "padding:0 12px 12px" },
-      "Files converted by version 0.14.0 or older in which the first subtitle track is marked as default and no other is. Those versions set that mark themselves when the original had none, so a player may show the subtitle unasked. Clearing rewrites the file's header only; nothing is encoded again. ",
-      h("details", { class: "more" }, h("summary", {}, "More"), h("p", {}, "A file whose original marked its first subtitle itself looks the same, so an entry says \"may be affected\" unless the original is still in the backup folder to compare with. \"Clear all\" leaves out files whose first subtitle is also forced: clear those one by one if the mark is wrong. \"Leave as it is\" takes a file off this list without changing it. New conversions set every mark as the original has it, so this list is made once and goes away when it is empty.")),
-      sm.tool ? null : h("p", { class: "warnline" }, "mkvpropedit is not installed in this container, so marks cannot be cleared here."),
-      sm.state === "searching" ? h("p", {}, `Looking through converted files: ${sm.checked} of ${sm.of} read so far.`) : null),
-    sm.items.length ? h("div", { class: "scroll" }, h("table", { style: "min-width:820px" },
-      h("thead", {}, h("tr", {}, ["File", "What is known", "Converted", ""].map((t) => h("th", { scope: "col" }, t)))),
-      h("tbody", {}, rows))) : null);
-}
-
 // ---------- issues ----------
 function viewIssues() {
   if (!state.issues) {
     if (!state.issuesLoading) {
       state.issuesLoading = true;
-      Promise.all([api("/issues").then((x) => { state.issues = x; }), loadSubmark()]).catch((e) => toast(e.message)).finally(() => { state.issuesLoading = false; render(); });
+      api("/issues").then((x) => { state.issues = x; }).catch((e) => toast(e.message)).finally(() => { state.issuesLoading = false; render(); });
     }
     return [h("div", { class: "panel empty" }, "Loading…")];
   }
@@ -1211,8 +1221,7 @@ function viewIssues() {
       h("details", { class: "more" }, h("summary", {}, "More"), h("p", {}, "Listed are: an encoder that stopped answering to the quality level, a header that disagrees with what the file decodes to, an encoder or tool error, a stalled step, a whole-file quality miss. A file whose output name already belongs to another file is listed too: that one is yours to settle by renaming one of the two. A damaged file, or a file that simply could not be made smaller, is not listed. An entry leaves the list when it is dismissed or when a later run of the same file finishes."))),
     list.length ? h("div", { class: "scroll" }, h("table", { style: "min-width:820px" },
       h("thead", {}, h("tr", {}, ["File", "Kind", "What happened", "Found", ""].map((t) => h("th", { scope: "col" }, t)))),
-      h("tbody", {}, rows))) : h("div", { class: "empty" }, "Nothing is listed. No file has met a problem that needs a program change.")),
-    submarkPanel()];
+      h("tbody", {}, rows))) : h("div", { class: "empty" }, "Nothing is listed. No file has met a problem that needs a program change."))];
 }
 
 // ---------- library ----------
@@ -1310,7 +1319,7 @@ const watchOf = (path) => libWatches().find((w) => w.path === path) || null;
 const watchAbove = (path) => libWatches().filter((w) => path.startsWith(w.path.replace(/\/$/, "") + "/")).sort((a, b) => b.path.length - a.path.length)[0] || null;
 const watchPaths = guard(async (paths) => {
   for (const path of paths) await api("/watch", "POST", { path, interval_minutes: 60 });
-  toast(paths.length === 1 ? "Folder is now watched: scanned every 60 minutes. Change that under Watched." : `${paths.length} folders are now watched.`);
+  toast(paths.length === 1 ? "Folder is now watched: scanned every 60 minutes. Change that under Watched folders." : `${paths.length} folders are now watched.`);
   state.watches = null;
   await libDone();
 });
@@ -1408,7 +1417,7 @@ function libRows(b) {
 function libraryViews(current) {
   const tab = (id, href, text) => h("a", { href, class: current === id ? "on" : null, "aria-current": current === id ? "page" : null }, text);
   return h("nav", { class: "libviews", "aria-label": "Library views" },
-    tab("folders", "#library", "Folders"), tab("files", "#files", "All files"), tab("watched", "#library/watched", "Watched"));
+    tab("folders", "#library", "Folders"), tab("files", "#files", "All files"), tab("watched", "#library/watched", "Watched folders"));
 }
 
 function viewLibrary() {
@@ -2242,9 +2251,42 @@ function barCard(title, rows, empty, wide) {
     })) : h("div", { class: "empty" }, empty));
 }
 
+// The Statistics figures are asked for beside the refresh, never inside it: the request reads the whole library, and a
+// refresh that waited for it would hold up the header and every other page's data for as long as it takes.
+let statsAsking = 0;   // when the request under way was sent; 0 when none is
+function loadStats() {
+  if (statsAsking) return;
+  const url = statsUrl();
+  statsAsking = Date.now();
+  api(url).then((fresh) => {
+    if (url !== statsUrl()) { state.statsAt = 0; return; }   // another period or folder was chosen meanwhile
+    const changed = !!state.statsFailed || JSON.stringify(fresh) !== JSON.stringify(state.stats);
+    state.stats = fresh; state.statsAt = Date.now(); state.statsFailed = "";
+    if (changed && state.view === "stats") render();   // only when something moved, so a tooltip or an open table is not redrawn away
+  }).catch((e) => {
+    state.statsFailed = e.message || "the server did not answer"; state.statsAt = Date.now();
+    if (state.view === "stats") render();
+  }).finally(() => { statsAsking = 0; });
+}
+// What a page shows in place of data that is not there yet: that it is loading, after a few seconds that it is still
+// working, and when the request failed what the server said, with a button that asks again. Never an endless "Loading…".
+const SLOW_LOAD = 5000;
+function loadingPanel(id, failed, since, again) {
+  if (failed) {
+    return h("div", { class: "panel empty", id, role: "alert" }, h("p", {}, `This could not be loaded: ${failed}`),
+      h("button", { type: "button", id: id + "-again", onclick: again }, "Try again"));
+  }
+  const long = since && Date.now() - since > SLOW_LOAD;
+  return h("div", { class: "panel empty", id, role: "status" }, long
+    ? `Still loading after ${Math.round((Date.now() - since) / 1000)} seconds. The server is busy; this page fills in by itself when the answer arrives.`
+    : "Loading…");
+}
+
 function viewStats() {
   const st = state.stats;
-  if (!st || !st.library) return [h("div", { class: "panel empty" }, "Loading…")];
+  if (!st || !st.library) {
+    return [loadingPanel("stats-loading", state.statsFailed, statsAsking, () => { state.statsFailed = ""; loadStats(); render(); })];
+  }
   const t = st.totals, lib = st.library, bySize = state.statsBy === "size";
   const since = (ts) => (ts ? `since ${new Date(ts * 1000).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })}` : "since the first job");
   const reload = async () => { state.stats = await api(statsUrl()); state.statsAt = Date.now(); render(); };
@@ -2298,11 +2340,10 @@ function viewStats() {
   const libraryRing = (title, key) => (unscanned
     ? h("section", { class: "panel card" }, h("span", { class: "label" }, title), h("div", { class: "empty" }, "Scan the library to fill this."))
     : ringCard(title, lib.rings[key].map((p) => ({ ...p, open: { [key]: p.name }, color: key === "resolution" && p.slot !== "other" ? `var(--r${p.slot + 1})` : SLOT_COLOR(p.slot) })), bySize));
-  // A reason opens the files whose latest record says so, decided since the counters were reset. "Other reasons" is not one reason: no click.
-  const reasons = st.reasons.slice(0, 5).map((r) => ({ name: r.status === "failed" ? `Failed: ${r.category}` : r.category, value: r.files, text: r.files.toLocaleString(), color: r.status === "failed" ? "var(--bad)" : "",
+  // Every reason has its own bar, and each bar opens its files. The server counts the bars from the same reading of the
+  // library, by the same filters, as the list a bar opens (files.reasons), so a bar and its list show one number.
+  const reasons = st.reasons.map((r) => ({ name: r.status === "failed" ? `Failed: ${r.category}` : r.category, value: r.files, text: r.files.toLocaleString(), color: r.status === "failed" ? "var(--bad)" : "",
     open: { status: r.status === "failed" ? "failed" : "kept", reason: r.category, since: st.since || "" } }));
-  const rest = st.reasons.slice(5).reduce((a, r) => a + r.files, 0);
-  if (rest) reasons.push({ name: "Other reasons", value: rest, text: rest.toLocaleString(), color: "var(--s-other)" });
   // Space saved, one part for each watch folder (the outermost, with everything below it) and one for files outside them all.
   const watched = (st.by_watch || []).map((w, i) => ({ name: w.watched ? short(w.name) : "Unwatched", files: w.files, bytes: Math.max(0, w.saved_bytes),
     color: w.watched ? WATCH_COLOR(i) : "var(--s-other)", open: w.watched && w.files ? { folder: w.name, status: "converted" } : null }));
@@ -2894,7 +2935,8 @@ function buildFiles() {
   E.panel = h("aside", { class: "panel fpanel", "aria-label": "File information", hidden: true });
   u.root = h("div", { class: "files" }, E.list, E.panel);
   u.root.addEventListener("keydown", (e) => { if (e.key === "Escape" && u.fileKey && !["INPUT", "SELECT"].includes(e.target.tagName)) filesSet({ file: "" }, true); });
-  api("/library/choices").then((c) => { if (filesUI === u) { u.choices = c; drawFilesFilters(); } }).catch((e) => toast(e.message));
+  filesUI = u;   // set here already: loadFilesChoices() reads it
+  loadFilesChoices();
   return u;
 }
 
@@ -2920,17 +2962,28 @@ function filesSync() {
   drawFilesFilters(); drawFilesHead(); drawFilesList(); drawFilesPanel();
 }
 
+// The list is read from the whole library and can take long on a busy server. The heading says so after a few seconds,
+// and a request that failed says why in the heading, with a button that asks again: the page never stays on "Loading…".
 async function loadFilesList() {
   const u = filesUI, key = u.listKey;
-  u.loading = true;
+  const mine = (u.asking = Date.now());   // also tells this request from a later one for the same filters
+  const current = () => filesUI === u && u.listKey === key && u.asking === mine;
+  u.loading = true; u.failed = "";
+  setTimeout(() => { if (current() && u.loading) drawFilesHead(); }, SLOW_LOAD + 100);
   try {
     const found = await api("/library/files?" + key);
-    if (filesUI !== u || u.listKey !== key) return;   // overtaken by a newer filter
+    if (!current()) return;   // overtaken by a newer filter
     u.list = found;
-  } catch (e) { if (filesUI === u && u.listKey === key) toast(e.message); }
-  if (filesUI !== u || u.listKey !== key) return;
+  } catch (e) {
+    if (!current()) return;
+    u.failed = e.message || "the server did not answer";
+  }
   u.loading = false;
   drawFilesHead(); drawFilesList();
+}
+function loadFilesChoices() {
+  const u = filesUI;
+  api("/library/choices").then((c) => { if (filesUI === u) { u.choices = c; drawFilesFilters(); } }).catch(() => { /* the list's own heading says when the server does not answer */ });
 }
 
 async function loadFilesInfo() {
@@ -2965,8 +3018,13 @@ function drawFilesHead() {
   u.els.crumb.replaceChildren(...[
     h("a", { href: "#stats" }, "Statistics"), h("span", { class: "msg", "aria-hidden": "true" }, " / "),
     h("h2", {}, filesTitle(p)),
-    h("span", { class: "msg", role: "status" }, l ? `${l.count.toLocaleString()} file${l.count === 1 ? "" : "s"}, ${bytes(l.bytes)}${folder ? ` in ${folder}` : ""}` : "Loading…"),
-    p.get("since") ? h("span", { class: "msg wide" }, `Decided since the counters were reset (${day(Number(p.get("since")))}). The card on the Statistics page counts results, so a file processed twice counts twice there and once here.`) : null,
+    u.failed
+      ? h("span", { class: "msg loadfailed", role: "alert", id: "files-failed" }, `This list could not be loaded: ${u.failed} `,
+          h("button", { type: "button", class: "small", id: "files-again", onclick: () => { if (!u.choices) loadFilesChoices(); loadFilesList(); drawFilesHead(); } }, "Try again"))
+      : u.loading && Date.now() - u.asking > SLOW_LOAD
+        ? h("span", { class: "msg", role: "status", id: "files-slow" }, "Still loading. The server is busy; the list appears by itself when the answer arrives.")
+        : h("span", { class: "msg", role: "status" }, l && !u.loading ? `${l.count.toLocaleString()} file${l.count === 1 ? "" : "s"}, ${bytes(l.bytes)}${folder ? ` in ${folder}` : ""}` : "Loading…"),
+    p.get("since") ? h("span", { class: "msg wide" }, `Decided since the counters were reset (${day(Number(p.get("since")))}).`) : null,
     p.get("health") ? h("span", { class: "msg wide" }, "Each file is listed with the verdict of its latest check since the counters were reset. A checked file that is not in the library scan is not listed.") : null,
   ].filter(Boolean));
 }
@@ -3162,30 +3220,71 @@ function render() {
   const active = document.activeElement;
   if (!wasGated && active && main.contains(active) && ["INPUT", "SELECT"].includes(active.tagName)) return; // do not redraw under the user's cursor
   if (!wasGated && openMenu && main.contains(openMenu.root)) return;   // nor under an open menu: the list is drawn again once it is closed
+  if (!wasGated && pressed()) { drawOnRelease = true; return; }        // nor under a pressed button: see pressed()
   main.replaceChildren(...VIEWS[state.view]().filter(Boolean));
 }
+// A click needs the same element under the pointer when it goes down and when it comes up. A page that is drawn
+// again in between replaces the element, and the click is lost: about one press in ten on the Queue page, which is
+// drawn every two seconds. So the page is left alone while a pointer is down inside it and drawn when it is let go.
+// A press that never ends (let go outside the window on some systems) stops counting after five seconds.
+let pressedAt = 0, drawOnRelease = false;
+const pressed = () => pressedAt && Date.now() - pressedAt < 5000;
+main.addEventListener("pointerdown", () => { pressedAt = Date.now(); }, true);
+for (const name of ["pointerup", "pointercancel"]) {
+  window.addEventListener(name, () => {
+    pressedAt = 0;
+    if (drawOnRelease) { drawOnRelease = false; setTimeout(render, 0); }   // after the click this release belongs to
+  }, true);
+}
 
-async function refresh() {
+// A switch whose new state is certain (pause, resume) is drawn before the server has answered, so the press shows at
+// once on a slow line. `change` sets it in the status the page holds; a status that was asked for before the press
+// is dropped (state.ahead), or it would draw the old state back for a moment. The refresh after the answer shows
+// what the server holds, also when it refused.
+function drawnAhead(change, request) {
+  state.ahead = (state.ahead || 0) + 1;
+  if (state.status) { change(state.status); render(); }
+  return request.then(refresh, (e) => { refresh(); throw e; });
+}
+// One refresh asks for everything the open page shows at the same time, so it takes one round trip however many
+// requests it makes: through a tunnel each request costs its own delay, and one after another they added up.
+async function refreshOnce() {
   if (gated()) return;
-  const first = !state.status;
+  const first = !state.status, view = state.view;
   try {
-    state.status = await api("/status");
-    if (state.view === "queue" || state.view === "history") await loadJobs(state.view);
-    if (state.view === "queue") state.recent = await api("/jobs?view=history&limit=5");
-    if (state.view === "queue" && state.chartOpen && state.sysRange !== "2m") state.sysHistory = await api("/system/history?range=" + state.sysRange);   // nothing is fetched for a closed chart
-    if (state.view === "tests") state.tests = await api("/tests");
-    if (state.view === "library" && state.libraryView !== "watched" && state.browse && state.browse.root && Date.now() - (state.browseAt || 0) >= BROWSE_EVERY) await refreshBrowse();
-    if (state.view === "issues" && state.issues && state.issues.issues.length + (state.submark ? state.submark.items.length : 0) !== state.status.issues) { state.issues = await api("/issues"); await loadSubmark(); render(); }
-    else if (state.view === "issues" && state.submark && state.submark.state === "searching") { await loadSubmark(); render(); }
-    if (state.view === "stats" && Date.now() - state.statsAt > 15000) {  // slow-moving figures: every 15 seconds is enough
-      const fresh = await api(statsUrl()), changed = JSON.stringify(fresh) !== JSON.stringify(state.stats);
-      state.stats = fresh; state.statsAt = Date.now();
-      if (changed) render();  // only when something moved, so a tooltip or an open table is not redrawn away
+    const ahead = state.ahead || 0;
+    const asked = [api("/status").then((st) => { if (ahead === (state.ahead || 0)) state.status = st; })];
+    if (view === "queue" || view === "history") asked.push(loadJobs(view));
+    if (view === "queue") asked.push(api("/jobs?view=history&limit=5").then((found) => { state.recent = found; }));
+    if (view === "queue" && state.chartOpen && state.sysRange !== "2m") {   // nothing is fetched for a closed chart
+      const range = state.sysRange;
+      asked.push(api("/system/history?range=" + range).then((found) => { if (state.sysRange === range) state.sysHistory = found; }));
+    }
+    if (view === "tests") asked.push(api("/tests").then((found) => { state.tests = found; }));
+    if (state.view === "library" && state.libraryView !== "watched" && state.browse && state.browse.root && Date.now() - (state.browseAt || 0) >= BROWSE_EVERY) asked.push(refreshBrowse());
+    await Promise.all(asked);
+    if (state.view === "issues" && state.issues && state.issues.issues.length !== state.status.issues) { state.issues = await api("/issues"); render(); }
+    if (state.view === "stats") {
+      if (Date.now() - state.statsAt > 15000) loadStats();   // slow-moving figures: every 15 seconds is enough
+      if (!state.stats || !state.stats.library) render();    // still on its first load: the line that says how long it has taken
     }
   } catch (e) { /* server unreachable: keep the last state on screen */ }
   // History keeps its list current also while its name box or a choice holds the cursor, when render() would leave the page alone.
   if (state.view === "history" && !first && $("#hist-list") && document.activeElement && ["histName", "histStatus", "histSort", "histSub"].includes(document.activeElement.id) && histRedraw()) renderHeader();
   else if (["queue", "history", "tests"].includes(state.view) || first) render(); else renderHeader();
+}
+// One refresh runs at a time. A call made while one is under way is answered by a second run that starts when the
+// first has ended: what the first fetched may be older than the request that asked for the refresh.
+// A page that was just opened does not wait for the run of the page before it: `atOnce` starts its own.
+let refreshRun = null, refreshNext = null;
+function refresh(atOnce) {
+  if (!refreshRun || atOnce === true) {
+    const run = refreshOnce().finally(() => { if (refreshRun === run) refreshRun = null; });
+    refreshRun = run;
+    return run;
+  }
+  if (!refreshNext) refreshNext = refreshRun.then(() => { refreshNext = null; return refresh(); });
+  return refreshNext;
 }
 
 function route() {
@@ -3207,8 +3306,9 @@ function route() {
   if (state.view === "issues") state.issues = null;
   main.replaceChildren();
   render();
-  refresh();
+  refresh(true);
 }
 window.addEventListener("hashchange", route);
 api("/auth/me").then((me) => { state.me = me; }).catch(() => { state.me = null; }).finally(route);
-setInterval(() => { if (!document.hidden && !$("#dialog").open) refresh(); }, 2000);
+// The timer starts no refresh while one is still under way: on a slow line they would pile up.
+setInterval(() => { if (!document.hidden && !$("#dialog").open && !refreshRun) refresh(); }, 2000);

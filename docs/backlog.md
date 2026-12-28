@@ -12,8 +12,10 @@ Nothing is queued. New requests go here with the date; nothing is built until th
 From 0.15.0, on the owner's server:
 - The three files that failed or were kept for a track mark or for a video the copy would have saved:
   a Retry of each, and what History then says.
-- The list "Subtitle default mark" on the Issues page: how many files it names, how long the search
-  took (it is logged), and that clearing one leaves the file playing as before with the subtitle off.
+- From 0.15.1: whether the log shows any line "Slow answer" while films are in work, and for which
+  route. None is expected; a line names the request that still holds up the pages.
+- From 0.15.1: the pages through the owner's tunnel (clicks, the chart, the tabs), and the Queue page's
+  two panels on a real phone.
 - A file whose video is copied under the new 5% rule: that History says "video copied".
 - Whether any file ends as "Source file no longer exists", and that none of them was still there.
 - A log export of the real library: the number of parts, their sizes and the time (logged), full and redacted.
@@ -152,6 +154,10 @@ The owner runs the Test bench on their server and exports the results (tests and
 
 ## Ideas raised, not requested
 
+- Job threads and the pages share one interpreter (see AGENTS.md, work in the web process). Two ways to
+  make the pages independent of whatever a job thread does, neither asked for: a shorter switch interval
+  of the interpreter, or reading the library snapshot without holding the database lock.
+
 - Scoring the whole file while it is encoded (`tools.run_encode_into_score`), which would need no line
   for verification. Not chosen; the owner picked the two lines.
 - Keeping finished encodes across a restart. Today a file that waits in a line starts again from analysis.
@@ -181,9 +187,6 @@ The owner runs the Test bench on their server and exports the results (tests and
 
 ## Planned changes of direction
 
-- The one-time list "Subtitle default mark" (`vc/submark.py`) and MKVToolNix in the image are to be
-  removed in the build after the one that follows 0.15.0, once the owner's list is empty. AGENTS.md says
-  what goes with it.
 - The Test bench will be removed once tuning is done. Do not build other features on top of it. Test
   profiles and `detail.coverage_check` exist only for tuning.
 - After development ends, all learning must happen inside the app with no outside service.

@@ -16,7 +16,7 @@ from pydantic import BaseModel
 import threading
 
 from . import (__version__, about, audio, audiocheck, auth, catalog, classify, compare, config, files, folders, hardware, issues, learn, logexport,
-               locations, log, scanner, storage, submark, telemetry, testbench, testprofile, tools, update)
+               locations, log, scanner, storage, telemetry, testbench, testprofile, tools, update)
 from .db import ACTIVE, FINISHED, NO_BACKUP_ACK, Database
 from .probe import probe
 from .redact import quote
@@ -55,13 +55,11 @@ async def lifespan(app: FastAPI):
     manager = Manager(db)
     manager.player_files = compare.player.files
     manager.start()
-    submark.start(db)   # the one-time search for subtitle default marks (vc/submark.py)
     sampler.start()
     yield
     compare.player.close()
     sampler.stop()
     manager.stop()
-    submark.stop()
     log.log.info("Media Converter stopped")
 
 
@@ -128,10 +126,43 @@ async def gate(request: Request, call_next):
     return response
 
 
+# An answer that took this long is written to the log, so a page that hangs leaves a trace of which request
+# it waited for. Named by method and route only: the address itself is the sender's text and can hold a name.
+SLOW_SECONDS = 2.0
+SLOW_REPEAT = 60.0   # seconds before the same route is written again; the answers in between are counted
+SLOW_EXPECTED = {("POST", "/api/export/logs"), ("GET", "/api/export/logs")}   # these write the export while the page waits
+_slow_lock = threading.Lock()
+_slow_seen: dict[tuple[str, str], list[float]] = {}   # route -> [when last written, slow answers since then]
+
+
+def note_slow(method: str, path: str, seconds: float, now: float | None = None) -> bool:
+    """Write a slow answer to the log. False when it was only counted, or is of a route that is expected to take long."""
+    if seconds < SLOW_SECONDS or (method, path) in SLOW_EXPECTED:
+        return False
+    now = time.time() if now is None else now
+    with _slow_lock:
+        seen = _slow_seen.setdefault((method, path), [0.0, 0])
+        if now - seen[0] < SLOW_REPEAT:
+            seen[1] += 1
+            return False
+        more, seen[0], seen[1] = int(seen[1]), now, 0
+    log.log.warning("Slow answer: %s %s took %.1f s%s", method, path, seconds,
+                    f" ({more} more slow answer(s) of this route since the last line)" if more else "")
+    return True
+
+
 @app.middleware("http")
 async def security_headers(request: Request, call_next):
-    """Outermost: also covers the pages, the files they load and every refusal."""
-    response = await call_next(request)
+    """Outermost: also covers the pages, the files they load and every refusal. Times every answer."""
+    began = time.monotonic()
+    try:
+        response = await call_next(request)
+    finally:
+        took = time.monotonic() - began
+        if took >= SLOW_SECONDS:
+            # The route as it is written in this file ("/api/jobs/{job_id}"), never the address as it was sent.
+            route = getattr(request.scope.get("route"), "path", "") or ("/api/..." if request.scope["path"].startswith("/api/") else "a file of the page")
+            note_slow(request.method if request.method in ("GET", "HEAD", "POST", "PUT", "PATCH", "DELETE") else "?", route, took)
     for name, value in SECURITY_HEADERS.items():
         response.headers.setdefault(name, value)
     return response
@@ -365,7 +396,7 @@ def status():
     """Everything the dashboard polls, in one call."""
     system = sampler.snapshot()
     return {"stats": db.stats(), "ledger": db.ledger_stats(), "ledger_copies": db.ledger_copies(), "gpus": system["gpus"], "system": system, "settings": db.settings(),
-            "issues": db.issue_count() + submark.count(db),   # the one-time subtitle mark list counts in the tab's number (vc/submark.py)
+            "issues": db.issue_count(),
             "locations": locations.listing(db, in_use=_library_in_use), "low_space": manager.low_space, "missing": manager.missing,
             "no_backup_ack": db.meta(NO_BACKUP_ACK) if config.deletes_originals(db.settings()) else None,
             "active": by_step([db.get_job(i) for i in manager.running_ids()]), "paused": manager.paused_ids(), "time": time.time(),
@@ -795,38 +826,6 @@ def issue_dismiss(body: IssueIds, request: Request):
     return {"dismissed": count}
 
 
-# The one-time list of subtitle default marks (vc/submark.py). To be removed with that module. ---------------
-class MarkFiles(BaseModel):
-    keys: list[str] | None = None
-
-
-@app.get("/api/submark")
-def submark_list():
-    """Converted files whose first subtitle track may carry a default mark the original did not have."""
-    return submark.listing(db)
-
-
-@app.post("/api/submark/clear")
-def submark_clear(body: MarkFiles, request: Request):
-    """Clear the mark in the files with these keys, or in every listed file whose first subtitle is not also forced. Nothing is encoded again."""
-    try:
-        done = submark.clear(db, body.keys)
-    except RuntimeError as exc:
-        raise HTTPException(409, str(exc))
-    log.log.info("Subtitle default mark: %d cleared, %d no longer listed, %d not changed, asked by %s",
-                 done["cleared"], done["gone"], len(done["failed"]), request.state.user["username"])
-    return done
-
-
-@app.post("/api/submark/keep")
-def submark_keep(body: MarkFiles, request: Request):
-    """Take files off the list and leave them as they are."""
-    left = submark.keep(db, body.keys or [])
-    log.log.info("Subtitle default mark: %d file(s) left as they are, asked by %s", left, request.state.user["username"])
-    return {"kept": left}
-# ---------------------------------------------------------------------------------------------------------
-
-
 @app.get("/api/issues/export")
 def issue_export():
     """The open entries with file and folder names replaced by codes, as a file to hand over."""
@@ -846,7 +845,9 @@ def statistics(days: int = 30, folder: str = ""):
     The folder is only compared with stored paths; nothing is opened by it.
     """
     folder = folder[:1024]
-    return {**learn.statistics(db, max(1, min(days, 3650)), folder, list(config.MEDIA_ROOTS), [w["path"] for w in db.watches()]),
+    found = learn.statistics(db, max(1, min(days, 3650)), folder, list(config.MEDIA_ROOTS), [w["path"] for w in db.watches()])
+    # "Why files were kept or failed" is counted from the library's files, as the list behind each bar is (files.reasons).
+    return {**found, "reasons": files.reasons(files.snapshot(db), folder, float(found["since"] or 0.0)),
             "library": catalog.summary(db, folder)}
 
 

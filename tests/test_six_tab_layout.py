@@ -2,7 +2,7 @@
 
 What is tested: the tab bar reads Queue, History, Issues, Statistics, Library, Test bench (hidden unless
 Development mode is on), Settings; an address of a page that moved leads to its new place (Watch folders is the
-Library's view "Watched", About is the last page of Settings); the settings pages that were merged still answer to
+Library's view "Watched folders", About is the last page of Settings); the settings pages that were merged still answer to
 their old addresses; the header says "N in work" and has one Account menu; the settings menu shows only how many
 settings differ from the defaults; the Issues page opens with one line and keeps the rest behind "More".
 The page has no build step and no test runner of its own, so its own files are read here.
@@ -32,7 +32,7 @@ def test_addresses_of_pages_that_moved_lead_to_their_new_place():
     assert "watch:" not in views and "about:" not in views, "the two pages are no longer pages of their own"
     # The list of all files keeps its address (#files?…), is a view of the Library, and lights the Library tab.
     assert 'state.view === "files" && a.dataset.view === "library"' in PAGE
-    assert 'tab("folders", "#library", "Folders"), tab("files", "#files", "All files"), tab("watched", "#library/watched", "Watched")' in PAGE
+    assert 'tab("folders", "#library", "Folders"), tab("files", "#files", "All files"), tab("watched", "#library/watched", "Watched folders")' in PAGE
 
 
 def test_merged_settings_pages_answer_to_their_old_addresses():

@@ -173,6 +173,72 @@ def _differences(pairs: list[tuple]) -> str:
     return "; ".join(f"{name}: {said(a)} in the source, {said(b)} in the output" for name, a, b in pairs if a != b)
 
 
+
+# A film has hundreds of thousands of video packets, and these two read a line for each inside the web
+# process. Each list is grown in place. A list that is copied for every packet costs time by the square of
+# the film's length: minutes for a film, during which every page waits for the interpreter.
+
+def packet_listing(path: str) -> tuple[list[tuple[int, str]], list[float] | None]:
+    """A framecrc listing as (size, checksum) of every packet in the order stored, and the times in seconds (None when one has none)."""
+    packets: list[tuple[int, str]] = []
+    times: list[float] | None = []
+    base = 0.0
+    with open(path, errors="replace") as fh:
+        for line in fh:  # "stream, dts, pts, duration, size, checksum"; lines beginning "#" describe the stream
+            if line.startswith("#tb"):
+                num, _, den = line.split(":", 1)[1].strip().partition("/")
+                base = int(num) / int(den)
+            parts = [x.strip() for x in line.split(",")]
+            if len(parts) < 6 or line.startswith("#"):
+                continue
+            packets.append((int(parts[4]), parts[5]))
+            if times is not None:
+                try:
+                    pts = int(parts[2])
+                except ValueError:
+                    pts = 2 ** 63
+                if abs(pts) > 2 ** 62:  # a packet without a time
+                    times = None
+                else:
+                    times.append(pts * base)
+    return packets, times
+
+
+def source_listing(path: str) -> tuple[int, list[int], list[int] | None, float]:
+    """A framecrc listing of the source's video as (bytes in all, each packet's size, each packet's time in the
+    stream's own unit or None when one has none, that unit in seconds or 0.0 when it is not stated)."""
+    total, base = 0, 0.0
+    sizes: list[int] = []
+    times: list[int] | None = []
+    with open(path, errors="replace") as fh:
+        for line in fh:  # "stream, dts, pts, duration, size, checksum"; lines beginning "#" describe the stream
+            parts = line.split(",")
+            if line.startswith("#tb"):  # "#tb 0: 1/1000": the unit of the times below
+                try:
+                    num, _, den = line.split(":", 1)[1].strip().partition("/")
+                    base = int(num) / int(den)
+                except (ValueError, IndexError, ZeroDivisionError):
+                    base = 0.0
+            if len(parts) < 6 or line.startswith("#"):
+                continue
+            try:
+                size = int(parts[4])
+            except ValueError:
+                continue
+            total += size
+            sizes.append(size)
+            if times is not None:
+                try:
+                    pts = int(parts[2])
+                except ValueError:
+                    pts = 2 ** 63
+                if abs(pts) > 2 ** 62:  # a packet without a time
+                    times = None
+                else:
+                    times.append(pts)
+    return total, sizes, times, base
+
+
 def frame_times(output: list[float] | None, source: list[float] | None) -> dict:
     """How far the output's picture times are from the source's, each counted from its file's first picture.
 
@@ -1713,21 +1779,7 @@ class Pipeline:
         listing = os.path.join(self.workdir, f"video_packets_{'out' if path == self.temp_out else 'src'}.txt")
         try:
             run_ffmpeg(["-i", path, "-map", f"0:{v_index}", "-c", "copy", "-bsf:v", SOURCE_LISTING_ORDER, "-f", "framecrc", listing], cancel=self.cancel)
-            packets, times, base = [], [], 0.0
-            with open(listing, errors="replace") as fh:
-                for line in fh:  # "stream, dts, pts, duration, size, checksum"; lines beginning "#" describe the stream
-                    if line.startswith("#tb"):
-                        num, _, den = line.split(":", 1)[1].strip().partition("/")
-                        base = int(num) / int(den)
-                    parts = [x.strip() for x in line.split(",")]
-                    if len(parts) < 6 or line.startswith("#"):
-                        continue
-                    packets.append((int(parts[4]), parts[5]))
-                    try:
-                        times = None if times is None or abs(int(parts[2])) > 2 ** 62 else [*times, int(parts[2]) * base]
-                    except ValueError:
-                        times = None
-            return packets, times
+            return packet_listing(listing)
         finally:
             if os.path.exists(listing):
                 os.remove(listing)
@@ -2061,30 +2113,8 @@ class Pipeline:
                         out_times = None
             self._out_rates = quality._profile(rows)
             self._encoded_packets = len(rows)
-            source_bytes = source_packets = 0
-            base, src_times = 0.0, []
-            sizes: list[int] = []
-            with open(src_stats, errors="replace") as fh:
-                for line in fh:  # "stream, dts, pts, duration, size, checksum"; lines beginning "#" describe the stream
-                    parts = line.split(",")
-                    if line.startswith("#tb"):  # "#tb 0: 1/1000": the unit of the times below
-                        try:
-                            num, _, den = line.split(":", 1)[1].strip().partition("/")
-                            base = int(num) / int(den)
-                        except (ValueError, IndexError, ZeroDivisionError):
-                            base = 0.0
-                    if len(parts) >= 6 and not line.startswith("#"):
-                        try:
-                            source_bytes += int(parts[4])
-                        except ValueError:
-                            continue
-                        sizes.append(int(parts[4]))
-                        source_packets += 1
-                        try:
-                            pts = int(parts[2])
-                            src_times = None if src_times is None or abs(pts) > 2 ** 62 else [*src_times, pts]  # a packet without a time
-                        except ValueError:
-                            src_times = None
+            source_bytes, sizes, src_times, base = source_listing(src_stats)
+            source_packets = len(sizes)
             src_seconds = [t * base for t in src_times] if src_times and base > 0 else None
             empty = 0
             if info.codec == "mpeg4" and source_packets - len(rows) > PICTURES_ALLOWED:

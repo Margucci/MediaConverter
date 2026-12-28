@@ -34,7 +34,7 @@ def test_the_drawing_does_not_wait_for_the_cursor_and_puts_it_back():
 
 
 def test_the_general_redraw_still_leaves_a_page_alone_under_the_cursor():
-    render = body("function render() {", "async function refresh() {")
+    render = body("function render() {", "async function refreshOnce() {")   # the refresh is refreshOnce since 0.15.1
     assert '["INPUT", "SELECT"].includes(active.tagName)) return;' in render, "typing in a settings box is not redrawn away"
 
 

@@ -281,19 +281,38 @@ Release checklist:
 - `vc/mpeg4.py` counts the coded pictures of an MPEG-4 Part 2 stream from its picture headers. It answers
   None for anything it cannot read for certain, and the callers then keep the plain packet count. Never
   turn an unreadable header into "no picture": that would excuse real damage.
-- `vc/submark.py` is a one-time tool (the list "Subtitle default mark" on the Issues page) and is meant to
-  be removed in the build after the one that follows 0.15.0, once the owner's list is empty. What goes
-  with it: the module, the block of routes "/api/submark" and the three lines that name `submark` in
-  `vc/api.py` (import, lifespan start and stop, the count in `/api/status`), `db.backups_of` and
-  `db.output_changed` if nothing else uses them, the block "subtitle default mark" in `web/app.js` with
-  `submarkPanel()` in `viewIssues` and the two lines in `refresh`, `tests/test_subtitle_mark_list_and_clearing.py`,
-  and MKVToolNix in the Dockerfile and in the workflow's test job. The stated track marks and their check
-  stay for good.
 - In a test, a second user must set their own password (`POST /api/auth/password`) before a role is
   tested: until then every route answers 403, and a test of "this role is refused" passes for the wrong
   reason. Pair each refusal with a request the role is allowed.
 - The files in work are listed last step first by `api.by_step`; the page draws them in that order and
   numbers the cards by their place.
+- **Nothing that runs in the web process may work through a file's packets or frames slowly.** Job
+  threads share the interpreter with the pages. While one of them runs Python code without a pause, a
+  request that reads many rows gets the interpreter back only every few milliseconds, once per row, and
+  it holds the database lock while it reads (`Database._exec`): one slow loop froze every page for
+  minutes in 0.15.0. Per-packet and per-frame data is read in time proportional to its length
+  (`pipeline.packet_listing`, `pipeline.source_listing`): grow a list in place, never build it anew
+  from itself (`x = [*x, item]`; a test searches the program for that pattern). Work that is heavier
+  belongs in a child process.
+- An answer that took over `api.SLOW_SECONDS` is logged by `api.note_slow`, named by the route as it is
+  written in `vc/api.py`, never by the address as sent. Keep it that way: an address can hold a name.
+  A route that is expected to take long goes into `api.SLOW_EXPECTED`.
+- Page code, refresh: `refresh()` runs one `refreshOnce()` at a time; `refreshOnce` sends everything
+  the open page needs together and awaits once. Add a new request to that list, never as an `await` of
+  its own before it. Data that can take long (the Statistics figures, `loadStats`) is fetched beside
+  the refresh, with its own "one at a time" flag, so it cannot hold up the header. `route()` calls
+  `refresh(true)`, which does not wait for the run of the page before it.
+- Page code, redraws: `render()` leaves `main` alone while a pointer is down inside it (`pressed()`)
+  and draws on release; a redraw between down and up loses the click. A fold on a page that the
+  refresh redraws (Queue, History, Test bench) keeps its open state in `state` (`keptFold`,
+  `state.queueOpen`); a plain `<details>` there closes by itself.
+- Page code, loading: data that is not there yet is shown with `loadingPanel` or, in the file list,
+  by `drawFilesHead`: "Loading…", after `SLOW_LOAD` "Still loading", and a failed request with its
+  reason and "Try again". Never leave a page on "Loading…" after a request failed.
+- The panel "Why files were kept or failed" is counted by `files.reasons` from the shared reading of
+  the library, through the same filters as the list a bar opens. `learn.statistics` still returns
+  `reasons` counted from finished jobs; the statistics route replaces it. Do not show the job count
+  beside a list of files again.
 - Stand-in media that several tests need is built in `tests/standins.py`, with ffmpeg alone.
 - No figure, title or path from a real library goes into code, tests, docs or commit messages. Use
   made-up ones ("Night Train", "Harbour Lights") or general wording; measured results that the owner

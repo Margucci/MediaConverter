@@ -168,10 +168,10 @@ def check(info: MediaInfo, depth: str = "quick", cancel=None, on_progress=None) 
     """
     started = time.time()
     packets = ErrorLines()
-    order = VIDEO_ORDER if info.v_index >= 0 and any(name in NO_DECODE_TIMES for name in (info.container or "").split(",")) else []
+    order = list(VIDEO_ORDER) if info.v_index >= 0 and any(name in NO_DECODE_TIMES for name in (info.container or "").split(",")) else []
     for pos, track in enumerate(info.audio):
         if track.codec in PACKED_AUDIO:
-            order = [*order, f"-bsf:a:{pos}", EQUAL_TIMES_APART]
+            order += [f"-bsf:a:{pos}", EQUAL_TIMES_APART]
     try:
         # Position and progress by the pictures copied: ffmpeg's clock follows the track furthest behind, and
         # a subtitle track whose last line comes early would end the count there (see run_ffmpeg).

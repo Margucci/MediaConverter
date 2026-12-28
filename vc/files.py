@@ -135,6 +135,26 @@ def choices(snap: dict) -> dict:
             "health": [v for v in VERDICTS if any(f["health"] == v for f in snap["files"])]}
 
 
+def reasons(snap: dict, folder: str = "", since: float = 0.0) -> list[dict]:
+    """Why files were kept or failed, for the Statistics panel of that name: most files first.
+
+    Counted from the files themselves, through the same filters the list applies when a bar is opened
+    (status, reason, folder, decided since the counters were reset). A bar and its list therefore show one
+    number: a file counts once, under the reason of its latest record in today's words, and a file that
+    waits for another try, was deleted or was replaced is in neither. Counting finished jobs instead (as up
+    to 0.15.0) counted a retried file under a reason its list no longer showed.
+    """
+    found: dict[tuple[str, str], int] = {}
+    for state in ("kept", "failed"):
+        want = clean({"status": state, "folder": folder, "since": since})
+        fits = _matches(snap, want)
+        for f in snap["files"]:
+            if f["reason"] and fits(f):
+                found[(state, f["reason"])] = found.get((state, f["reason"]), 0) + 1
+    return [{"status": KEPT_STATUS[state], "category": category, "files": n}
+            for (state, category), n in sorted(found.items(), key=lambda kv: (-kv[1], kv[0]))]
+
+
 def information(db, path: str) -> dict:
     """Everything on record about one file: the scan, the record of analyzed files, what the app did with it, its issues.
 
