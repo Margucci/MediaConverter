@@ -133,7 +133,6 @@ the handles (`Manager.pause`, `resume`, `paused_ids`); the routes are `POST /api
 | `compare.py` | The side-by-side player: which two files a finished job can be played from, the paired stream and the exact stills, the one player and its processes |
 | `health.py` | Detects damaged sources, classifies the fault, repairs container faults by a verified remux |
 | `update.py` | The update notice (reads the published `VERSION` and `CHANGELOG.md`, sends nothing about the installation, installs nothing) and the state "Prepare for update" |
-| `submark.py` | One-time list of files converted by 0.14.0 or older whose first subtitle track may carry a default mark the original did not have; clears the mark in place with mkvpropedit. To be removed again (AGENTS.md) |
 | `mpeg4.py` | Reads the picture headers of an MPEG-4 Part 2 stream: which entries hold a picture of their own, for the check "pictures" and the Thorough health check |
 | `logexport.py` | The log export: the whole stored log, every finished file, files in work and the waiting line, written to disk and split into parts with a manifest |
 | `recheck.py` | One-time pass at start-up: conversions an earlier version kept as damaged or failed on frame times for a fault of the program are queued again |
@@ -326,5 +325,20 @@ pairs its gauges with `pair()`; the memory lines and the chart fold, each state 
 (`#histSub`) and "Clear these" send the same `name`, `status` and `sub` to `GET /api/jobs` and
 `POST /api/jobs/clear`. The Statistics page draws the Status ring and the ring of space saved by watch
 folder (`by_watch` in the statistics answer) with `ringCard`. The log export is prepared by
-`prepareExport` and its parts are listed by `exportParts`. The Issues page ends with `submarkPanel()`,
-the one-time list of `vc/submark.py`.
+`prepareExport` and its parts are listed by `exportParts`.
+
+Since 0.15.1: `refresh()` runs one `refreshOnce()` at a time, which sends the page's requests together;
+the timer starts none while one runs, and `route()` starts its own at once. `render()` waits while a
+pointer is down inside the page. `drawnAhead` draws a pause or resume before the server answers and
+drops a status that was asked for before the press. The Queue page is the row of cards and System
+panel, then `recentPanel()` across the page, then the Rundown; both panels fold through
+`queueFoldHead` with their state in `state.queueOpen` (kept in the browser as `vc-queue-recent` and
+`vc-queue-rundown` on a wide screen, closed at every load when the page was opened at phone width).
+The update notice's folds are built by `keptFold`. The chart's stage names are placed by `stageLabels`.
+The Statistics figures are loaded by `loadStats` beside the refresh; `loadingPanel` and the file list's
+heading show a slow or failed load. The reasons panel draws one bar for each entry of `reasons` in the
+statistics answer, which the server counts with `files.reasons`.
+
+Inside the web process, `pipeline.packet_listing` and `pipeline.source_listing` read the per-packet
+listings of a file (one line for each video packet) in time proportional to their length; see the rule
+in AGENTS.md on work in the web process. `api.note_slow` logs answers that took over two seconds.

@@ -24,10 +24,6 @@ a fixed address and checked against a checksum:
   November 2026. That publisher deletes daily builds after about two weeks and keeps the last build of
   each month (seen on 2026-12-25: monthly builds back to September 2025).
 
-Since 0.15.0 the test job also installs MKVToolNix from the runner's package source, as the image does
-from its own: `tests/test_subtitle_mark_list_and_clearing.py` clears marks with `mkvpropedit` and skips
-those tests where the tool is missing (a local run without it). Its version is not pinned.
-
 Why: until 0.9.0 CI took the newest static build on every run and encoded with it. On 2026-12-25 that
 build moved x265 from 4.3 to 4.4 and one test failed although no code had changed
 (`tests/test_sample_methods.py`: the two sample methods, which had agreed within 1%, were 6% apart).
@@ -111,7 +107,13 @@ encoder's sample predictions need a look (the test above).
 | `tests/test_details_result_first.py` | A result records its target and floor (one real conversion); a copied video; the reason for a kept or failed file; the folded sections | about a minute |
 | `tests/test_classic_layout_is_gone.py` | The second layout and its switch are removed; an old address lands on the page; a remembered choice is dropped | seconds |
 | `tests/test_track_marks_stay_as_the_source_has_them.py` | No track is marked default unless the source marked it, in every command that writes a kept file; the subtitle check names what differs | under a minute |
-| `tests/test_subtitle_mark_list_and_clearing.py` | The one-time list: which files are candidates, the original in the backup folder decides, clearing in place changes no packet, the records follow, roles. Needs mkvpropedit | seconds |
+| `tests/test_film_packet_lists_do_not_hold_up_the_pages.py` | A listing of 200,000 packets is read within a time limit, in both readings; what they return; no list is copied per item anywhere in the program; a slow answer is logged once a minute by its route | seconds |
+| `tests/test_clicks_answer_at_once_on_a_slow_line.py` | The refresh asks for everything together and runs one at a time; no redraw under a pressed pointer; chart, pause and resume drawn at once; the busy look (page source) | seconds |
+| `tests/test_update_notice_folds_stay_open.py` | The update notice's folds keep their open state across redraws (page source) | seconds |
+| `tests/test_queue_page_panels_fold_and_count_in_queue.py` | Recently finished across the page above the Rundown; both fold; the count tag; remembered on a wide screen, closed at every load on a phone (page source) | seconds |
+| `tests/test_chart_stage_names_keep_apart.py` | The rule that places the stage names above the chart, worked through for every spacing; the page's copy of the rule | seconds |
+| `tests/test_reasons_panel_counts_the_files_its_lists_show.py` | Every bar of "Why files were kept or failed" equals the list it opens: a file that waits again, a deleted file, a second result, an old label, a chosen folder, a reset; slow and failed loads say so (page source) | seconds |
+| `tests/test_subtitle_mark_tool_is_gone.py` | The one-time list of 0.15.0, its routes, its stored list and MKVToolNix are removed | seconds |
 | `tests/test_video_copied_when_encoding_saves_under_five_percent.py` | The video is copied when it would get less than 5% smaller and the audio alone saves enough, also after the search finds nothing, after extra samples and before a retry | minutes |
 | `tests/test_short_samples_are_counted_and_cut_again.py` | A sample that lost pictures at a falsely marked keyframe is counted, cut again from an earlier keyframe, and left out when it stays empty | under a minute |
 | `tests/test_source_file_gone_is_not_an_issue.py` | A source that is gone at the start or when a tool fails ends as "Source file no longer exists"; a missing library folder holds the queue | under a minute |
@@ -195,7 +197,8 @@ These have only been exercised on the owner's server or not at all. State them i
 | Update notice (0.14.0) | Automated tests with the published files supplied by the test, and a browser check with a made-up newer version. A real check against the repository from the owner's network has not run |
 | Six-tab layout (0.14.0; the Classic switch was removed in 0.15.0) | Automated tests that read the page files, and browser checks in headless Chromium with made-up data at 1440 and 1280 wide and at phone width, dark and one light page, as Admin and Viewer. Not checked in Safari or Firefox, on a real phone, or with a real library; Classic was checked page by page only briefly |
 | Track marks as the source has them (0.15.0) | Whole conversions with CPU encoders of generated files with two audio and two subtitle tracks. The two real files that failed on it have not been run again |
-| Subtitle mark list and clearing (0.15.0) | Generated Matroska files written by ffmpeg, cleared with mkvpropedit 82 here; the image installs the version of its Debian release. Not run on a real converted file, on a file of many gigabytes, or on a file a player has open |
+| Pages while a film is finished (0.15.1) | The freeze was found on a real server. Reproduced here with made-up data: while a listing of a film's packets was read the old way, the Statistics request over a library of tens of thousands of made-up files took as long as the reading (about a minute) instead of a quarter of a second, and a single setting asked a second later waited behind it. With the readings corrected: a fifth of a second for 200,000 packets. Not run on a real server; the log line for slow answers is there to show whether anything else holds up the pages |
+| Click response, folds, Queue panels, chart names, reasons lists, slow and failed loads (0.15.1) | Browser checks in headless Chromium with made-up data, with 150 and 400 ms added to every request: showing the chart took 6 to 16 ms (before: about half a second and more), 90 of 90 presses held for 110 ms arrived (before: 81), a page was filled after one round trip. Folds stayed open over three refreshes. The Queue panels were checked at 1600 wide and as an emulated phone: order, widths, the stored choice, closed at every load on the phone, no sideways scrolling. Every bar's number equalled its list. Not checked: Safari, Firefox, a real phone, a real tunnel |
 | Video copy under 5% (0.15.0) | Generated files with CPU encoders. The 5% rests on two real files; no real run yet |
 | Samples counted and cut again (0.15.0) | A generated x265 file with keyframe marks set on ordinary pictures and its seek index hidden. That a real file's short sample has this cause is inferred, not read from the file |
 | Source file gone, missing library folder (0.15.0) | Files deleted and folders renamed during made-up runs with CPU encoders. A dataset that goes away under a running container has not been tried |

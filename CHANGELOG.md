@@ -3,6 +3,88 @@
 All notable changes are recorded here. Versions follow [Semantic Versioning](https://semver.org/).
 The version number lives in the `VERSION` file and is shown in the web UI under About and Settings.
 
+## [0.15.1] - 2026-12-28
+
+### Highlights
+- **The pages no longer freeze while a film is finished.** After every full encode, and twice when a
+  copied video is verified, the app reads one line for each video packet of the file. Both readings
+  copied their list for every packet, so a film took about a minute or more, and for that long every
+  page waited: the Statistics page and its lists stayed on "Loading…", and with one of them open even
+  the sign-in page did not come. Both readings now take a fraction of a second.
+- **A click is answered at once on a slow line.** The page asks for everything it shows in one go
+  instead of one request after another, never starts a second refresh while one is under way, and is
+  not drawn again under a pressed button, which lost about one press in ten on the Queue page.
+- **Every bar of "Why files were kept or failed" opens a list of exactly that many files.** The panel
+  is counted from the library's files by the same rule as the lists; every reason has its own bar.
+- **A page that loads slowly or not at all says so.** The Statistics page and the file lists show that
+  they are still loading, or why they failed with "Try again", in place of an endless "Loading…". An
+  answer that took over two seconds is written to the log.
+- **Queue page**: "Recently finished" lies across the page above the Rundown, both open and close, and
+  the Rundown's heading counts the files in the queue.
+- The one-time list "Subtitle default mark" of 0.15.0 is removed, and MKVToolNix with it.
+
+### Upgrade notes
+- The image no longer contains MKVToolNix. The list "Subtitle default mark" on the Issues page, its
+  routes and what it stored are gone; the Issues number counts issues only. A mark of that kind in a
+  file that was not cleared with 0.15.0 can no longer be cleared from the app. Files converted by
+  0.15.0 or later never get one.
+- The panel "Why files were kept or failed" now counts library files, not finished jobs: a file counts
+  once, under the reason of its latest result in today's words. A file that was tried again and waits,
+  a file that was deleted and a second result of the same file no longer count. The totals at the top
+  of the Statistics page still count the work that was done.
+- The log can now contain lines "Slow answer: GET /api/... took N s". They name the route, never a
+  file. One line per route and minute is written; the others are counted in the next line.
+- The Library's view "Watched" is called "Watched folders". Its address is unchanged.
+
+### Added
+- Queue page: "Recently finished" and the Rundown each have a heading with an arrow that opens and
+  closes the panel. On a wide screen the choice is kept per browser. On a phone both start closed every
+  time the page is loaded, and a tap holds until the next load; nothing is stored from a phone or a
+  narrow window, so the desktop's choice is never changed by it.
+- Queue page: the Rundown's heading shows the number of waiting files as a tag ("676 IN QUEUE") in the
+  style of the header's "3 IN WORK". It replaces "Rundown · N waiting" and stays visible, with Resume
+  queue, Clear waiting and Add files, while the list is closed.
+- Statistics and file lists: a load that takes more than five seconds says "Still loading"; a load that
+  failed says what the server answered and offers "Try again".
+- Log: a line for every answer that took over two seconds (see Upgrade notes).
+- A button whose request is under way is dimmed until the answer is in.
+
+### Changed
+- "Recently finished" moved out of the column of cards and spans the page.
+- The page's two-second refresh sends its requests together and awaits them once. A page that is opened
+  starts its own refresh at once and is filled after one round trip.
+- Pause and Resume, of the queue and of one file, are drawn before the server has answered; the refresh
+  that follows shows what the server holds.
+- The chart on the Queue page opens from the figures the page already has and fetches afterwards.
+- The Statistics figures are fetched beside the refresh, one request at a time, so a slow answer no
+  longer holds up the header and the other pages.
+- Statistics, "Why files were kept or failed": every reason is a bar of its own that opens its list.
+  The bar "Other reasons", which summed everything after the fifth and opened nothing, is gone.
+- Library: the view "Watched" is named "Watched folders", also in the message after a folder was added.
+
+### Fixed
+- The whole app stopped answering for a minute or more at the end of a film's encode and during the
+  verification of a copied video (see Highlights). Seen as: Statistics and file lists on "Loading…",
+  a new tab that loads nothing, a log export that sits on "Writing…", a health request that takes half
+  a minute. Conversions themselves were not affected.
+- Update notice on the Queue page: "Install steps" and "What changed" closed by themselves within two
+  seconds of being opened, because the page was drawn again with both closed. They stay as they are set.
+- A press on a button of the Queue, History or Test bench page was lost when the page was drawn again
+  between pointer down and up.
+- A refresh was started every two seconds although the last one had not ended; on a slow line they
+  piled up.
+- Statistics, "Why files were kept or failed": a bar could show a number and open an empty list (a
+  file that waits for another try; a result an older version had stored under "Other"); bars that open
+  a list were 12 px shorter than the one that did not.
+- A file list whose request failed stayed on "Loading…" with only a passing message.
+- Chart on the Queue page: the name of a stage change near the right edge, written to the left of its
+  line, could cover the name before it. Each name's whole width is now held against the one before it.
+- The list of jobs asked for one page was put on screen when another page had been opened meanwhile.
+
+### Removed
+- The one-time list "Subtitle default mark" (`vc/submark.py`), its routes under `/api/submark`, its
+  panel on the Issues page, its stored list and MKVToolNix in the image and in the test job.
+
 ## [0.15.0] - 2026-12-28
 
 ### Highlights
