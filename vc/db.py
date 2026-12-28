@@ -13,6 +13,9 @@ ACTIVE = ("analyzing", "sampling", "encoding", "verifying", "finalizing")
 NO_BACKUP_ACK = "no_backup_ack"   # meta: who dismissed the standing warning that originals are deleted, and when
 FINISHED = ("done", "skipped", "failed", "cancelled")
 
+# A note on the comments below: an older SQLite (seen on 3.45; 3.53 does not) finds the end of the column before a dropped last column by
+# looking back for a comma, also inside a comment. The app never drops a column, but a test that makes an older
+# database does, so a comment that stands before a table's last column holds no comma.
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS jobs (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -34,8 +37,8 @@ CREATE TABLE IF NOT EXISTS jobs (
     facts TEXT,                          -- what a look at the waiting file found, for ordering the queue
     estimate INTEGER,                    -- bytes this file is expected to save; NULL until looked at
     place REAL,                          -- set by Move to top (negative) or Move to bottom (positive); NULL = where the queue order puts it
-    reason TEXT,                         -- a finished job's reason, History's second filter (learn.reason); NULL until it finishes
-    warned TEXT,                         -- the kinds of its warnings between commas (",sampling_fallback,"); "" for none
+    reason TEXT,                         -- a finished job's reason for History's second filter (learn.reason); NULL until it finishes
+    warned TEXT,                         -- the kinds of its warnings; a comma stands before and after each; empty for none
     start_now INTEGER NOT NULL DEFAULT 0 -- Start was pressed on this waiting file: it runs although the queue is paused
 );
 CREATE INDEX IF NOT EXISTS jobs_status ON jobs(status);
