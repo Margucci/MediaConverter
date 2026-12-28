@@ -5,7 +5,7 @@ up by path, and the lookup stays quick for a folder of a library of 28,000 files
 about 2 ms; the limit below is generous for a slow test machine); a queue request says how many files were left
 out because they were processed before, so the page asks "Include files already processed?" only then; the
 buttons act on the ticked rows or on the open folder and say which; the row's button reads "Details"; the
-storage view keeps "Delete selected"; Watch folders is the view "Watched".
+storage view keeps "Delete selected"; Watch folders is the view "Watched folders".
 """
 import os
 import time

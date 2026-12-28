@@ -44,7 +44,7 @@ def test_the_rundown_leaves_out_files_in_work_and_its_total_matches(client):
 def test_the_page_asks_for_the_waiting_files_and_counts_them_in_the_title():
     assert 'const jobsUrl = (view) => `/jobs?view=${view === "queue" ? "waiting" : view}&paged=1' in PAGE
     queue = part("function viewQueue() {", "// Pages of a job list.")
-    assert "`Rundown · ${waiting.toLocaleString()} waiting`" in queue and "rundownTable(state.jobs, st)" in queue
+    assert "`${waiting.toLocaleString()} in queue`" in queue and "rundownTable(state.jobs, st)" in queue   # since 0.15.1 a tag beside the name
     table = part("function rundownTable(jobs, st) {", "// Standing warnings at the top of the Queue page.")
     assert '["#", "File", "Folder", "Size", "Status", ""]' in table
     assert "state.jobsFirst = found.first; state.jobsLast = found.last;" in PAGE
