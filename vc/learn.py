@@ -37,6 +37,9 @@ CATEGORIES = (  # first match wins
     ("skipped", "Shorter than", "Too short"),
     ("skipped", "Predicted saving", "Saving below the minimum"),
     ("skipped", "No setting that meets", "Saving below the minimum"),
+    ("skipped", "predicted to save", "Saving below the minimum"),
+    ("skipped", "the predicted saving is already", "Saving below the minimum"),
+    ("skipped", "Matroska file", "Cannot be written to Matroska"),
     ("skipped", "not smaller than the source", "Output not smaller than the source"),
     ("failed", "Source file no longer exists", "Source file gone"),
     ("failed", "Verification failed", "Verification failed"),
@@ -54,6 +57,26 @@ def categorize(status: str, message: str) -> str:
         if kind == status and needle in message:
             return label
     return "Error" if status == "failed" else "Other"
+
+
+VERDICTS = {"healthy": "Healthy", "repaired": "Repaired", "repairable": "Repairable", "damaged": "Damaged", "unreadable": "Unreadable"}
+
+
+def reason(job: dict) -> str:
+    """The reason History files a finished job under: the second filter beside its status.
+
+    A conversion's is its category (the one Statistics counts), a health check's its verdict.
+    """
+    status, detail = job.get("status"), job.get("detail") or {}
+    if status == "cancelled":
+        return "Cancelled"
+    if job.get("kind") == "check" and status == "done":
+        return VERDICTS.get((detail.get("health") or {}).get("verdict"), "Checked")
+    if status == "done" and detail.get("restored"):
+        return "Original restored"
+    if status == "done" and (detail.get("result") or {}).get("video") == "copied":
+        return "Converted (video copied)"
+    return categorize(status, job.get("message", ""))
 
 
 def resolution(width: int, height: int) -> str:
@@ -274,7 +297,29 @@ def health_counts(db, since: float, conversions: list[dict], folder: str = "") -
             "damaged_in_conversion": sum(r["category"] == "Damaged source" for r in conversions)}
 
 
-def statistics(db, days: int = 30, folder: str = "", roots: list[str] | None = None) -> dict:
+def by_watch_folder(rows: list[dict], watched: list[str]) -> list[dict]:
+    """Space saved by watch folder: one part for each outermost watch folder, with everything below it, and
+    "Unwatched" for conversions of files outside every watch folder (files added by hand).
+
+    A watch folder inside another one counts in the outer one. Every outermost watch folder is listed, also
+    with nothing converted yet. `rows`: conversion outcomes; a row counts by where its source file lay.
+    """
+    folders = sorted({w.rstrip("/") or "/" for w in watched if w}, key=len)
+    outer = [f for f in folders if not any(f != o and (f + "/").startswith(o.rstrip("/") + "/") for o in folders)]
+    parts = {f: {"name": f, "watched": True, "files": 0, "source_bytes": 0, "saved_bytes": 0} for f in sorted(outer)}
+    rest = {"name": "Unwatched", "watched": False, "files": 0, "source_bytes": 0, "saved_bytes": 0}
+    for r in rows:
+        if r["status"] != "done":
+            continue
+        path = r.get("path") or (r["root"].rstrip("/") + "/-" if r["root"] else "")
+        part = next((parts[f] for f in outer if path == f or path.startswith(f.rstrip("/") + "/")), rest)
+        part["files"] += 1
+        part["source_bytes"] += r["source_size"]
+        part["saved_bytes"] += r["source_size"] - r["output_size"]
+    return [*parts.values(), *([rest] if rest["files"] else [])]
+
+
+def statistics(db, days: int = 30, folder: str = "", roots: list[str] | None = None, watched: list[str] | None = None) -> dict:
     """Everything the Statistics page shows about finished work. Conversions only; tests are counted under learning.
 
     `folder` narrows every figure to one library folder. `by_folder` groups by library folder (the
@@ -322,6 +367,7 @@ def statistics(db, days: int = 30, folder: str = "", roots: list[str] | None = N
         "by_root": _breakdown(rows, lambda r: r["root"]),
         "by_folder": _breakdown(everything, lambda r: folder_of(r.get("path") or (r["root"].rstrip("/") + "/-" if r["root"] else ""), roots or [])
                                 or r["root"]),
+        "by_watch": by_watch_folder(everything, watched or []),
         "folder": folder,
         "reasons": [{"status": status, "category": category, "files": n}
                     for (status, category), n in sorted(reasons.items(), key=lambda kv: -kv[1])],

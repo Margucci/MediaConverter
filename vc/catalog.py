@@ -21,9 +21,9 @@ from .redact import quote
 SLOTS = 4                       # named parts per ring; everything after that is "Other"
 RESOLUTIONS = ["2160p", "1080p", "720p", "SD"]
 KINDS = {"codec": "codec", "container": "container", "resolution": "resolution", "range": "range", "audio": "audio_format"}
-STATES = ("new", "kept", "converted", "waiting", "failed")
-SCAN_EVERY = 24 * 3600          # the library is listed again once a day
-FIRST_SCAN_AFTER = 300          # seconds after start before the daily scan may run, so a restart is not a scan
+STATES = ("new", "kept", "converted", "waiting", "failed", "damaged", "unreadable")
+SCAN_EVERY = 3600               # the library is listed again once an hour (a scan with few changed files takes seconds)
+FIRST_SCAN_AFTER = 300          # seconds after start before the hourly scan may run, so a restart is not a scan
 CACHE_SECONDS = 60
 
 _started = time.time()
@@ -49,8 +49,33 @@ def folder_of(path: str, roots: list[str]) -> str:
     return ""
 
 
-def library(rows: list[dict], ledger: dict[str, str], waiting: set[str], roots: list[str], folder: str = "") -> dict:
-    """The rings. rows: db.catalog(roots). ledger: path -> outcome. waiting: paths of queued and running conversions.
+def state_of(row: dict, entry, waiting: set[str], verdict=None) -> str:
+    """The one state a library file is counted under, in the Status ring and in the list behind it.
+
+    A file counts once, by what was found out about it last: a waiting file is "waiting"; a file whose header
+    the scan could not read is "unreadable"; a health check that found it damaged or unreadable counts when it
+    is newer than the file's conversion record (or there is none); otherwise the record of files already
+    processed decides, where an original kept because its source is damaged counts as "damaged". Everything
+    else is "new". `entry`: the file's record ({"outcome", "reason", "checked"}) or its outcome alone;
+    `verdict`: (verdict, when) of its latest health check.
+    """
+    path = row["path"]
+    if path in waiting:
+        return "waiting"
+    if not row["traits"]:
+        return "unreadable"
+    outcome = entry if isinstance(entry, str) else (entry or {}).get("outcome")
+    recorded = 0.0 if isinstance(entry, str) or not entry else float(entry.get("checked") or 0)
+    if verdict and verdict[0] in ("damaged", "unreadable") and (outcome not in STATES or float(verdict[1] or 0) >= recorded):
+        return verdict[0]
+    if outcome == "kept" and not isinstance(entry, str) and "Source is damaged" in (entry.get("reason") or ""):
+        return "damaged"
+    return outcome if outcome in ("kept", "converted", "failed") else "new"
+
+
+def library(rows: list[dict], ledger: dict, waiting: set[str], roots: list[str], folder: str = "", verdicts: dict | None = None) -> dict:
+    """The rings. rows: db.catalog(roots). ledger: path -> record entry (or its outcome alone). waiting: paths of
+    queued and running conversions. verdicts: path -> (verdict, when) of the latest health check.
 
     The names in a ring and their order come from the whole library, so choosing a folder or
     counting by size never moves a name to another colour.
@@ -74,12 +99,13 @@ def library(rows: list[dict], ledger: dict[str, str], waiting: set[str], roots: 
         rings[ring] = [{"name": n, "files": f, "bytes": b, "slot": i if i < SLOTS else "other"} for i, (n, (f, b)) in enumerate(parts.items())]
     status = {n: [0, 0] for n in STATES}
     inside = [r for r in rows if under(r["path"], folder)]
+    verdicts = verdicts or {}
     for r in inside:
-        state = "waiting" if r["path"] in waiting else ledger.get(r["path"], "new")
-        part = status[state if state in status else "new"]
+        part = status[state_of(r, ledger.get(r["path"]), waiting, verdicts.get(r["path"]))]
         part[0] += 1
         part[1] += r["size"]
-    return {"files": len(inside), "bytes": sum(r["size"] for r in inside), "unread": sum(not r["traits"] for r in inside),
+    # "unread" is the Unreadable part of the Status ring, so the page's note and the slice always say the same number.
+    return {"files": len(inside), "bytes": sum(r["size"] for r in inside), "unread": status["unreadable"][0],
             "folders": sorted({f for f in (folder_of(r["path"], roots) for r in rows) if f}),
             "rings": rings, "status": [{"name": n, "files": f, "bytes": b} for n, (f, b) in status.items()]}
 
@@ -90,7 +116,7 @@ def summary(db, folder: str = "") -> dict:
     The grouping is kept for a minute: the page asks every 15 seconds and a library has thousands of rows.
     """
     found = shared(db, "rings\x00" + folder, lambda data: library(
-        data["rows"], {path: entry["outcome"] for path, entry in data["ledger"].items()}, data["waiting"], data["roots"], folder))
+        data["rows"], data["ledger"], data["waiting"], data["roots"], folder, data["verdicts"]))
     scan = testbench.state()
     return {**found, "folder": folder, "scanned_at": db.meta("library_scanned_at", 0.0), "left_out": int(db.meta("library_scan_left_out", 0) or 0),
             "scan_seconds": float(db.meta("library_scan_seconds", 0.0) or 0.0),
@@ -103,15 +129,18 @@ def shared(db, name: str, build):
 
     The rings and the file list behind them (vc/files.py) both come from here, from one reading of
     the catalog, the record of analyzed files and the waiting jobs. A slice and the list it opens
-    therefore always show the same count. `build` is given {"rows", "ledger", "waiting", "roots"}.
+    therefore always show the same count, and a file that is deleted leaves both at the next scan.
+    `build` is given {"rows", "ledger", "waiting", "roots", "verdicts"}.
     """
     now = time.time()
     with _lock:
         data = _cache.get("data")
         if not data or now - data["at"] >= CACHE_SECONDS:
             roots = list(config.MEDIA_ROOTS)
+            # Each file's latest health check, whenever it ran: {path: (verdict, when)}. Oldest first, so the last one stays.
+            verdicts = {r["path"]: (r["category"], r["finished"]) for r in db.outcomes(0.0, "check") if r["path"]}
             data = _cache["data"] = {"at": now, "rows": db.catalog(roots), "ledger": db.ledger_rows(), "waiting": db.waiting_paths(),
-                                     "roots": roots, "made": {}}
+                                     "roots": roots, "verdicts": verdicts, "made": {}}
         if name not in data["made"]:
             data["made"][name] = build(data)
         return data["made"][name]
@@ -180,7 +209,7 @@ def start_scan(db) -> bool:
 
 
 def due(db, now: float | None = None) -> bool:
-    """Whether the daily scan should start: none finished in the last day, the app has been up a few minutes, none is running."""
+    """Whether the hourly scan should start: none finished in the last hour, the app has been up a few minutes, none is running."""
     now = time.time() if now is None else now
     if now - _started < FIRST_SCAN_AFTER or testbench.state()["running"]:
         return False

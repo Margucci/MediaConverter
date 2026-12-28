@@ -15,7 +15,7 @@ import os
 from . import catalog, learn
 
 RINGS = tuple(catalog.KINDS)                        # codec, container, resolution, range, audio
-STATES = catalog.STATES                             # new, kept, converted, waiting, failed
+STATES = catalog.STATES                             # new, kept, converted, waiting, failed, damaged, unreadable
 SORTS = ("name", "directory", "status", "codec", "resolution", "range", "audio", "size")
 PAGE, LARGEST_PAGE, LONGEST_SEARCH = 100, 200, 200
 KEPT_STATUS = {"kept": "skipped", "failed": "failed"}   # record outcome -> job status, for learn.categorize
@@ -26,23 +26,19 @@ def key_of(path: str) -> str:
     return hashlib.blake2b(path.encode("utf-8", "surrogatepass"), digest_size=12).hexdigest()
 
 
-def latest_verdicts(db, since: float) -> dict[str, str]:
-    """Each file's latest health check verdict since the counters were reset. Checks from before 0.11.0 name no file."""
-    return {r["path"]: r["category"] for r in db.outcomes(since, "check") if r["path"]}   # oldest first, so the last one stays
-
-
-def _build(data: dict, verdicts: dict[str, str]) -> dict:
+def _build(data: dict) -> dict:
     files, order = [], {ring: {} for ring in RINGS}
-    ledger, waiting = data["ledger"], data["waiting"]
+    ledger, waiting, verdicts = data["ledger"], data["waiting"], data["verdicts"]
     for r in data["rows"]:
         path, traits = r["path"], r["traits"]
         entry = ledger.get(path)
-        state = "waiting" if path in waiting else entry["outcome"] if entry and entry["outcome"] in STATES else "new"
+        state = catalog.state_of(r, entry, waiting, verdicts.get(path))   # the same rule as the Status ring
         directory, name = os.path.split(path)
         f = {"key": key_of(path), "path": path, "name": name, "directory": directory, "size": r["size"], "status": state,
              # A waiting file shows no reason: the one on record belongs to an earlier run.
-             "reason": learn.categorize(KEPT_STATUS[state], entry["reason"]) if state in KEPT_STATUS else "",
-             "checked": entry["checked"] if entry else 0, "health": verdicts.get(path, ""), "read": bool(traits),
+             # The reason of the file's record in a few words; a waiting file shows no old reason.
+             "reason": learn.categorize(KEPT_STATUS[entry["outcome"]], entry["reason"]) if state != "waiting" and entry and entry["outcome"] in KEPT_STATUS else "",
+             "checked": entry["checked"] if entry else 0, "health": verdicts.get(path, ("",))[0], "read": bool(traits),
              "find": path.casefold()}
         for ring, trait in catalog.KINDS.items():
             value = traits.get(trait, "unknown") if traits else ""
@@ -61,8 +57,7 @@ def _build(data: dict, verdicts: dict[str, str]) -> dict:
 
 def snapshot(db) -> dict:
     """One small record per library file, from the same reading of the library as the rings. Kept for the same minute."""
-    since = float(db.meta("stats_since", 0.0) or 0.0)
-    return catalog.shared(db, "files", lambda data: _build(data, latest_verdicts(db, since)))
+    return catalog.shared(db, "files", _build)
 
 
 def clean(want: dict) -> dict:

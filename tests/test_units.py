@@ -467,13 +467,14 @@ def test_utilisation_history_keeps_longer_ranges_as_averages(monkeypatch):
             series.add(point)
         if i == 150:
             telemetry.mark("Encoding", 7)
-    short, quarter, day = sampler.history("2m"), sampler.history("15m"), sampler.history("24h")
+    short, quarter, hour = sampler.history("2m"), sampler.history("15m"), sampler.history("1h")
     assert len(short["points"]) == 60 and short["seconds"] == 120 and short["events"] == []
     assert 39 <= len(quarter["points"]) <= 41 and quarter["seconds"] == 900
     assert quarter["points"][0]["gpu"] == 0.0 and quarter["points"][-1]["gpu"] == 80.0 and quarter["points"][-1]["enc"] is None
     assert quarter["events"] == [{"t": 1_000_382.0, "label": "Encoding", "job": 7}]
-    assert len(day["points"]) == 1 and day["points"][0]["gpu"] == 40.0, "the span still filling is included"
+    assert 9 <= len(hour["points"]) <= 11 and hour["seconds"] == 3600 and hour["points"][-1]["gpu"] == 80.0, "the span still filling is included"
     assert sampler.history("nonsense")["range"] == "2m"
+    assert sampler.history("24h")["range"] == "2m" and set(telemetry.RANGES) == {"2m", "15m", "1h"}, "the 24 hour range is gone since 0.15.0"
 
 
 def test_gpu_decoding_is_only_used_where_it_was_asked_for_and_proven(monkeypatch):

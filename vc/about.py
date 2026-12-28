@@ -1,16 +1,13 @@
-"""What the About page shows, and the two exports it offers."""
+"""What the About page shows, and the settings export. The log export is vc/logexport.py."""
 from __future__ import annotations
 
-import io
-import json
 import os
 import platform
 import re
 import time
-import zipfile
 from importlib import metadata
 
-from . import __version__, audiocheck, config, cpu, hardware, log, telemetry
+from . import __version__, audiocheck, config, hardware, log
 from .tools import FFMPEG, FFMPEG_VMAF, installed, run
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -18,7 +15,6 @@ REPOSITORY = "https://github.com/Margucci/MediaConverter"
 LICENSE_NAME = "GNU General Public License v3.0"
 LICENSE_NOTICE = ("This program is free software: you can redistribute it and/or modify it under the terms of the GNU General "
                   "Public License version 3. It is distributed without any warranty; see the license for details.")
-EXPORT_JOBS = 500  # most recent jobs written to the log export
 
 _cache: dict = {}
 
@@ -175,8 +171,6 @@ def settings_import_plan(db, data: dict) -> dict:
     return report
 
 
-EXPORT_LOG_BYTES = 25 * 1024 * 1024  # newest log files up to this much go into an export
-
 REDACTED_NOTE = """This export is redacted.
 
 File and folder names are replaced with codes in square brackets, for example
@@ -196,46 +190,3 @@ def _user_roots(db) -> list[str]:
     settings = db.settings()
     roots = [*config.MEDIA_ROOTS, settings["output_dir"], settings["backup_dir"], *(w["path"] for w in db.watches())]
     return sorted({r for r in roots if r}, key=len, reverse=True)
-
-
-def log_export(db, redact: bool = False) -> bytes:
-    """One zip for troubleshooting: the application log, recent jobs in full, system facts and the settings."""
-    system = {"version": __version__, "exported": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "platform": platform.platform(),
-              "redacted": redact, "components": components(), "encoders": hardware.detect(), "gpus": hardware.gpu_stats(),
-              "cpu": telemetry.cpu_facts(), "cpu_limit": cpu.limits(db.settings()).public(),
-              "half_steps": hardware.half_step_report(),   # per encoder: whether half a quality step acts, and the sizes that showed it
-              "media_roots": config.MEDIA_ROOTS, "stats": db.stats(), "ledger": db.ledger_stats()}
-    settings, jobs = settings_export(db), db.list_jobs(None, EXPORT_JOBS, 0)
-    logs, taken, left_out = [], 0, 0
-    for path in log.files():  # newest first
-        try:
-            size = os.path.getsize(path)
-            if logs and taken + size > EXPORT_LOG_BYTES:
-                left_out += 1
-                continue
-            with open(path, encoding="utf-8", errors="replace") as f:
-                logs.append((os.path.basename(path), f.read()))
-            taken += size
-        except OSError:
-            continue
-    system["log_files_left_out"] = left_out  # older files beyond the export's size limit
-    if redact:
-        from .redact import Redactor
-        r = Redactor(_user_roots(db))
-        job_paths = {j["id"]: [j["path"], j["output_path"], j["root"]] for j in jobs}
-        # Oldest file first, as one text, so a job that started in one file is still known in the next.
-        mark = "\n\x00next file\x00\n"
-        joined = r.log(mark.join(text for _, text in reversed(logs)), job_paths).split(mark)
-        logs = [(name, text) for (name, _), text in zip(logs, reversed(joined))]
-        system["media_roots"] = [r.path(p) for p in config.MEDIA_ROOTS]
-        system, settings, jobs = r.data(system), r.data(settings), [r.job(j) for j in jobs]
-    buffer = io.BytesIO()
-    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as z:
-        if redact:
-            z.writestr("README.txt", REDACTED_NOTE)
-        for name, text in logs:
-            z.writestr("logs/" + name, text)
-        z.writestr("system.json", json.dumps(system, indent=2))
-        z.writestr("settings.json", json.dumps(settings, indent=2))
-        z.writestr("jobs.json", json.dumps(jobs, indent=2))
-    return buffer.getvalue()

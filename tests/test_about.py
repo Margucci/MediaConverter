@@ -86,8 +86,8 @@ def test_log_export_full_and_redacted(client):
         return res, {name: z.read(name).decode() for name in z.namelist()}
 
     res, full = bundle()
-    assert {"logs/mediaconverter.log", "system.json", "settings.json", "jobs.json"} <= set(full)
-    assert "Pilot Episode.mkv" in full["jobs.json"] and "Pilot Episode.mkv" in full["logs/mediaconverter.log"]
+    assert {"logs/mediaconverter.log", "system.json", "settings.json", "jobs/waiting.json", "jobs/in-work.json", "manifest.json"} <= set(full)
+    assert "Pilot Episode.mkv" in full["jobs/waiting.json"] and "Pilot Episode.mkv" in full["logs/mediaconverter.log"]
     assert "started" in full["logs/mediaconverter.log"] and "redacted" not in res.headers["content-disposition"]
 
     res, redacted = bundle("?redact=true")
@@ -95,10 +95,10 @@ def test_log_export_full_and_redacted(client):
     everything = "\n".join(redacted.values())
     assert "Night Train" not in everything and "Pilot Episode" not in everything and str(media) not in everything
     assert json.loads(redacted["system.json"])["redacted"] is True
-    job = json.loads(redacted["jobs.json"])[0]
+    job = json.loads(redacted["jobs/waiting.json"])["first"][0]   # since 0.15.0 a waiting file is in the export in short form
     assert job["path"].endswith(".mkv") and job["path"] in redacted["logs/mediaconverter.log"], "the job and its log lines share one code"
     again = bundle("?redact=true")[1]
-    assert json.loads(again["jobs.json"])[0]["path"] == job["path"], "codes are the same in every export"
+    assert json.loads(again["jobs/waiting.json"])["first"][0]["path"] == job["path"], "codes are the same in every export"
 
 
 def test_settings_import_previews_then_applies(client):
