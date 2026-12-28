@@ -24,6 +24,10 @@ a fixed address and checked against a checksum:
   November 2026. That publisher deletes daily builds after about two weeks and keeps the last build of
   each month (seen on 2026-12-25: monthly builds back to September 2025).
 
+Since 0.15.0 the test job also installs MKVToolNix from the runner's package source, as the image does
+from its own: `tests/test_subtitle_mark_list_and_clearing.py` clears marks with `mkvpropedit` and skips
+those tests where the tool is missing (a local run without it). Its version is not pinned.
+
 Why: until 0.9.0 CI took the newest static build on every run and encoded with it. On 2026-12-25 that
 build moved x265 from 4.3 to 4.4 and one test failed although no code had changed
 (`tests/test_sample_methods.py`: the two sample methods, which had agreed within 1%, were 6% apart).
@@ -87,7 +91,7 @@ encoder's sample predictions need a look (the test above).
 | `tests/test_player_routes.py` | The player's routes: roles, answers without paths, numbers out of range, the take-over, tool errors without file names in a redacted log; with a real server: the ffmpeg process ends after a disconnect, an unread stream, a second open and at shutdown | about a minute |
 | `tests/test_waiting_status.py` | A file standing in line is recorded as waiting and the list views are told: first encode, another attempt after a quality miss, waiting to be verified | seconds |
 | `tests/test_library_rings.py` | The rings of the Statistics page: parts add up, a folder and counting by size keep every name in its place, four names and "Other", resolutions in order, unreadable files apart, a file's state from the record and the queue | seconds |
-| `tests/test_library_scan.py` | The library scan: every media folder, the scan time after a restart, a missing or empty media folder keeps its files, the daily timing, a converted file read again, operators scan and viewers only read | seconds |
+| `tests/test_library_scan.py` | The library scan: every media folder, the scan time after a restart, a missing or empty media folder keeps its files, the regular timing, a converted file read again, operators scan and viewers only read | seconds |
 | `tests/test_statistics_by_folder.py` | Statistics narrowed to a library folder, space saved by folder, and the upgrade of a database whose results have no path | seconds |
 | `tests/test_database_threads.py` | Rows read and written by several threads through the one connection are always whole; claiming a job while pages read | seconds |
 | `tests/test_pictures_missing_from_output.py` | A source whose packets do not all give a picture: the conversion fails on the check "pictures" and the original stays; what is allowed (two pictures, pictures before the first one that can be shown, more than one packet per picture); the setting for damaged sources | minutes |
@@ -105,7 +109,22 @@ encoder's sample predictions need a look (the test above).
 | `tests/test_queue_page_compact_cards_and_rundown.py` | The Rundown lists only waiting files and counts them; its columns; when Start and the move buttons are offered; the redraw guard | seconds |
 | `tests/test_library_views_and_action_bar.py` | A folder's answer with status, codec, resolution and watch folders; its speed on 28,000 made-up rows; how many files a request left out as processed; the three views and the one bar | seconds |
 | `tests/test_details_result_first.py` | A result records its target and floor (one real conversion); a copied video; the reason for a kept or failed file; the folded sections | about a minute |
-| `tests/test_classic_layout_is_served.py` | `/classic/` serves the 0.13.2 page and its files; the Layout choice and the way back; every route the Classic page calls still exists | seconds |
+| `tests/test_classic_layout_is_gone.py` | The second layout and its switch are removed; an old address lands on the page; a remembered choice is dropped | seconds |
+| `tests/test_track_marks_stay_as_the_source_has_them.py` | No track is marked default unless the source marked it, in every command that writes a kept file; the subtitle check names what differs | under a minute |
+| `tests/test_subtitle_mark_list_and_clearing.py` | The one-time list: which files are candidates, the original in the backup folder decides, clearing in place changes no packet, the records follow, roles. Needs mkvpropedit | seconds |
+| `tests/test_video_copied_when_encoding_saves_under_five_percent.py` | The video is copied when it would get less than 5% smaller and the audio alone saves enough, also after the search finds nothing, after extra samples and before a retry | minutes |
+| `tests/test_short_samples_are_counted_and_cut_again.py` | A sample that lost pictures at a falsely marked keyframe is counted, cut again from an earlier keyframe, and left out when it stays empty | under a minute |
+| `tests/test_source_file_gone_is_not_an_issue.py` | A source that is gone at the start or when a tool fails ends as "Source file no longer exists"; a missing library folder holds the queue | under a minute |
+| `tests/test_audio_check_bar_moves_during_the_comparison.py` | The audio check's comparison reports its progress and the bar moves from 0.6 to 1.0 of a track | seconds |
+| `tests/test_empty_entries_in_old_avi_files_are_not_missing_pictures.py` | MPEG-4 entries without a picture are not counted as missing; a lost picture still fails; an unreadable header keeps the old check | under a minute |
+| `tests/test_unreadable_line_states_the_reason.py` | An unreadable file's result names the reason without a tool path | seconds |
+| `tests/test_files_in_work_are_listed_last_step_first.py` | The order of the cards: last step first, a waiting file below the one at work | seconds |
+| `tests/test_history_sub_status_filter_and_filtered_clear.py` | The second filter by warning or reason with counts, one reason for every HDR kind, clearing only the filtered entries, roles | seconds |
+| `tests/test_status_ring_counts_equal_its_lists.py` | Each part of the Status ring equals its list, also after a file is deleted; the rule for a file's state; the hourly scan | seconds |
+| `tests/test_space_saved_by_watch_folder.py` | One part for each outermost watch folder and "Unwatched" for the rest | seconds |
+| `tests/test_log_export_holds_the_whole_library_in_parts.py` | Every finished file and the whole log; parts that stand alone with a manifest; the redacted form; 30,000 made-up finished files within a memory and time budget | about 3 minutes |
+| `tests/test_pages_stay_quick_with_thousands_of_waiting_files.py` | The Queue page's requests, Move, Start, adding a folder and a second scan with 16,000 files waiting, each within a budget | seconds |
+| `tests/test_check_now_answers_what_the_page_reads.py` | The answer of the real Check now route holds every field the page's message reads | seconds |
 | `tests/test_update_notice_on_the_pages.py` | The agreed wording of "Prepare for update", who sees the notice and the state, the install steps, what the README says the check sends | seconds |
 
 While changing code, run the fast files and the tests that failed; run everything before a release.
@@ -174,7 +193,16 @@ These have only been exercised on the owner's server or not at all. State them i
 | Video copied when only the audio saves (0.14.0) | Whole runs on a generated file with noise for video and a lossless track, with CPU encoders, including the case where the copy cannot be proven. Not run on a real film or with NVENC samples |
 | Start, Move to top and bottom, Prepare for update (0.14.0) | Automated tests of the queue and the routes without an encoder, and a browser check in headless Chromium in which a file was moved to the top and started from the page while the queue stayed paused (a real conversion with a CPU encoder). Not run beside a GPU encode or on a queue of hundreds of files |
 | Update notice (0.14.0) | Automated tests with the published files supplied by the test, and a browser check with a made-up newer version. A real check against the repository from the owner's network has not run |
-| Six-tab layout, Classic switch (0.14.0) | Automated tests that read the page files, and browser checks in headless Chromium with made-up data at 1440 and 1280 wide and at phone width, dark and one light page, as Admin and Viewer. Not checked in Safari or Firefox, on a real phone, or with a real library; Classic was checked page by page only briefly |
+| Six-tab layout (0.14.0; the Classic switch was removed in 0.15.0) | Automated tests that read the page files, and browser checks in headless Chromium with made-up data at 1440 and 1280 wide and at phone width, dark and one light page, as Admin and Viewer. Not checked in Safari or Firefox, on a real phone, or with a real library; Classic was checked page by page only briefly |
+| Track marks as the source has them (0.15.0) | Whole conversions with CPU encoders of generated files with two audio and two subtitle tracks. The two real files that failed on it have not been run again |
+| Subtitle mark list and clearing (0.15.0) | Generated Matroska files written by ffmpeg, cleared with mkvpropedit 82 here; the image installs the version of its Debian release. Not run on a real converted file, on a file of many gigabytes, or on a file a player has open |
+| Video copy under 5% (0.15.0) | Generated files with CPU encoders. The 5% rests on two real files; no real run yet |
+| Samples counted and cut again (0.15.0) | A generated x265 file with keyframe marks set on ordinary pictures and its seek index hidden. That a real file's short sample has this cause is inferred, not read from the file |
+| Source file gone, missing library folder (0.15.0) | Files deleted and folders renamed during made-up runs with CPU encoders. A dataset that goes away under a running container has not been tried |
+| Empty entries in old MPEG-4 files (0.15.0) | A generated AVI whose entries were emptied or made undecodable by hand. A real "packed" DivX file has not been run: ffmpeg cannot write one |
+| Log export in parts (0.15.0) | 30,000 made-up finished files with records as large as real ones: two parts, written in seconds; the redacted form on 10,000 in the suite and 30,000 by hand. An export of a real library has not been made |
+| Queue page with thousands waiting (0.15.0) | 16,000 made-up waiting files: every request of the page in tens of milliseconds on the test machine. Not seen in a browser at that size |
+| Queue page, System panel, History, Statistics, Issues list, export (0.15.0) | Browser checks in headless Chromium with made-up data at 1440 wide and at phone width. Not checked in Safari, Firefox or on a real phone |
 | Source check Quick by default (0.12.0) | The check itself is covered by earlier tests on generated faults. The time it adds per file on real 2160p files is not measured |
 | 5,000 scored frames for the spacing (0.11.0) | The rule is tested with fixed scores. The figures behind it are from three of the owner's files on 0.10.0 (docs/tuning.md); no real run with the new rule yet |
 | Variable frame rate (0.7.0) | A generated file with every fifth frame missing, CPU decode. The real case (a 59.94 file averaging 55.47) has not been rerun |

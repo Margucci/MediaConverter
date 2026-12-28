@@ -120,6 +120,24 @@ def where(path: str, places: list[dict]) -> dict | None:
     return best
 
 
+def missing_root(path: str) -> str:
+    """The library folder a path lies in when that folder itself is not there: missing, unreadable or empty.
+
+    A dataset that is not mounted leaves an empty folder where the library was. Every file in it then looks
+    deleted, and none of them is. "" when the folder is there, or when the path lies in no library folder.
+    """
+    real = os.path.realpath(path)
+    roots = [r for r in (os.path.realpath(x) for x in config.MEDIA_ROOTS if x) if _inside(real, r)]
+    if not roots:
+        return ""
+    root = max(roots, key=len)
+    try:
+        with os.scandir(root) as entries:
+            return "" if next(entries, None) is not None else root
+    except OSError:
+        return root
+
+
 def in_library(path: str) -> bool:
     """Whether a real path is a library folder, lies in one, or holds one. Nothing on such a path is ever deleted on request."""
     return any(_inside(path, root) or _inside(root, path) for root in (os.path.realpath(r) for r in config.MEDIA_ROOTS if r))

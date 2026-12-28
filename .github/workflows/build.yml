@@ -39,6 +39,11 @@ jobs:
             echo "VC_FFMPEG_VMAF=$PWD/ff/bin/ffmpeg"
           } >> "$GITHUB_ENV"
           echo "$PWD/jf" >> "$GITHUB_PATH"
+      - name: Install MKVToolNix, as in the image (mkvpropedit, for the subtitle default mark list)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends mkvtoolnix
+          mkvpropedit --version
       - run: pip install --require-hashes -r requirements.txt -r requirements-dev.txt
       - run: pytest -q
 

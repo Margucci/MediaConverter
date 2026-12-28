@@ -22,7 +22,8 @@ import os
 import re
 import time
 
-from .probe import MediaInfo, probe
+from . import mpeg4
+from .probe import MediaInfo, disposition_args, probe
 from .tools import FFPROBE, ErrorLines, ToolError, run, run_ffmpeg
 
 # Faults a new container fixes.
@@ -125,8 +126,17 @@ def describe(report: dict) -> str:
         "repairable": f"Repairable: {plural(count('timestamps'), 'timestamp fault')}, no damaged data",
         "repaired": "Repaired: rewritten without re-encoding, every track and packet accounted for",
         "damaged": f"Damaged: {plural(count('damage'), 'error')} in the file's data{where}. It cannot be repaired from this file; replace it",
-        "unreadable": "Unreadable: the file could not be opened",
+        "unreadable": "Unreadable: " + unreadable_why(report),
     }[report["verdict"]]
+
+
+def unreadable_why(report: dict) -> str:
+    """Why a file could not be opened, in the tool's own words, without the tool's path or the file's."""
+    said = next((str(e.get("message") or "") for e in report.get("damage", [])), "").strip()
+    exited = re.search(r"exited with code (-?\d+)", said)
+    if exited:   # "<path to ffprobe> exited with code 1": the tool refused the file and said no more
+        return f"the file could not be opened (the reading tool ended with code {exited.group(1)})"
+    return said[:160] if said else "the file could not be opened"
 
 
 # Codecs that store pictures which are never shown as packets of their own.
@@ -192,8 +202,17 @@ def check(info: MediaInfo, depth: str = "quick", cancel=None, on_progress=None) 
         # Counted, not judged: a decoder can give no picture for a packet without a word (seen with pictures
         # whose data is labelled as something else). A conversion's verification decides by where they are.
         stored, pictures = int(copied.get("frames") or 0), int(shown.get("frames") or 0)
+        unit = "video packets"
+        if video and info.codec == "mpeg4" and stored - pictures > 2:
+            # Entries that say "show the last picture again" hold no picture: the pictures are counted from the stream itself.
+            held = mpeg4.pictures(info.path, info.v_index, cancel)
+            if held and held["packets"] == stored and held["empty"]:
+                findings["notes"].append({"message": f"{held['empty']:,} of the file's {stored:,} video entries hold no picture of their own "
+                                                     "(\"show the last picture again\"), which is normal for this kind of file", "count": 1, "near": None})
+                stored = held["pictures"]
+                unit = "pictures"
         if video and stored and pictures and (lost := pictures_short(stored, pictures, info)):
-            findings["notes"].append({"message": f"{lost:,} of the file's {stored:,} video packets gave no picture when decoded", "count": 1, "near": None})
+            findings["notes"].append({"message": f"{lost:,} of the file's {stored:,} {unit} gave no picture when decoded", "count": 1, "near": None})
             findings["pictures"] = {"packets": stored, "decoded": pictures}
     if info.duration <= 0:
         findings["timestamps"].append({"message": "The file header holds no duration", "count": 1, "near": None})
@@ -224,7 +243,8 @@ def remux_args(info: MediaInfo, out: str) -> list[str]:
     for pos, sub in enumerate(info.subtitles):
         if sub["codec"] == "mov_text":  # MP4 timed text has no Matroska form
             cmd += [f"-c:s:{pos}", "srt"]
-    return cmd + ["-max_muxing_queue_size", "4096", "-default_mode", "passthrough", "-f", "matroska", out]
+    # the tracks' own marks, stated: otherwise ffmpeg marks a first track default that the file did not mark
+    return cmd + [*disposition_args(info), "-max_muxing_queue_size", "4096", "-default_mode", "passthrough", "-f", "matroska", out]
 
 
 def packet_counts(path: str) -> dict[str, int]:

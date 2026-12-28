@@ -13,6 +13,9 @@ ACTIVE = ("analyzing", "sampling", "encoding", "verifying", "finalizing")
 NO_BACKUP_ACK = "no_backup_ack"   # meta: who dismissed the standing warning that originals are deleted, and when
 FINISHED = ("done", "skipped", "failed", "cancelled")
 
+# A note on the comments below: an older SQLite (seen on 3.45; 3.53 does not) finds the end of the column before a dropped last column by
+# looking back for a comma, also inside a comment. The app never drops a column, but a test that makes an older
+# database does, so a comment that stands before a table's last column holds no comma.
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS jobs (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -34,6 +37,8 @@ CREATE TABLE IF NOT EXISTS jobs (
     facts TEXT,                          -- what a look at the waiting file found, for ordering the queue
     estimate INTEGER,                    -- bytes this file is expected to save; NULL until looked at
     place REAL,                          -- set by Move to top (negative) or Move to bottom (positive); NULL = where the queue order puts it
+    reason TEXT,                         -- a finished job's reason for History's second filter (learn.reason); NULL until it finishes
+    warned TEXT,                         -- the kinds of its warnings; a comma stands before and after each; empty for none
     start_now INTEGER NOT NULL DEFAULT 0 -- Start was pressed on this waiting file: it runs although the queue is paused
 );
 CREATE INDEX IF NOT EXISTS jobs_status ON jobs(status);
@@ -185,6 +190,28 @@ class Database:
         if "place" not in columns:
             self._conn.execute("ALTER TABLE jobs ADD COLUMN place REAL")
             self._conn.execute("ALTER TABLE jobs ADD COLUMN start_now INTEGER NOT NULL DEFAULT 0")
+        if "reason" not in columns:  # 0.15.0: History's second filter
+            self._conn.execute("ALTER TABLE jobs ADD COLUMN reason TEXT")
+            self._conn.execute("ALTER TABLE jobs ADD COLUMN warned TEXT")
+        self._conn.execute("CREATE INDEX IF NOT EXISTS jobs_reason ON jobs(reason)")
+        self._label_finished()
+
+    def _label_finished(self) -> None:
+        """Give every finished job that has none its reason and warnings: the entries a database held before 0.15.0."""
+        while True:
+            rows = self._conn.execute(f"SELECT * FROM jobs WHERE reason IS NULL AND status IN ({','.join('?' * len(FINISHED))}) LIMIT 500", FINISHED).fetchall()
+            if not rows:
+                return
+            self._conn.execute("BEGIN")
+            for row in rows:
+                self._conn.execute("UPDATE jobs SET reason=?, warned=? WHERE id=?", (*self._labels(self._job(row)), row["id"]))
+            self._conn.execute("COMMIT")
+
+    @staticmethod
+    def _labels(job: dict) -> tuple[str, str]:
+        from . import learn   # learn knows the reasons; it does not import this module
+        kinds = sorted({str(w.get("kind")) for w in (job.get("detail") or {}).get("warnings") or [] if w.get("kind")})
+        return learn.reason(job), "," + ",".join(kinds) + "," if kinds else ""
 
     def _exec(self, sql: str, args: tuple = ()) -> "_Result":
         """Run one statement and read everything it returns while the lock is held.
@@ -389,6 +416,11 @@ class Database:
                 fields[key] = json.dumps(fields[key])
         cols = ", ".join(f"{k}=?" for k in fields)
         self._exec(f"UPDATE jobs SET {cols} WHERE id=?", (*fields.values(), job_id))
+        if fields.get("status") in FINISHED or ("detail" in fields and "status" not in fields):
+            # A job that has finished, or a finished one whose details changed (an original restored): what History files it under.
+            job = self.get_job(job_id)
+            if job and job["status"] in FINISHED:
+                self._exec("UPDATE jobs SET reason=?, warned=? WHERE id=?", (*self._labels(job), job_id))
 
     def waiting(self, looked_at: bool, limit: int = 100000) -> list[dict]:
         """Queued jobs that have, or have not yet, been looked at for an estimate."""
@@ -408,8 +440,9 @@ class Database:
                 self._conn.execute("COMMIT")
 
     @staticmethod
-    def _job_filter(statuses, kind, name: str = "") -> tuple[str, list]:
-        """The WHERE part shared by a job list and its count: statuses, kinds, and text the file's path must contain."""
+    def _job_filter(statuses, kind, name: str = "", sub: str = "") -> tuple[str, list]:
+        """The WHERE part shared by a job list and its count: statuses, kinds, text the file's path must contain,
+        and `sub`, History's second filter: "w:<kind>" for a warning the job carries, "r:<reason>" for its reason."""
         args, where = [], []
         if statuses:
             where.append(f"status IN ({','.join('?' * len(statuses))})")
@@ -421,12 +454,18 @@ class Database:
         if name:  # as typed: % and _ are letters here, not wildcards
             where.append("path LIKE ? ESCAPE '\\'")
             args.append("%" + name.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%")
+        if sub.startswith("r:"):
+            where.append("reason = ?")
+            args.append(sub[2:])
+        elif sub.startswith("w:"):
+            where.append("instr(warned, ?) > 0")
+            args.append("," + sub[2:] + ",")
         return (" WHERE " + " AND ".join(where) if where else ""), args
 
     def list_jobs(self, statuses: list[str] | None = None, limit: int = 200, offset: int = 0,
-                  kind: str | tuple | None = None, order: str = "added", name: str = "") -> list[dict]:
+                  kind: str | tuple | None = None, order: str = "added", name: str = "", sub: str = "") -> list[dict]:
         """One page of jobs. `order` "status" is for History: failed first, then kept, cancelled and converted, newest first in each."""
-        where, args = self._job_filter(statuses, kind, name)
+        where, args = self._job_filter(statuses, kind, name, sub)
         sql = "SELECT * FROM jobs" + where
         if order == "status":
             sql += " ORDER BY CASE status WHEN 'failed' THEN 0 WHEN 'skipped' THEN 1 WHEN 'cancelled' THEN 2 WHEN 'done' THEN 3 ELSE 4 END, COALESCE(finished, created) DESC, id DESC LIMIT ? OFFSET ?"
@@ -438,15 +477,53 @@ class Database:
                     + queued + ", COALESCE(finished, created) DESC LIMIT ? OFFSET ?")
         return [self._job(r) for r in self._exec(sql, (*args, limit, offset))]
 
+    # for the log export: a library of any size, read in pieces --------------------------------------
+    def finished_ids(self) -> list[int]:
+        """The ids of every finished job, newest first."""
+        marks = ",".join("?" * len(FINISHED))
+        return [r["id"] for r in self._exec(f"SELECT id FROM jobs WHERE status IN ({marks}) ORDER BY COALESCE(finished, created) DESC, id DESC", FINISHED)]
+
+    def jobs_by_id(self, ids: list[int]) -> list[dict]:
+        """These jobs in full, in the order asked for. An id that is gone meanwhile is left out."""
+        if not ids:
+            return []
+        found = {r["id"]: self._job(r) for r in self._exec(f"SELECT * FROM jobs WHERE id IN ({','.join('?' * len(ids))})", tuple(ids))}
+        return [found[i] for i in ids if i in found]
+
+    def waiting_counts(self) -> dict[str, int]:
+        """How many jobs wait, by kind."""
+        return {r["kind"]: r["n"] for r in self._exec("SELECT kind, COUNT(*) AS n FROM jobs WHERE status='queued' GROUP BY kind")}
+
+    def job_paths(self) -> dict[int, list[str]]:
+        """Every job's source, output and root folder, by id: what the log redaction must know of a job whose first lines are gone."""
+        return {r["id"]: [r["path"], r["output_path"], r["root"]] for r in self._exec("SELECT id, path, output_path, root FROM jobs")}
+
     def finished_conversions(self, statuses: tuple[str, ...]) -> list[dict]:
         """Every conversion in History with one of these outcomes, oldest first. Not paged: for the app's own passes."""
         marks = ",".join("?" * len(statuses))
         return [self._job(r) for r in self._exec(f"SELECT * FROM jobs WHERE kind='convert' AND status IN ({marks}) ORDER BY id", tuple(statuses))]
 
-    def count_jobs(self, statuses: list[str] | None = None, kind: str | tuple | None = None, name: str = "") -> int:
-        """How many jobs `list_jobs` would give for the same statuses, kinds and name without a limit."""
-        where, args = self._job_filter(statuses, kind, name)
+    def count_jobs(self, statuses: list[str] | None = None, kind: str | tuple | None = None, name: str = "", sub: str = "") -> int:
+        """How many jobs `list_jobs` would give for the same statuses, kinds, name and second filter without a limit."""
+        where, args = self._job_filter(statuses, kind, name, sub)
         return self._exec("SELECT COUNT(*) n FROM jobs" + where, tuple(args)).fetchone()["n"]
+
+    def sub_statuses(self, statuses: list[str] | None = None, kind: str | tuple | None = None, name: str = "") -> dict:
+        """What History's second filter can offer for these statuses, kinds and name: every warning and every reason
+        that occurs, with how many entries carry it. A job counts once for each of its warnings."""
+        where, args = self._job_filter(statuses, kind, name)
+        reasons = self._exec("SELECT reason, COUNT(*) n FROM jobs" + where + " GROUP BY reason", tuple(args)).fetchall()
+        both = where + (" AND " if where else " WHERE ") + "warned IS NOT NULL AND warned != ''"
+        warnings: dict[str, int] = {}
+        for row in self._exec("SELECT warned, COUNT(*) n FROM jobs" + both + " GROUP BY warned", tuple(args)).fetchall():
+            for one in row["warned"].strip(",").split(","):
+                warnings[one] = warnings.get(one, 0) + row["n"]
+        return {"warnings": warnings, "reasons": {r["reason"]: r["n"] for r in reasons if r["reason"]}}
+
+    def delete_matching(self, statuses: list[str], kind: str | tuple, name: str = "", sub: str = "") -> int:
+        """Delete the finished jobs a filtered History list shows, on every page of it. Returns how many."""
+        where, args = self._job_filter(statuses, kind, name, sub)
+        return self._exec("DELETE FROM jobs" + where, tuple(args)).rowcount
 
     def delete_jobs(self, statuses: tuple[str, ...], kind: str = "convert") -> int:
         cur = self._exec(f"DELETE FROM jobs WHERE kind=? AND status IN ({','.join('?' * len(statuses))})", (kind, *statuses))
@@ -588,6 +665,20 @@ class Database:
     def backups_at(self, path: str) -> list[dict]:
         """The backups that are `path` or lie below it."""
         return [dict(r) for r in self._exec("SELECT * FROM backups WHERE path=? OR path LIKE ? ESCAPE '\\'", (path, _like(path.rstrip("/") + "/") + "%"))]
+
+    def backups_of(self, output: str) -> list[str]:
+        """Where the original of this converted file lies in the backup folder, newest backup first (usually one or none)."""
+        return [r["path"] for r in self._exec("SELECT path FROM backups WHERE output=? ORDER BY made DESC", (output,))]
+
+    def output_changed(self, path: str) -> None:
+        """A converted file was changed in place by the app (its header, not its content): bring the records that know it
+        by size and time in step, so it still counts as processed and its job still opens side by side."""
+        try:
+            st = os.stat(path)
+        except OSError:
+            return
+        self._exec("UPDATE ledger SET size=?, mtime=? WHERE path=?", (st.st_size, st.st_mtime, path))
+        self._exec("UPDATE jobs SET output_size=? WHERE output_path=? AND status='done' AND output_size > 0", (st.st_size, path))
 
     def backup_forget(self, paths: list[str]) -> None:
         for path in paths:

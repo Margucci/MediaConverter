@@ -9,6 +9,18 @@ Nothing is queued. New requests go here with the date; nothing is built until th
 
 ## Next data to collect
 
+From 0.15.0, on the owner's server:
+- The three files that failed or were kept for a track mark or for a video the copy would have saved:
+  a Retry of each, and what History then says.
+- The list "Subtitle default mark" on the Issues page: how many files it names, how long the search
+  took (it is logged), and that clearing one leaves the file playing as before with the subtitle off.
+- A file whose video is copied under the new 5% rule: that History says "video copied".
+- Whether any file ends as "Source file no longer exists", and that none of them was still there.
+- A log export of the real library: the number of parts, their sizes and the time (logged), full and redacted.
+- The Queue page, the System panel and the Statistics page in the owner's browsers and on a phone.
+- The hourly scan: its time in the Statistics bar, with a large watch folder added.
+- An old .avi (MPEG-4) file through the check "pictures" and the Thorough health check.
+
 From 0.14.0, on the owner's server:
 - Whether the check "pictures" fails any file, and what a Thorough health check then says of it (how
   many packets give no picture, and where).
@@ -17,7 +29,7 @@ From 0.14.0, on the owner's server:
 - A file whose video was copied: that History says "video copied" and the saving is the audio's.
 - Start, Move to top and Move to bottom on the real queue; "Prepare for update" before the next install.
 - That the update notice appears when the next version is published.
-- The new layout in the owner's browsers and on a phone; what he wants changed before Classic is removed.
+- The new layout in the owner's browsers and on a phone.
 
 From 0.13.2, on the owner's server:
 - The log line at the first start: how many files kept as damaged and how many failed on frame times
@@ -54,7 +66,7 @@ From 0.12.0, on the owner's server:
 
 From 0.11.0, on the owner's server:
 
-- Whether the daily library scan is noticeable beside an encode. (Seen: the first scan found 28,016
+- Whether the library scan (hourly since 0.15.0) is noticeable beside an encode. (Seen: the first scan found 28,016
   files and the rings were drawn.)
 - A run of episodes and films with the 5,000-frame rule: how much verification time it saves (the
   calculation says 272 to about 164 minutes on the 24-file sample of 0.10.0) and how often a second
@@ -169,9 +181,9 @@ The owner runs the Test bench on their server and exports the results (tests and
 
 ## Planned changes of direction
 
-- The Classic layout (`web/classic/`, the page of 0.13.2) is kept only while the owner adjusts the new
-  layout. He plans to remove it; AGENTS.md says what goes with it.
-
+- The one-time list "Subtitle default mark" (`vc/submark.py`) and MKVToolNix in the image are to be
+  removed in the build after the one that follows 0.15.0, once the owner's list is empty. AGENTS.md says
+  what goes with it.
 - The Test bench will be removed once tuning is done. Do not build other features on top of it. Test
   profiles and `detail.coverage_check` exist only for tuning.
 - After development ends, all learning must happen inside the app with no outside service.

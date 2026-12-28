@@ -15,8 +15,8 @@ from pydantic import BaseModel
 
 import threading
 
-from . import (__version__, about, audio, audiocheck, auth, catalog, classify, compare, config, files, folders, hardware, issues, learn,
-               locations, log, scanner, storage, telemetry, testbench, testprofile, tools, update)
+from . import (__version__, about, audio, audiocheck, auth, catalog, classify, compare, config, files, folders, hardware, issues, learn, logexport,
+               locations, log, scanner, storage, submark, telemetry, testbench, testprofile, tools, update)
 from .db import ACTIVE, FINISHED, NO_BACKUP_ACK, Database
 from .probe import probe
 from .redact import quote
@@ -35,6 +35,7 @@ async def lifespan(app: FastAPI):
     global db, manager, accounts
     os.makedirs(config.TEMP_DIR, exist_ok=True)
     log.setup()
+    logexport.clean(everything=True)   # a prepared log export does not outlive a restart
     db = Database()
     _apply_log_limits()
     _apply_cpu_limit()
@@ -54,11 +55,13 @@ async def lifespan(app: FastAPI):
     manager = Manager(db)
     manager.player_files = compare.player.files
     manager.start()
+    submark.start(db)   # the one-time search for subtitle default marks (vc/submark.py)
     sampler.start()
     yield
     compare.player.close()
     sampler.stop()
     manager.stop()
+    submark.stop()
     log.log.info("Media Converter stopped")
 
 
@@ -306,6 +309,19 @@ class PathIn(BaseModel):
     path: str
 
 
+STEPS = ("analyzing", "sampling", "encoding", "verifying", "finalizing")
+
+
+def by_step(jobs: list) -> list:
+    """Files in work in the order the Queue page shows them: the last step first (finalizing, verifying, encoding,
+    sampling, analyzing). One file encodes and one is verified at a time, so the file nearest its end is on top.
+    A file that waits for a step comes after the one running it; within a step, the file that started first."""
+    def place(job: dict):
+        step = STEPS.index(job["status"]) if job["status"] in STEPS else -1
+        return (-step, 1 if job["detail"].get("waiting") else 0, job.get("started") or 0, job["id"])
+    return sorted((j for j in jobs if j), key=place)
+
+
 def summary(job: dict) -> dict:
     """Job without the bulky parts of its detail, for list views.
 
@@ -315,6 +331,11 @@ def summary(job: dict) -> dict:
     d = job["detail"]
     slim = {k: d[k] for k in ("source", "content", "prediction", "result", "live", "audio_offer", "timing", "test", "health",
                               "warnings", "needs_program_change", "waiting", "waiting_attempt", "restored") if k in d}
+    if "prediction" not in d and "result" not in d and job["status"] in FINISHED:
+        # A file that was kept before any setting was chosen: the best score its samples reached, where any were scored.
+        scores = [t["vmaf"] for run in d.get("search") or [] for t in run.get("trials") or [] if isinstance(t.get("vmaf"), (int, float))]
+        if scores:
+            slim["sample_best"] = max(scores)
     return {**{k: v for k, v in job.items() if k != "detail"}, "detail": slim}
 
 
@@ -344,9 +365,10 @@ def status():
     """Everything the dashboard polls, in one call."""
     system = sampler.snapshot()
     return {"stats": db.stats(), "ledger": db.ledger_stats(), "ledger_copies": db.ledger_copies(), "gpus": system["gpus"], "system": system, "settings": db.settings(),
-            "issues": db.issue_count(), "locations": locations.listing(db, in_use=_library_in_use), "low_space": manager.low_space,
+            "issues": db.issue_count() + submark.count(db),   # the one-time subtitle mark list counts in the tab's number (vc/submark.py)
+            "locations": locations.listing(db, in_use=_library_in_use), "low_space": manager.low_space, "missing": manager.missing,
             "no_backup_ack": db.meta(NO_BACKUP_ACK) if config.deletes_originals(db.settings()) else None,
-            "active": [db.get_job(i) for i in manager.running_ids()], "paused": manager.paused_ids(), "time": time.time(),
+            "active": by_step([db.get_job(i) for i in manager.running_ids()]), "paused": manager.paused_ids(), "time": time.time(),
             "update": _update_state()}
 
 
@@ -366,8 +388,16 @@ def system_history(range: str = "2m"):
     return sampler.history(range)
 
 
+def sub_choices(found: dict) -> dict:
+    """History's second filter as the page lists it: warnings first, then reasons, each with key, label and count, most frequent first."""
+    warnings = [{"key": "w:" + kind, "label": issues.KINDS.get(kind, kind), "count": n} for kind, n in found["warnings"].items()]
+    reasons = [{"key": "r:" + label, "label": label, "count": n} for label, n in found["reasons"].items()]
+    by_count = lambda row: (-row["count"], row["label"])
+    return {"warnings": sorted(warnings, key=by_count), "reasons": sorted(reasons, key=by_count)}
+
+
 @app.get("/api/jobs")
-def jobs(view: str = "queue", limit: int = 200, offset: int = 0, paged: bool = False, name: str = "", status: str = "", sort: str = ""):
+def jobs(view: str = "queue", limit: int = 200, offset: int = 0, paged: bool = False, name: str = "", status: str = "", sort: str = "", sub: str = ""):
     """One page of a job list, in the order the list is shown.
 
     With `paged` the answer is {"items", "total", "limit", "offset"}, so the page can show how many
@@ -377,7 +407,10 @@ def jobs(view: str = "queue", limit: int = 200, offset: int = 0, paged: bool = F
     History can be narrowed and ordered, over the whole list and not only the page sent: `name` is
     text the file's path must contain, `status` one or more of done, skipped, failed and cancelled
     (comma separated), `sort=status` puts failed files first, then kept, cancelled and converted.
-    The answer then also carries "all", the number of entries without the filters.
+    `sub` is the second filter: "w:<kind>" for entries that carry that warning, "r:<reason>" for
+    entries with that reason. The answer then also carries "all", the number of entries without the
+    filters, and "subs", the warnings and reasons that occur for the chosen name and status, each
+    with its label and count.
     """
     limit, offset = max(1, min(limit, 1000)), max(0, offset)
     if view == "tests":
@@ -387,7 +420,10 @@ def jobs(view: str = "queue", limit: int = 200, offset: int = 0, paged: bool = F
         kind = ("convert", "check") if view == "history" else None
     order = "added" if view == "tests" else db.settings()["queue_order"]
     every, name = statuses, name.strip()[:200] if view == "history" else ""
+    sub = sub.strip()[:200] if view == "history" else ""
     if view == "history":
+        if sub and sub[:2] not in ("w:", "r:"):
+            raise HTTPException(400, "sub must start with w: (a warning) or r: (a reason)")
         wanted = [s for s in (part.strip() for part in status.split(",")) if s]
         if any(s not in FINISHED for s in wanted):
             raise HTTPException(400, "status must be one or more of: " + ", ".join(FINISHED))
@@ -395,12 +431,13 @@ def jobs(view: str = "queue", limit: int = 200, offset: int = 0, paged: bool = F
             raise HTTPException(400, "sort must be newest or status")
         statuses = wanted or statuses
         order = "status" if sort == "status" else order
-    items = [summary(j) for j in db.list_jobs(statuses, limit, offset, kind=kind, order=order, name=name)]
+    items = [summary(j) for j in db.list_jobs(statuses, limit, offset, kind=kind, order=order, name=name, sub=sub)]
     if not paged:
         return items
-    found = {"items": items, "total": db.count_jobs(statuses, kind, name), "limit": limit, "offset": offset}
+    found = {"items": items, "total": db.count_jobs(statuses, kind, name, sub), "limit": limit, "offset": offset}
     if view == "history":
-        found["all"] = found["total"] if statuses == every and not name else db.count_jobs(every, kind)
+        found["all"] = found["total"] if statuses == every and not name and not sub else db.count_jobs(every, kind)
+        found["subs"] = sub_choices(db.sub_statuses(statuses, kind, name))
     if view == "waiting":   # the ends of the whole line, so a page knows which row cannot move further
         found["first"], found["last"] = db.queue_edges(order)
     return found
@@ -577,7 +614,8 @@ def update_check_now():
     if not db.settings()["update_check"]:
         raise HTTPException(409, "The update check is turned off in Settings.")
     found = update.check(db)
-    return {"latest": found["latest"], "error": found["error"], "notice": update.notice(db, db.settings())}
+    # "running" is read by the page's message: without it the message said "Running: undefined".
+    return {"running": __version__, "latest": found["latest"], "error": found["error"], "notice": update.notice(db, db.settings())}
 
 
 @app.post("/api/jobs/{job_id}/retry")
@@ -604,10 +642,25 @@ def delete_job(job_id: int):
 
 
 @app.post("/api/jobs/clear")
-def clear(which: str = "history"):
+def clear(which: str = "history", name: str = "", status: str = "", sub: str = ""):
+    """Clear History, or the waiting files. With `name`, `status` or `sub` (as the History list takes them), only the
+    History entries that match are cleared, on every page of the list. Clearing an entry removes its details, and
+    with them the way to its original in the backup folder (side by side, download, restore); the file itself stays."""
     statuses = {"history": FINISHED, "queued": ("queued",)}.get(which)
     if not statuses:
         raise HTTPException(400, "which must be history or queued")
+    name, sub = name.strip()[:200], sub.strip()[:200]
+    if name or status.strip() or sub:
+        if which != "history":
+            raise HTTPException(400, "only History can be cleared by filter")
+        wanted = [s for s in (part.strip() for part in status.split(",")) if s]
+        if any(s not in FINISHED for s in wanted):
+            raise HTTPException(400, "status must be one or more of: " + ", ".join(FINISHED))
+        if sub and sub[:2] not in ("w:", "r:"):
+            raise HTTPException(400, "sub must start with w: (a warning) or r: (a reason)")
+        deleted = db.delete_matching(wanted or list(FINISHED), ("convert", "check"), name, sub)
+        log.log.info("History: %d entries matching a filter were cleared", deleted)
+        return {"deleted": deleted}
     deleted = db.delete_jobs(statuses) + db.delete_jobs(statuses, kind="check")
     if which == "queued":
         deleted += db.delete_jobs(statuses, kind="test")
@@ -742,6 +795,38 @@ def issue_dismiss(body: IssueIds, request: Request):
     return {"dismissed": count}
 
 
+# The one-time list of subtitle default marks (vc/submark.py). To be removed with that module. ---------------
+class MarkFiles(BaseModel):
+    keys: list[str] | None = None
+
+
+@app.get("/api/submark")
+def submark_list():
+    """Converted files whose first subtitle track may carry a default mark the original did not have."""
+    return submark.listing(db)
+
+
+@app.post("/api/submark/clear")
+def submark_clear(body: MarkFiles, request: Request):
+    """Clear the mark in the files with these keys, or in every listed file whose first subtitle is not also forced. Nothing is encoded again."""
+    try:
+        done = submark.clear(db, body.keys)
+    except RuntimeError as exc:
+        raise HTTPException(409, str(exc))
+    log.log.info("Subtitle default mark: %d cleared, %d no longer listed, %d not changed, asked by %s",
+                 done["cleared"], done["gone"], len(done["failed"]), request.state.user["username"])
+    return done
+
+
+@app.post("/api/submark/keep")
+def submark_keep(body: MarkFiles, request: Request):
+    """Take files off the list and leave them as they are."""
+    left = submark.keep(db, body.keys or [])
+    log.log.info("Subtitle default mark: %d file(s) left as they are, asked by %s", left, request.state.user["username"])
+    return {"kept": left}
+# ---------------------------------------------------------------------------------------------------------
+
+
 @app.get("/api/issues/export")
 def issue_export():
     """The open entries with file and folder names replaced by codes, as a file to hand over."""
@@ -761,7 +846,8 @@ def statistics(days: int = 30, folder: str = ""):
     The folder is only compared with stored paths; nothing is opened by it.
     """
     folder = folder[:1024]
-    return {**learn.statistics(db, max(1, min(days, 3650)), folder, list(config.MEDIA_ROOTS)), "library": catalog.summary(db, folder)}
+    return {**learn.statistics(db, max(1, min(days, 3650)), folder, list(config.MEDIA_ROOTS), [w["path"] for w in db.watches()]),
+            "library": catalog.summary(db, folder)}
 
 
 # The file list behind the Statistics rings. A file is named by a key from the list, never by a path: the key is
@@ -1333,9 +1419,31 @@ def export_settings():
 
 @app.get("/api/export/logs")
 def export_logs(redact: bool = False):
-    """The troubleshooting bundle. redact=true replaces file and folder names with codes and removes track titles."""
-    name = f"mediaconverter-logs-{'redacted-' if redact else ''}{about.stamp()}.zip"
-    return Response(about.log_export(db, redact), media_type="application/zip", headers=_download(name))
+    """The troubleshooting bundle as one zip, whatever its size. redact=true replaces file and folder names with codes and removes track titles.
+
+    The pages use the two routes below, which split a large export into parts.
+    """
+    made = logexport.build(db, redact, part_bytes=None)
+    path, name = logexport.part(made["id"], 1)
+    return FileResponse(path, media_type="application/zip", headers=_download(name))
+
+
+@app.post("/api/export/logs/prepare")
+def export_logs_prepare(redact: bool = False):
+    """Write the troubleshooting bundle to the temp folder, in parts of about 20 MB. The answer lists the parts to download.
+
+    Admins only, like every route under /api/export/logs. A prepared export can be downloaded for an hour.
+    """
+    return logexport.build(db, redact, logexport.PART_BYTES)
+
+
+@app.get("/api/export/logs/{token}/{number}")
+def export_logs_part(token: str, number: int):
+    """One part of a prepared export. The token and the number are the only things read from the address."""
+    found = logexport.part(token, number)
+    if not found:
+        raise HTTPException(404, "This export is no longer kept. Prepare it again.")
+    return FileResponse(found[0], media_type="application/zip", headers=_download(found[1]))
 
 
 if os.path.isdir(WEB_DIR):
@@ -1360,18 +1468,12 @@ if os.path.isdir(WEB_DIR):
     def index_file():
         return _page()
 
-    # The layout of 0.13.2, kept beside the new one for a while (web/classic). Settings has the switch; the choice is
-    # remembered in the browser. Both pages use the same routes under /api.
+    # The second layout of 0.14.0 ("Classic", under /classic/) is gone. A tab or a bookmark that still points there
+    # lands on the page; the place in the page (after "#") is kept by the browser.
     @app.get("/classic")
-    def classic_redirect():
-        return RedirectResponse("/classic/")
-
     @app.get("/classic/")
-    def classic_index():
-        return _page("classic")
-
     @app.get("/classic/index.html")
-    def classic_index_file():
-        return _page("classic")
+    def classic_is_gone():
+        return RedirectResponse("/")
 
     app.mount("/", StaticFiles(directory=WEB_DIR), name="web")

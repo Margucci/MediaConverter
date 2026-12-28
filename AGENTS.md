@@ -46,7 +46,6 @@ positions it as a Tdarr alternative fitted to their own needs.
 ```
 vc/            the application (Python 3.12, FastAPI, SQLite); see docs/architecture.md
 web/           the UI: plain HTML, CSS and JavaScript, no build step
-web/classic/   the page of 0.13.2, kept for the layout switch; frozen, to be removed (see Conventions)
 tests/         pytest; each test's docstring or name says what it tests
 docs/          this handoff: requirements, architecture, tuning, testing, backlog, data
 Dockerfile, docker-compose.yml, .github/workflows/build.yml
@@ -252,15 +251,49 @@ Release checklist:
   owner's word, a setting, and a line in the README's "Outbound requests".
 - "Prepare for update" is a state of its own beside the queue's pause (`update.preparing`). While it is
   on, the worker claims no file and the Start route answers 409. Any new way to start work must check it.
-- `web/classic/` is the page of 0.13.2 with the smallest changes that keep it working (the way back, the
-  removed settings). Do not add features there. A route the Classic page calls must keep answering
-  until the folder is removed (`tests/test_classic_layout_is_served.py` walks them). When the owner
-  says so: delete the folder, the `/classic` routes in `vc/api.py`, `layoutField()` and the redirect at
-  the top of `web/app.js`, and that test file.
 - Page code: a menu is built with `menuButton(label, items)`; `render()` leaves `main` alone while an
   input or select there holds the cursor or one of its menus is open, so a handler of such a control
   redraws its own part. A callback that measures the page later (`requestAnimationFrame`) must return
   when its element is no longer on the page (`isConnected`), or two redraws in one frame chase each other.
+- Every command that writes a kept file states each audio and subtitle track's marks outright with
+  `probe.disposition_args(info)` (full encode, audio-only conversion, audio restore, health repair). Left
+  to itself the ffmpeg program marks the first track of a kind "default" when none is; one stated value
+  switches that guess off for the whole output. `_check_tracks` compares the marks afterwards.
+- A tool that fails on a source may fail because the source is gone. Before a fallback, a retry or a
+  failure is recorded, ask `Pipeline._still_there()`; a gone source ends the job as `Gone` ("Source file
+  no longer exists": no Issues entry, no ledger entry). When the file's library folder itself is missing
+  (`locations.missing_root`), the job goes back in line and the worker holds the queue (`Manager.missing`):
+  an unmounted dataset must never mark files as gone. Once the app is moving the original itself
+  (`Pipeline._placing`), a missing source is a real error again.
+- A library file has one state, worked out by `catalog.state_of` from one reading of the library
+  (`catalog.shared`: catalog rows, record, queue, latest health verdicts). The Status ring and the file
+  list both call it; never count a state from another table, or a count and its list drift apart (a
+  deleted file was counted and not listed that way up to 0.14.0).
+- A finished job's reason and warnings are stored on its row when it finishes (`db._labels`,
+  `learn.reason`, columns `reason` and `warned`), and History's second filter reads those columns. A new
+  kept or failed message needs a line in `learn.CATEGORIES`; rows written by older versions are labelled
+  at start (`db._label_finished`).
+- The log export (`vc/logexport.py`) is written to disk under the temp folder, entry by entry, and split
+  into parts. Keep it that way: never collect every job or the whole log in memory, and read finished
+  jobs through `db.finished_ids` and `db.jobs_by_id`. Everything under `/api/export/logs`, reading and
+  writing, is Admin (`auth.ADMIN_PREFIXES`). A change of the layout inside the zip is an upgrade note:
+  the analysis of exported runs reads it.
+- `vc/mpeg4.py` counts the coded pictures of an MPEG-4 Part 2 stream from its picture headers. It answers
+  None for anything it cannot read for certain, and the callers then keep the plain packet count. Never
+  turn an unreadable header into "no picture": that would excuse real damage.
+- `vc/submark.py` is a one-time tool (the list "Subtitle default mark" on the Issues page) and is meant to
+  be removed in the build after the one that follows 0.15.0, once the owner's list is empty. What goes
+  with it: the module, the block of routes "/api/submark" and the three lines that name `submark` in
+  `vc/api.py` (import, lifespan start and stop, the count in `/api/status`), `db.backups_of` and
+  `db.output_changed` if nothing else uses them, the block "subtitle default mark" in `web/app.js` with
+  `submarkPanel()` in `viewIssues` and the two lines in `refresh`, `tests/test_subtitle_mark_list_and_clearing.py`,
+  and MKVToolNix in the Dockerfile and in the workflow's test job. The stated track marks and their check
+  stay for good.
+- In a test, a second user must set their own password (`POST /api/auth/password`) before a role is
+  tested: until then every route answers 403, and a test of "this role is refused" passes for the wrong
+  reason. Pair each refusal with a request the role is allowed.
+- The files in work are listed last step first by `api.by_step`; the page draws them in that order and
+  numbers the cards by their place.
 - Stand-in media that several tests need is built in `tests/standins.py`, with ffmpeg alone.
 - No figure, title or path from a real library goes into code, tests, docs or commit messages. Use
   made-up ones ("Night Train", "Harbour Lights") or general wording; measured results that the owner

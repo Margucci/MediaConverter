@@ -21,6 +21,7 @@ import os
 import re
 import secrets
 import sys
+from collections import OrderedDict
 
 from . import config
 
@@ -35,6 +36,7 @@ KEPT_EXTENSIONS = config.VIDEO_EXTENSIONS | {".srt", ".ass", ".ssa", ".sub", ".i
 QUOTED = re.compile(r'"(/(?:[^"\\\n]|\\.)*)"' r"|'(/[^'\n]*)'")
 RECORD = re.compile(r"^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d")
 JOB = re.compile(r"\bJob (\d+)\b")
+SCOPES_KEPT = 256   # jobs whose names the log redaction keeps ready at once
 CODED = re.compile(r"^\.?\[[0-9a-f]{8}\](\.[0-9A-Za-z]+)*$")
 _APP_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # Program and system locations. They are the same on every installation and are needed to read a traceback.
@@ -131,13 +133,21 @@ class Redactor:
         # Longest first, so a whole path wins over the names inside it. Neither a path nor a
         # bare name may match inside a longer word: "/media" is not part of "/mediaconverter".
         keys = sorted(table, key=len, reverse=True)
-        pattern = re.compile("|".join(
-            rf"(?<![0-9A-Za-z_.\-]){re.escape(k)}(?![0-9A-Za-z_\-])" if k.startswith("/") else rf"(?<![0-9A-Za-z_]){re.escape(k)}(?![0-9A-Za-z_])"
-            for k in keys))
+        pattern = None
 
         def apply(text: str) -> str:
             # Quoted paths first: they are decoded and redacted whole. Then whatever mentions these files unquoted.
-            return pattern.sub(lambda m: table[m.group(0)], self.text(text)) if text else text
+            nonlocal pattern
+            if not text:
+                return text
+            text = self.text(text)
+            if not any(k in text for k in keys):   # most strings name none of these files: no pattern is needed for them
+                return text
+            if pattern is None:                    # built at the first string that needs it; a job record often needs none
+                pattern = re.compile("|".join(
+                    rf"(?<![0-9A-Za-z_.\-]){re.escape(k)}(?![0-9A-Za-z_\-])" if k.startswith("/") else rf"(?<![0-9A-Za-z_]){re.escape(k)}(?![0-9A-Za-z_])"
+                    for k in keys))
+            return pattern.sub(lambda m: table[m.group(0)], text)
         return apply
 
     def text(self, text: str) -> str:
@@ -169,16 +179,21 @@ class Redactor:
             paths += [os.path.normpath(os.path.join(base, rel, os.path.basename(path))) for base in self.user_roots]
         return self.data(job, self.scope([*paths, *self.user_roots]))
 
-    def log(self, text: str, job_paths: dict[int, list[str]] | None = None) -> str:
+    def log(self, text: str, job_paths: dict[int, list[str]] | None = None, state: dict | None = None) -> str:
         """Redact log text. job_paths gives the paths of jobs whose first lines are no longer in the log.
 
         A record that names a job teaches the redactor every path quoted on it, so later
         unquoted mentions of the same files in that job's records are recognized.
+
+        `state`: an empty dict the caller keeps while it passes a long log file by file, oldest first:
+        what was learned in one file then holds in the next, and job_paths is read only once.
         """
-        known = {k: [p for p in v if p] for k, v in (job_paths or {}).items()}
-        scopes: dict[int, object] = {}
-        base = self.scope(self.user_roots)
-        out, apply = [], base
+        state = state if state is not None else {}
+        if "known" not in state:
+            state["known"] = {k: [p for p in v if p] for k, v in (job_paths or {}).items()}
+            state["scopes"], state["base"], state["apply"] = OrderedDict(), self.scope(self.user_roots), None
+        known, scopes, base = state["known"], state["scopes"], state["base"]
+        out, apply = [], state["apply"] or base   # a file may begin in the middle of a record
         for line in text.split("\n"):
             if RECORD.match(line):  # a new record; lines without a timestamp continue the one before
                 found = JOB.search(line)
@@ -196,10 +211,14 @@ class Redactor:
                             scopes.pop(job_id, None)
                     if job_id not in scopes:
                         scopes[job_id] = self.scope([*known.get(job_id, []), *self.user_roots])
+                        while len(scopes) > SCOPES_KEPT:   # a library's log names tens of thousands of jobs; few are in work at once
+                            scopes.popitem(last=False)
+                    scopes.move_to_end(job_id)
                     apply = scopes[job_id]
                 else:
                     apply = base
             out.append(apply(line))
+        state["apply"] = apply
         return "\n".join(out)
 
 

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import os
 import threading
 import time
 
@@ -9,6 +10,7 @@ from . import catalog, config, learn, locations, recheck, scanner, storage, upda
 from .log import log
 from .pipeline import Failed, HealthCheck, Pipeline, Skip, check_supported, purge_leftovers
 from .probe import probe
+from .redact import quote
 from .tools import Cancelled, Work
 
 # How many analyzed files may wait for the encoder, and how many finished encodes may wait for
@@ -65,6 +67,7 @@ class Manager:
         self._verify_line: list[int] = []               # finished encodes waiting to be verified
         self._thread: threading.Thread | None = None
         self.low_space: dict | None = None              # the place that is below the free space limit, while no new file starts
+        self.missing: dict | None = None                # a library folder that is not there (not mounted), while no new file starts
         self.player_files = lambda: ()                  # set by the app: the files open in the side-by-side player
 
     def start(self) -> None:
@@ -170,6 +173,9 @@ class Manager:
                 if self._short_of_space(settings):
                     self._stop.wait(1.0)
                     continue
+                if self._location_away():
+                    self._stop.wait(5.0)
+                    continue
                 if update.due(self.db, settings):
                     update.check_soon(self.db)
                 # The queue takes files while it is not paused and the schedule allows. A file somebody pressed
@@ -206,6 +212,19 @@ class Manager:
         elif was and not short:
             log.info("Low space: there is room again; the queue goes on")
         return bool(short)
+
+    def location_missing(self, root: str) -> None:
+        """Told by a job whose source was not there because its whole library folder is missing or empty."""
+        if not self.missing:
+            self.missing = {"path": root, "since": time.time()}
+
+    def _location_away(self) -> bool:
+        """Whether a library folder that went missing is still away. No file starts while it is; the queue goes on by itself."""
+        away = self.missing
+        if away and not locations.missing_root(os.path.join(away["path"], "x")):
+            log.info("Library folder %s is back; the queue goes on", quote(away["path"]))
+            self.missing = away = None
+        return bool(away)
 
     def _count(self, *stages: str) -> int:
         return sum(1 for job_id in self._running if self._stage.get(job_id, "search") in stages)

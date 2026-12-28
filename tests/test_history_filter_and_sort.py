@@ -124,7 +124,9 @@ def test_a_viewer_can_filter_too(history):
 # the page ---------------------------------------------------------------------------------------
 def test_the_page_sends_its_filters_with_every_page_of_history():
     """What it tests: the name, the status and the order are part of the address History is fetched from, so the pager and the 2-second refresh keep them."""
-    assert 'const histQuery = () => `&name=${encodeURIComponent(state.hist.name.trim())}&status=${state.hist.status}&sort=${state.hist.sort}`;' in APP_JS
+    # Since 0.15.0 the filters (name, status and the second filter) are one string, shared with "Clear these".
+    assert 'const histFilter = () => `name=${encodeURIComponent(state.hist.name.trim())}&status=${state.hist.status}&sub=${encodeURIComponent(state.hist.sub)}`;' in APP_JS
+    assert 'const histQuery = () => `&${histFilter()}&sort=${state.hist.sort}`;' in APP_JS
     assert '${view === "history" ? histQuery() : ""}`;' in APP_JS
 
 
@@ -148,10 +150,10 @@ def test_a_new_filter_starts_at_the_first_page_and_draws_the_list_itself():
 
 def test_the_list_stays_current_while_a_filter_control_holds_the_cursor():
     """What it tests: the 2-second refresh draws History's list in place when its name box or a choice holds the cursor, instead of leaving the page alone."""
-    assert '["histName", "histStatus", "histSort"].includes(document.activeElement.id) && histRedraw()) renderHeader();' in APP_JS
+    assert '["histName", "histStatus", "histSort", "histSub"].includes(document.activeElement.id) && histRedraw()) renderHeader();' in APP_JS
 
 
 def test_the_count_says_how_many_of_how_many():
     """What it tests: with a filter on, the heading reads "N of M entries", and an empty result says so instead of "Nothing has finished yet"."""
     assert "`History · ${state.jobsTotal.toLocaleString()} of ${state.jobsAll.toLocaleString()} entries`" in APP_JS
-    assert '"No entry matches. Change the name or the status above."' in APP_JS
+    assert '"No entry matches. Change the name, the status or the sub-status above."' in APP_JS

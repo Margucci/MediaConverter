@@ -2,18 +2,20 @@
 /* Video Converter web UI. No build step, no dependencies.
    All text from the server (file names, messages) is set through textContent. */
 
-// Two layouts are installed for a while: this one, and the layout of 0.13.2 under /classic/ (web/classic). The
-// choice is made in Settings > General and remembered in this browser.
-const LAYOUT_KEY = "vc-layout";
-if (localStorage.getItem(LAYOUT_KEY) === "classic") location.replace("/classic/" + location.hash);
+// Up to 0.14.0 a second layout ("Classic") was installed and a browser remembered which one it showed. It is gone:
+// the remembered choice is dropped, so nothing of it stays behind.
+try { localStorage.removeItem("vc-layout"); } catch (e) { /* storage switched off: nothing was remembered */ }
 
 const $ = (sel) => document.querySelector(sel);
 const main = $("#main");
 const state = { me: null, view: "queue", status: null, jobs: [], jobsTotal: 0, jobsAll: 0, pageAt: { queue: 0, history: 0 },
-  hist: { name: "", status: "", sort: "" },   // History: text the file's path must contain, one status or all, and the order
+  hist: { name: "", status: "", sort: "", sub: "" },   // History: text the file's path must contain, one status or all, the order, and the second filter (a warning or a reason)
+  histSubs: { warnings: [], reasons: [] },
   pageSize: [10, 25, 50, 100, 150, 200].includes(Number(localStorage.getItem("vc-page-size"))) ? Number(localStorage.getItem("vc-page-size")) : 50,
   browsePath: "", selected: new Set(), timer: null,
-  filter: "", sysRange: localStorage.getItem("vc-range") || "2m", sysHistory: null, sysHover: null, chartW: 0, stats: null, statsDays: 30, statsAt: 0, statsFolder: "", statsBy: "files", statsOpen: {}, tb: { paths: [], count: 50, share: 0, codec: "hevc", plan: null, planFor: "", seed: null } };
+  filter: "", sysRange: ["2m", "15m", "1h"].includes(localStorage.getItem("vc-range")) ? localStorage.getItem("vc-range") : localStorage.getItem("vc-range") ? "1h" : "2m",
+  chartOpen: localStorage.getItem("vc-chart") !== "closed", memOpen: localStorage.getItem("vc-memory") === "open", recent: [],
+  sysHistory: null, sysHover: null, chartW: 0, stats: null, statsDays: 30, statsAt: 0, statsFolder: "", statsBy: "files", statsOpen: {}, tb: { paths: [], count: 50, share: 0, codec: "hevc", plan: null, planFor: "", seed: null } };
 
 // ---------- helpers ----------
 const RANK = { viewer: 0, operator: 1, admin: 2 };
@@ -122,7 +124,7 @@ const pad = (n) => String(n).padStart(2, "0");
 function positionText(job, duration) {
   if (!duration) return "";
   const timed = job.status === "encoding" || job.status === "verifying";
-  return timed ? `${clock(duration * job.progress)} / ${clock(duration)}` : `Length ${clock(duration)}`;
+  return timed ? `${clock(duration * job.progress)} of ${clock(duration)}` : `Length ${clock(duration)}`;
 }
 function clock(sec) {
   sec = Math.max(0, Math.round(sec));
@@ -172,6 +174,8 @@ function qualityText(job) {
   if (d.result && d.result.video === "copied") return "video copied";
   if (d.result) return typeof d.result.vmaf_mean === "number" ? `VMAF ${d.result.vmaf_mean.toFixed(1)}` : "";
   if (d.prediction) return `est. ${d.prediction.sample_vmaf.toFixed(1)}`;
+  // A finished file that was kept before a setting was chosen: the best its samples reached, or nothing to show.
+  if (["done", "skipped", "failed", "cancelled"].includes(job.status)) return typeof d.sample_best === "number" ? `best sample ${d.sample_best.toFixed(1)}` : "–";
   return "pending";
 }
 
@@ -244,8 +248,11 @@ function programPanel(job, n, settings, paused) {
   const hold = (what) => guard(() => api(`/jobs/${job.id}/${what}`, "POST").then(refresh));
   const encoder = d.prediction ? d.prediction.encoder.replace("_", " ").toUpperCase() : "";
   const codec = job.kind === "check" ? "Health check" : [codecName(job.options.codec || settings.codec) + " 10-bit", encoder].filter(Boolean).join(" · ");
-  const note = [job.message, paused ? null : live.fps ? `${Math.round(live.fps)} fps` : null, paused ? null : eta || null,
-    d.prediction ? `predicted saving ${d.prediction.predicted_saving_pct}%` : null].filter(Boolean).join(" · ");
+  // Under the bar: where the step is in the file and the time left, then what is happening with speed and predicted saving.
+  const position = positionText(job, src.duration);
+  const figures = [paused ? null : live.fps ? `${Math.round(live.fps)} fps` : null,
+    d.prediction ? `predicted saving ${d.prediction.predicted_saving_pct}%` : null].filter(Boolean);
+  const note = [job.message, ...figures].filter(Boolean).join(" · ");
   const buttons = (small) => [
     paused
       ? h("button", { need: "operator", type: "button", class: small, onclick: hold("resume") }, "Resume")
@@ -258,13 +265,14 @@ function programPanel(job, n, settings, paused) {
       h("span", { class: "file mono", title: job.path }, base(job.path)),
       h("div", { class: "stages" }, STAGE_LABEL.map((name, i) => h("div", { class: "stage" + (i < idx ? " done" : i === idx ? " now" : "") }, name))),
       h("span", { class: "label accent codec" }, codec)),
-    h("div", { class: "line" },
+    h("div", { class: "line2" },
       h("div", { class: "pct mono" }, pct, h("small", {}, "%")),
-      h("div", { class: "bars" },
-        h("div", { class: "seg", role: "progressbar", "aria-valuenow": pct, "aria-valuemin": 0, "aria-valuemax": 100, "aria-label": `${STAGE_LABEL[idx] || "Progress"} of ${base(job.path)}` }, h("i", { style: `width:${pct}%` })),
-        h("div", { class: "msg", title: note }, note)),
+      h("div", { class: "seg", role: "progressbar", "aria-valuenow": pct, "aria-valuemin": 0, "aria-valuemax": 100, "aria-label": `${STAGE_LABEL[idx] || "Progress"} of ${base(job.path)}` }, h("i", { style: `width:${pct}%` })),
       h("div", { class: "actions wide" }, buttons("small")),
-      menuButton("⋯", buttons(""), { wrap: "narrow", label: `Actions for ${base(job.path)}` })),
+      menuButton("⋯", buttons(""), { wrap: "narrow", label: `Actions for ${base(job.path)}` }),
+      h("div", { class: "under" },
+        position || eta ? h("div", { class: "caps" }, h("span", { class: "pos" }, position), h("span", { class: "eta" }, paused ? "" : eta)) : null,
+        h("div", { class: "sub", title: note }, h("em", {}, job.message), figures.length ? ` · ${figures.join(" · ")}` : ""))),
     paused ? h("div", { class: "msg heldnote" }, "This file is paused: its work is frozen where it stopped and carries on from there when resumed. It keeps its place, so files behind it at the same step wait. Restarting the app ends the pause and the file starts again.") : null,
     warningLine(job));
 }
@@ -301,16 +309,15 @@ const CPU_SAVE_AFTER = 900;  // ms the Max CPU usage field waits after its last 
 // ---------- system panel ----------
 // Colours are assigned in this order, which is the order the palette was validated in. The decoder line is
 // also dashed, so it does not depend on telling its yellow from the encoder's orange.
-const SERIES = [["gpu", "GPU", "var(--s1)"], ["enc", "GPU encoder", "var(--s2)"], ["cpu", "CPU", "var(--s3)"], ["dec", "GPU decoder", "var(--s4)", "5 3"]];
+const SERIES = [["gpu", "GPU", "var(--s1)"], ["enc", "Encoder", "var(--s2)"], ["cpu", "CPU", "var(--s3)"], ["dec", "Decoder", "var(--s4)", "5 3"]];
 // The order of the hover box and of the bars above the graph: the processor first, then the card as the bars list it.
 const READ_ORDER = ["cpu", "gpu", "dec", "enc"];
 const inReadOrder = (series) => READ_ORDER.map((key) => series.find((s) => s[0] === key)).filter(Boolean);
-const RANGES = [["2m", "2 min"], ["15m", "15 min"], ["1h", "1 h"], ["24h", "24 h"]];
+const RANGES = [["2m", "2 min"], ["15m", "15 min"], ["1h", "1 h"]];
 const AXIS = {  // where the time ruler's ticks sit, in seconds before now
   "2m": [[120, "-2:00"], [90, "-1:30"], [60, "-1:00"], [30, "-0:30"], [0, "now"]],
   "15m": [[900, "-15 min"], [600, "-10 min"], [300, "-5 min"], [0, "now"]],
   "1h": [[3600, "-60 min"], [2700, "-45"], [1800, "-30"], [900, "-15"], [0, "now"]],
-  "24h": [[86400, "-24 h"], [64800, "-18 h"], [43200, "-12 h"], [21600, "-6 h"], [0, "now"]],
 };
 const percent = (v) => (v === null || v === undefined ? "n/a" : `${Math.round(v)}%`);
 const timeOfDay = (t, seconds) => new Date(t * 1000).toLocaleTimeString([], seconds ? {} : { hour: "numeric", minute: "2-digit" });
@@ -379,18 +386,32 @@ function timeline(history, shown) {
   return [h("div", { class: "chartbox timelinebox" }, chart, tip)];
 }
 
+const foldArrow = (open) => svg("svg", { class: "foldarrow", "aria-hidden": "true", width: 12, height: 12, viewBox: "0 0 12 12" },
+  svg("path", { d: open ? "M2 4l4 4 4-4" : "M4 2l4 4-4 4", fill: "none", stroke: "currentColor", "stroke-width": 1.8, "stroke-linecap": "round", "stroke-linejoin": "round" }));
+
+// Memory: a heading that opens and closes the four lines of the breakdown (kept in this browser), and a bar that
+// shows the same lines in a box while the pointer or the keyboard is on it. Returns the half-row and the lines.
 function memoryPanel(sys) {
   const m = sys.memory, gb = (b) => `${(b / 1073741824).toFixed(1)} GB`;
-  if (!m || !m.total) return null;
+  if (!m || !m.total) return [null, null];
   const parts = [["This app", m.app, "var(--s1)"], ["ZFS cache", m.zfs_cache, "var(--s3)"], [m.app === null && m.zfs_cache === null ? "In use" : "Everything else", m.other, "var(--s-other)"]]
     .filter((p) => p[1] !== null && p[1] !== undefined);
-  return h("div", { class: "gauge" },
-    h("div", { class: "between" }, h("span", { class: "label", style: "color:var(--text)" }, "Memory"), h("span", { class: "mono", style: "font-size:13px" }, `${gb(m.total)} installed`)),
-    h("div", { class: "stack", role: "img", "aria-label": `Memory: ${parts.map((p) => `${p[0]} ${gb(p[1])}`).join(", ")}, free ${gb(m.free)}` },
+  const lines = () => [...parts.map(([name, v, color]) => h("div", {}, h("i", { style: `background:${color}` }), h("span", {}, name), h("span", { class: "mono" }, gb(v)))),
+    h("div", {}, h("i", { class: "free" }), h("span", {}, "Free"), h("span", { class: "mono" }, gb(m.free)))];
+  const tip = h("div", { class: "tip memtip", hidden: !state.memHover }, h("b", {}, `${gb(m.total)} installed`), h("div", { class: "legend" }, lines()));
+  const show = (on) => () => { state.memHover = on; tip.hidden = !on; };
+  const open = state.memOpen;
+  const head = h("button", { type: "button", class: "foldhead", id: "memory-fold", "aria-expanded": open ? "true" : "false", "aria-controls": "memory-lines",
+    title: open ? "Hide the breakdown" : "Show the breakdown",
+    onclick: () => { state.memOpen = !open; localStorage.setItem("vc-memory", state.memOpen ? "open" : "closed"); render(); } },
+    foldArrow(open), h("span", { class: "label", style: "color:var(--text)" }, "Memory"));
+  const half = h("div", { class: "gauge membox" },
+    h("div", { class: "between" }, head, h("span", { class: "mono", style: "font-size:13px" }, gb(m.total))),
+    h("div", { class: "stack", tabindex: 0, role: "img", "aria-label": `Memory: ${parts.map((p) => `${p[0]} ${gb(p[1])}`).join(", ")}, free ${gb(m.free)}, ${gb(m.total)} installed`,
+      onmouseenter: show(true), onmouseleave: show(false), onfocus: show(true), onblur: show(false) },
       parts.map(([, v, color]) => h("i", { style: `width:${Math.max(0.6, 100 * v / m.total).toFixed(2)}%;background:${color}` }))),
-    h("div", { class: "legend" },
-      parts.map(([name, v, color]) => h("div", {}, h("i", { style: `background:${color}` }), h("span", {}, name), h("span", { class: "mono" }, gb(v)))),
-      h("div", {}, h("i", { class: "free" }), h("span", {}, "Free"), h("span", { class: "mono" }, gb(m.free)))));
+    tip);
+  return [half, open ? h("div", { class: "legend two", id: "memory-lines" }, lines()) : null];
 }
 
 function sidePanel(st) {
@@ -401,26 +422,35 @@ function sidePanel(st) {
     : { range: "2m", seconds: 120, points: sys.history || [], events: sys.events || [] };
   const current = { gpu: gpu ? gpu.load : null, enc: gpu ? gpu.encoder_load : null, cpu: sys.cpu, dec: gpu ? gpu.decoder_load : null };
   const shown = SERIES.filter(([key]) => current[key] !== null && current[key] !== undefined);
+  // A bar in its line's colour of the chart; the name beside it says which line it is.
   const bar = (key) => {
     const found = shown.find((x) => x[0] === key);
     if (!found) return null;
     const [, name, color] = found;
-    return h("div", { class: "seriesrow" }, h("i", { style: `background:${color}` }), h("span", { class: "label", style: "color:var(--text)" }, name),
+    return h("div", { class: "seriesrow" }, h("span", { class: "label", style: "color:var(--text)" }, name),
       h("div", { class: "track" }, h("i", { style: `width:${Math.max(0, Math.min(100, current[key]))}%;background:${color}` })), h("span", { class: "mono" }, percent(current[key])));
   };
   const known = (v) => v !== null && v !== undefined;
-  // Top to bottom: the processor, memory, then the graphics card, then the history of the bars above.
+  const pair = (...kids) => { const there = kids.filter(Boolean); return there.length ? h("div", { class: there.length > 1 ? "pair" : "pair one" }, there) : null; };
+  const [memory, memoryLines] = memoryPanel(sys);
+  const open = state.chartOpen;
+  // Top to bottom: the processor, memory beside the processor's temperature, then the graphics card, then the history
+  // of the bars above, which a click on its heading opens and closes.
   const kids = [h("div", { class: "label" }, gpu ? `System · ${gpu.name}` : "System"),
     bar("cpu"),
-    memoryPanel(sys),
-    known(sys.cpu_temp_c) ? gauge("CPU temperature", `${Math.round(sys.cpu_temp_c)} °C`, sys.cpu_temp_c) : null,
-    bar("gpu"), bar("dec"), bar("enc"),
-    gpu && gpu.mem_total_mb ? gauge("VRAM", `${(gpu.mem_used_mb / 1024).toFixed(1)} / ${(gpu.mem_total_mb / 1024).toFixed(0)} GB`, 100 * gpu.mem_used_mb / gpu.mem_total_mb) : null,
-    gpu && known(gpu.temp_c) ? gauge("GPU temperature", `${gpu.temp_c} °C`, gpu.temp_c) : null,
+    pair(memory, known(sys.cpu_temp_c) ? gauge("CPU temp", `${Math.round(sys.cpu_temp_c)} °C`, sys.cpu_temp_c) : null),
+    memoryLines,
+    bar("gpu"),
+    pair(bar("dec"), bar("enc")),
+    pair(gpu && gpu.mem_total_mb ? gauge("VRAM", `${(gpu.mem_used_mb / 1024).toFixed(1)} / ${(gpu.mem_total_mb / 1024).toFixed(0)} GB`, 100 * gpu.mem_used_mb / gpu.mem_total_mb) : null,
+      gpu && known(gpu.temp_c) ? gauge("GPU temp", `${gpu.temp_c} °C`, gpu.temp_c) : null),
     gpu ? null : h("div", { class: "msg" }, "No GPU telemetry. Load and VRAM are reported for NVIDIA cards (nvidia-smi) and AMD cards (sysfs). Intel does not expose them here."),
-    shown.length ? h("div", { class: "ranges" }, h("span", { class: "msg" }, "History"),
-      RANGES.map(([name, label]) => h("button", { class: name === range ? "solid small" : "quiet small", "aria-pressed": name === range ? "true" : "false", onclick: () => setRange(name) }, label))) : null,
-    ...(shown.length ? timeline(history, shown) : [])];
+    shown.length ? h("div", { class: "ranges" },
+      h("button", { type: "button", class: "foldhead", id: "chart-fold", "aria-expanded": open ? "true" : "false", title: open ? "Hide the chart" : "Show the chart",
+        onclick: () => { state.chartOpen = !open; localStorage.setItem("vc-chart", state.chartOpen ? "open" : "closed"); if (state.chartOpen) refresh(); else render(); } },
+        foldArrow(open), h("span", { class: "msg" }, "History")),
+      open ? RANGES.map(([name, label]) => h("button", { class: name === range ? "solid small" : "quiet small", "aria-pressed": name === range ? "true" : "false", onclick: () => setRange(name) }, label)) : null) : null,
+    ...(shown.length && open ? timeline(history, shown) : [])];
   const panel = h("aside", { class: "panel side" }, kids);
   requestAnimationFrame(() => {  // the chart is drawn in real pixels, so it follows the panel's width
     // A panel that a later redraw has already replaced measures 0 wide: acting on it would redraw again, and two
@@ -430,6 +460,19 @@ function sidePanel(st) {
     if (box && Math.abs(box.clientWidth - (state.chartW || 320)) > 3) { state.chartW = box.clientWidth; render(); }
   });
   return panel;
+}
+
+// The last files that finished, on the Queue page: a file that ends within a second (a quick check of a file that
+// cannot be opened) would otherwise never be seen there.
+function recentPanel() {
+  const rows = state.recent || [];
+  if (!rows.length) return null;
+  return h("section", { class: "panel block recent" },
+    h("div", { class: "between" }, h("span", { class: "label" }, "Recently finished"), h("a", { href: "#history", class: "msg" }, "All of History")),
+    h("div", { class: "recentlist" }, rows.map((job) => h("button", { type: "button", class: "recentrow", onclick: () => showJob(job.id), "aria-label": `Details of ${base(job.path)}` },
+      h("span", { class: "file mono" }, job.kind === "check" ? h("span", { class: "tag" }, "Check") : null, base(job.path)),
+      h("span", { class: "result" }, statusCell(job), job.status !== "done" || job.kind === "check" ? h("span", { class: "msg" }, job.message) : null),
+      h("span", { class: "msg when" }, job.finished ? timeOfDay(job.finished) : "")))));
 }
 
 // History's table. (The Queue page lists waiting files in its own table, rundownTable below.)
@@ -523,6 +566,11 @@ function queueNotices(st) {
       `${st.low_space.path} has ${bytes(st.low_space.free)} free, below your limit of ${bytes(st.low_space.limit)}. Files in work go on; no new file starts. The queue goes on by itself when there is room again. `,
       h("a", { href: "#settings/hardware" }, "Change the limit in Settings"), "."));
   }
+  if (st.missing) {
+    out.push(h("div", { class: "st bad notice", role: "alert" },
+      h("b", {}, "The queue is on hold: a library folder is missing. "),
+      `${st.missing.path} is missing or empty, as when its storage is not mounted. Files in work go on; no new file starts, and no file is marked as deleted. The queue goes on by itself when the folder is back.`));
+  }
   out.push(...locationNotices());
   return [...updateNotices(st), ...out];
 }
@@ -569,6 +617,8 @@ function viewQueue() {
   if (!st) return [h("div", { class: "panel empty" }, "Connecting…")];
   const active = st.active.filter(Boolean);
   // A file that is being worked on gets a panel. Files standing in line, for the encoder or to be verified, share one list.
+  // The server sends them by step, the last step first: only one file encodes or is verified at a time, so the file
+  // nearest its end is on top. "Channel N" is the card's place on the page.
   const working = active.filter((job) => !job.detail.waiting);
   const preparing = updateState().preparing;
   const programs = working.length
@@ -580,7 +630,7 @@ function viewQueue() {
   const waiting = state.jobsTotal;
   return [
     ...queueNotices(st),
-    h("div", { class: "row" }, h("div", { class: "worklist" }, programs), sidePanel(st)),
+    h("div", { class: "row" }, h("div", { class: "worklist" }, programs, recentPanel()), sidePanel(st)),
     h("section", { class: "panel block" },
       h("div", { class: "between" },
         h("span", { class: "label", id: "rundown-title" }, `Rundown · ${waiting.toLocaleString()} waiting`),
@@ -597,7 +647,8 @@ function viewQueue() {
 // in this browser.
 const PAGE_SIZES = [10, 25, 50, 100, 150, 200];
 // History is narrowed and ordered by the server, over the whole list and not only the page on screen.
-const histQuery = () => `&name=${encodeURIComponent(state.hist.name.trim())}&status=${state.hist.status}&sort=${state.hist.sort}`;
+const histFilter = () => `name=${encodeURIComponent(state.hist.name.trim())}&status=${state.hist.status}&sub=${encodeURIComponent(state.hist.sub)}`;
+const histQuery = () => `&${histFilter()}&sort=${state.hist.sort}`;
 // The Queue page lists the files that have not started: the files in work have their cards above the list.
 const jobsUrl = (view) => `/jobs?view=${view === "queue" ? "waiting" : view}&paged=1&limit=${state.pageSize}&offset=${(state.pageAt[view] || 0) * state.pageSize}${view === "history" ? histQuery() : ""}`;
 async function loadJobs(view) {
@@ -606,6 +657,11 @@ async function loadJobs(view) {
   if ((state.pageAt[view] || 0) > last) { state.pageAt[view] = last; found = await api(jobsUrl(view)); }   // the list got shorter
   state.jobs = found.items; state.jobsTotal = found.total; state.jobsAll = found.all === undefined ? found.total : found.all;
   state.jobsFirst = found.first; state.jobsLast = found.last;   // the ends of the whole line: the first row cannot move up, the last not down
+  if (view === "history" && found.subs) {
+    state.histSubs = found.subs;
+    // A second filter that no entry of the chosen status carries any more is dropped, and the list fetched without it.
+    if (state.hist.sub && ![...found.subs.warnings, ...found.subs.reasons].some((x) => x.key === state.hist.sub)) { state.hist.sub = ""; await loadJobs(view); }
+  }
 }
 function pager(view) {
   const total = state.jobsTotal, size = state.pageSize, at = state.pageAt[view] || 0, pages = Math.max(1, Math.ceil(total / size));
@@ -632,21 +688,38 @@ function pager(view) {
 // ---------- history ----------
 const HIST_STATUS = [["", "All statuses"], ["done", "Converted or checked"], ["skipped", "Kept original"], ["failed", "Failed"], ["cancelled", "Cancelled"]];
 const HIST_SORT = [["", "Newest first"], ["status", "By status"]];
-const histFiltered = () => Boolean(state.hist.name.trim() || state.hist.status);
+const histFiltered = () => Boolean(state.hist.name.trim() || state.hist.status || state.hist.sub);
+// The second filter: the warnings that occur for the chosen name and status, then the reasons, each with its count.
+function histSubOptions() {
+  const { warnings, reasons } = state.histSubs;
+  const group = (label, rows) => (rows.length ? h("optgroup", { label }, rows.map((x) => h("option", { value: x.key, selected: state.hist.sub === x.key }, `${x.label} (${x.count.toLocaleString()})`))) : null);
+  return [h("option", { value: "", selected: !state.hist.sub }, "All sub-statuses"), group("Warnings", warnings), group("Reasons", reasons)].filter(Boolean);
+}
+// "Clear these 17": only the entries the filters show, on every page.
+async function histClearThese() {
+  const n = state.jobsTotal;
+  if (!confirm(`Clear ${n.toLocaleString()} ${n === 1 ? "entry" : "entries"} from History?\n\nOnly the entries that match the filters are cleared, on every page of the list. Each entry's details go with it, and with the details the buttons to view side by side and to download, delete or restore its original. An original in the backup folder stays there as a file.\n\nStatistics, the list of files already processed, learned settings and the Issues page are not changed.`)) return;
+  const done = await api(`/jobs/clear?which=history&${histFilter()}`, "POST");
+  toast(`${done.deleted.toLocaleString()} ${done.deleted === 1 ? "entry" : "entries"} cleared from History.`);
+  state.hist.sub = "";
+  await histApply();
+}
 const histCount = () => (histFiltered() ? `History · ${state.jobsTotal.toLocaleString()} of ${state.jobsAll.toLocaleString()} entries` : `History · ${state.jobsTotal.toLocaleString()} entr${state.jobsTotal === 1 ? "y" : "ies"}`);
 // The list and its pager alone. The name box keeps the cursor while the list under it changes: the page's
 // general redraw leaves a page alone while a box on it holds the cursor (see render()).
 function historyList() {
   const st = state.status;
-  return [!state.jobs.length && histFiltered() ? h("div", { class: "empty" }, "No entry matches. Change the name or the status above.") : jobTable(state.jobs, st ? st.settings : null), pager("history")];
+  return [!state.jobs.length && histFiltered() ? h("div", { class: "empty" }, "No entry matches. Change the name, the status or the sub-status above.") : jobTable(state.jobs, st ? st.settings : null), pager("history")];
 }
 // Draws the list, the count and the "Show all" button in place. False when History is not on screen as a page.
 function histRedraw() {
   const list = $("#hist-list"), count = $("#hist-count");
   if (state.view !== "history" || !list || !count || gated() || "gate" in main.dataset) return false;
   list.replaceChildren(...historyList().filter(Boolean)); count.textContent = histCount();
-  const clear = $("#hist-clear-filter");
+  const clear = $("#hist-clear-filter"), these = $("#hist-clear-these"), sub = $("#histSub");
   if (clear) clear.hidden = !histFiltered();
+  if (these) { these.hidden = !histFiltered() || !state.jobsTotal; these.textContent = `Clear these ${state.jobsTotal.toLocaleString()}`; }
+  if (sub && document.activeElement !== sub) sub.replaceChildren(...histSubOptions());   // not under an open list of choices
   return true;
 }
 let histTimer = null, histAsked = 0;
@@ -667,9 +740,14 @@ function viewHistory() {
     h("div", { class: "filterbar histbar" },
       h("input", { id: "histName", type: "text", placeholder: "Filter by file or folder name", "aria-label": "Filter History by file or folder name", value: state.hist.name,
         oninput: (e) => { state.hist.name = e.target.value; clearTimeout(histTimer); histTimer = setTimeout(guard(histApply), 250); } }),
-      pick("status", "histStatus", "Status", HIST_STATUS), pick("sort", "histSort", "Sort", HIST_SORT),
+      pick("status", "histStatus", "Status", HIST_STATUS),
+      h("label", { class: "msg" }, "Sub-status ",
+        h("select", { id: "histSub", title: "A warning an entry carries, or the reason for its result", onchange: guard(async (e) => { state.hist.sub = e.target.value; await histApply(); }) }, histSubOptions())),
+      pick("sort", "histSort", "Sort", HIST_SORT),
       h("button", { type: "button", id: "hist-clear-filter", class: "quiet small", hidden: !histFiltered(),
-        onclick: guard(async () => { state.hist.name = ""; state.hist.status = ""; $("#histName").value = ""; $("#histStatus").value = ""; await histApply(); }) }, "Show all")),
+        onclick: guard(async () => { state.hist.name = ""; state.hist.status = ""; state.hist.sub = ""; $("#histName").value = ""; $("#histStatus").value = ""; await histApply(); }) }, "Show all"),
+      h("button", { need: "operator", type: "button", id: "hist-clear-these", class: "quiet small", hidden: !histFiltered() || !state.jobsTotal,
+        title: "Clears only the entries that match the filters, on every page", onclick: guard(histClearThese) }, `Clear these ${state.jobsTotal.toLocaleString()}`)),
     h("div", { id: "hist-list" }, historyList()))];
 }
 
@@ -1063,12 +1141,50 @@ const showJob = guard(async (id) => {
   $("#dialog-body").dataset.job = String(job.id);   // which job the window shows, for the follow-up while an original is copied back
 });
 
+// ---------- subtitle default mark: a one-time list on the Issues page (vc/submark.py). To be removed with that module. ----------
+async function loadSubmark() { try { state.submark = await api("/submark"); } catch (e) { state.submark = { state: "ready", items: [], tool: true }; } }
+function submarkPanel() {
+  const sm = state.submark;
+  if (!sm || (sm.state !== "searching" && !sm.items.length)) return null;   // gone when empty
+  const after = async (r) => {
+    await loadSubmark(); await refresh(); render();
+    const failed = r && r.failed && r.failed.length ? ` ${r.failed.length} not changed: ${r.failed[0].name}: ${r.failed[0].reason}` : "";
+    if (r) toast(`${r.cleared} mark${r.cleared === 1 ? "" : "s"} cleared.${r.gone ? ` ${r.gone} no longer needed it.` : ""}${failed}`);
+  };
+  const clear = (keys, n) => guard(async () => {
+    if (!keys && !confirm(`Clear the default mark of the first subtitle track in ${n} file${n === 1 ? "" : "s"}? Only each file's header is rewritten; video, audio and subtitles are not encoded again.`)) return;
+    await after(await api("/submark/clear", "POST", keys ? { keys } : {}));
+  });
+  const keep = (key) => guard(async () => { await api("/submark/keep", "POST", { keys: [key] }); await after(null); });
+  const plain = sm.items.filter((x) => !x.forced).length;
+  const known = (x) => `${x.tracks} subtitle tracks, ${x.known === "original" ? "the original had none marked" : "may be affected"}${x.forced ? "; the first one is also forced" : ""}`;
+  const when = (ts) => new Date(ts * 1000).toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
+  const rows = sm.items.map((x) => h("tr", {},
+    h("td", { class: "name" }, x.name, h("div", { class: "msg mono", style: "font-size:12px" }, x.folder)),
+    h("td", {}, known(x)),
+    h("td", { class: "mono", style: "font-size:13px;white-space:nowrap" }, when(x.written), h("div", { class: "msg" }, `version ${x.version}`)),
+    h("td", {}, h("div", { class: "actions" },
+      h("button", { need: "operator", class: "small", disabled: sm.tool ? null : "", onclick: clear([x.key]) }, "Clear the mark"),
+      h("button", { need: "operator", class: "quiet small", title: "Take it off this list and leave the file as it is", onclick: keep(x.key) }, "Leave as it is")))));
+  return h("section", { class: "panel block", id: "submark" },
+    h("div", { class: "between" }, h("span", { class: "label" }, `Subtitle default mark · ${sm.items.length}`),
+      h("div", { class: "actions" }, plain ? h("button", { need: "operator", class: "quiet", disabled: sm.tool ? null : "", onclick: clear(null, plain) }, `Clear all ${plain}`) : null)),
+    h("div", { class: "msg issuesintro", style: "padding:0 12px 12px" },
+      "Files converted by version 0.14.0 or older in which the first subtitle track is marked as default and no other is. Those versions set that mark themselves when the original had none, so a player may show the subtitle unasked. Clearing rewrites the file's header only; nothing is encoded again. ",
+      h("details", { class: "more" }, h("summary", {}, "More"), h("p", {}, "A file whose original marked its first subtitle itself looks the same, so an entry says \"may be affected\" unless the original is still in the backup folder to compare with. \"Clear all\" leaves out files whose first subtitle is also forced: clear those one by one if the mark is wrong. \"Leave as it is\" takes a file off this list without changing it. New conversions set every mark as the original has it, so this list is made once and goes away when it is empty.")),
+      sm.tool ? null : h("p", { class: "warnline" }, "mkvpropedit is not installed in this container, so marks cannot be cleared here."),
+      sm.state === "searching" ? h("p", {}, `Looking through converted files: ${sm.checked} of ${sm.of} read so far.`) : null),
+    sm.items.length ? h("div", { class: "scroll" }, h("table", { style: "min-width:820px" },
+      h("thead", {}, h("tr", {}, ["File", "What is known", "Converted", ""].map((t) => h("th", { scope: "col" }, t)))),
+      h("tbody", {}, rows))) : null);
+}
+
 // ---------- issues ----------
 function viewIssues() {
   if (!state.issues) {
     if (!state.issuesLoading) {
       state.issuesLoading = true;
-      api("/issues").then((x) => { state.issues = x; }).catch((e) => toast(e.message)).finally(() => { state.issuesLoading = false; render(); });
+      Promise.all([api("/issues").then((x) => { state.issues = x; }), loadSubmark()]).catch((e) => toast(e.message)).finally(() => { state.issuesLoading = false; render(); });
     }
     return [h("div", { class: "panel empty" }, "Loading…")];
   }
@@ -1095,7 +1211,8 @@ function viewIssues() {
       h("details", { class: "more" }, h("summary", {}, "More"), h("p", {}, "Listed are: an encoder that stopped answering to the quality level, a header that disagrees with what the file decodes to, an encoder or tool error, a stalled step, a whole-file quality miss. A file whose output name already belongs to another file is listed too: that one is yours to settle by renaming one of the two. A damaged file, or a file that simply could not be made smaller, is not listed. An entry leaves the list when it is dismissed or when a later run of the same file finishes."))),
     list.length ? h("div", { class: "scroll" }, h("table", { style: "min-width:820px" },
       h("thead", {}, h("tr", {}, ["File", "Kind", "What happened", "Found", ""].map((t) => h("th", { scope: "col" }, t)))),
-      h("tbody", {}, rows))) : h("div", { class: "empty" }, "Nothing is listed. No file has met a problem that needs a program change."))];
+      h("tbody", {}, rows))) : h("div", { class: "empty" }, "Nothing is listed. No file has met a problem that needs a program change.")),
+    submarkPanel()];
 }
 
 // ---------- library ----------
@@ -1861,18 +1978,6 @@ async function pickFolder(key, current, choose) {
   await show(current || "");
 }
 
-// Which of the two installed layouts this browser shows. Not a setting of the app: each browser keeps its own choice.
-function layoutField() {
-  const go = (e) => {
-    if (e.target.value !== "classic") return;
-    localStorage.setItem(LAYOUT_KEY, "classic");
-    location.href = "/classic/#settings";
-  };
-  return h("div", { class: "field" }, h("div", { class: "lab" }, h("label", { for: "set-layout", class: "label" }, "Layout")),
-    h("select", { id: "set-layout", onchange: go }, h("option", { value: "new", selected: "" }, "New: six tabs"), h("option", { value: "classic" }, "Classic: the layout of version 0.13.2")),
-    h("span", { class: "help" }, "Remembered in this browser only. Classic has a link back at the end of its tab bar and will be removed in a later version. Start, Move to top or bottom and the update notice are in the new layout only."));
-}
-
 // Settings > System, Updates: the switch of the check, what the last check found, and Prepare for update.
 function updatePanel(st, switchGroup) {
   const u = st.update || {}, n = u.notice, p = u.preparing;
@@ -1890,8 +1995,8 @@ function updatePanel(st, switchGroup) {
       h("div", { class: "export-row", style: "padding-top:12px" },
         h("span", { class: "msg" }, n ? h("b", {}, `Version ${n.latest} is available. `) : null,
           n ? null : st.settings.update_check ? "No newer version was found at the last check. " : "The check for newer versions is switched off. ",
-          "Check now reads the published version once, whatever the switch above says."),
-        h("button", { need: "admin", type: "button", class: "quiet", onclick: checkNow }, "Check now")),
+          st.settings.update_check ? "Check now reads the published version once." : "Switch it on above to use Check now."),
+        h("button", { need: "admin", type: "button", class: "quiet", id: "update-check-now", disabled: st.settings.update_check ? null : "", onclick: checkNow }, "Check now")),
       n && (n.entries || []).length ? h("div", { class: "export-row" }, h("details", { class: "more" }, h("summary", {}, "What changed"), whatChanged(n))) : null,
       h("div", { class: "export-row" },
         h("span", { class: "msg" }, h("b", {}, "Prepare for update. "), PREPARE_TEXT, state_ ? h("div", { class: "st " + (p.ready ? "ok" : "skip"), style: "margin-top:6px;white-space:normal" }, state_) : null),
@@ -1989,8 +2094,7 @@ function viewSettings() {
         h("span", {}, p.title),
         differ ? h("span", { class: "end" }, h("span", { class: "mk" }, `${differ} changed`)) : null)];
   }));
-  const group = ([title, keys]) => h("section", { class: "panel block" }, h("h2", { class: "label", style: "margin:0" }, title), h("div", { class: "form" }, keys.map(field),
-    title === "Schedule and appearance" ? layoutField() : null));
+  const group = ([title, keys]) => h("section", { class: "panel block" }, h("h2", { class: "label", style: "margin:0" }, title), h("div", { class: "form" }, keys.map(field)));
   let body;
   if (page.id === "users") body = [usersPanel()];
   else if (page.id === "about") body = aboutPanels();
@@ -2100,7 +2204,11 @@ const ago = (ts) => {
 };
 const SLOT_COLOR = (slot) => (slot === "other" ? "var(--s-other)" : `var(--s${slot + 1})`);
 const LIBRARY_STATE = { new: ["Not looked at yet", "var(--border)"], kept: ["Kept as is", "var(--accent)"], converted: ["Converted", "var(--ok)"],
-  waiting: ["Waiting", "var(--s-other)"], failed: ["Failed", "var(--bad)"] };
+  waiting: ["Waiting", "var(--s-other)"], failed: ["Failed", "var(--bad)"], damaged: ["Damaged", "var(--s2)"], unreadable: ["Unreadable", "var(--s4)"] };
+// How long a library scan took, in whole seconds rounded up: "took 2 s", "took 1 min 5 s".
+const took = (sec) => { const s = Math.max(1, Math.ceil(sec)); return s < 60 ? `${s} s` : `${Math.floor(s / 60)} min ${s % 60} s`; };
+// The colours of the watch folders in the space-saved ring: the eight of the palette in turn, the same folder always the same.
+const WATCH_COLOR = (i) => (i < 4 ? `var(--s${i + 1})` : `var(--r${(i % 4) + 1})`);
 const HEALTH_LOOK = { healthy: ["Healthy", "var(--ok)"], repaired: ["Repaired", "var(--accent)"], repairable: ["Repairable", "var(--warn)"],
   damaged: ["Damaged", "var(--bad)"], unreadable: ["Unreadable", "var(--bad)"] };
 
@@ -2172,7 +2280,7 @@ function viewStats() {
 
   // The bar: which folder, counted how, and the state of the library scan.
   const scanned = lib.scan.running ? (lib.scan.pool ? `Scanning: ${lib.scan.probed.toLocaleString()} of ${lib.scan.pool.toLocaleString()} new or changed files read.` : "Scanning: listing files.")
-    : lib.scanned_at ? `Last library scan ${ago(lib.scanned_at)}${lib.scan_seconds ? `, took ${span(Math.max(1, Math.round(lib.scan_seconds)))}` : ""}.${lib.left_out ? ` ${lib.left_out} media folder${lib.left_out === 1 ? " was" : "s were"} missing or empty and left out; the files known there stay listed.` : ""}` : lib.files ? "Last library scan: before this update." : "The library has not been scanned yet.";
+    : lib.scanned_at ? `Last library scan ${ago(lib.scanned_at)}${lib.scan_seconds ? `, took ${took(lib.scan_seconds)}` : ""}.${lib.left_out ? ` ${lib.left_out} media folder${lib.left_out === 1 ? " was" : "s were"} missing or empty and left out; the files known there stay listed.` : ""}` : lib.files ? "Last library scan: before this update." : "The library has not been scanned yet.";
   const bar = h("section", { class: "panel libbar" },
     h("label", { class: "label", for: "stats-folder" }, "Library"),
     h("select", { id: "stats-folder", onchange: guard(async (e) => { state.statsFolder = e.target.value; e.target.blur(); await reload(); }) },
@@ -2182,7 +2290,7 @@ function viewStats() {
     h("div", { class: "sw", role: "group", "aria-label": "Count by" }, [["files", "Files"], ["size", "Size"]].map(([key, name]) =>
       h("button", { class: `quiet small${(state.statsBy || "files") === key ? " on" : ""}`, "aria-pressed": String((state.statsBy || "files") === key), onclick: () => { state.statsBy = key; render(); } }, name))),
     h("span", { class: "msg", style: "flex:1 1 260px" }, `${lib.files.toLocaleString()} video file${lib.files === 1 ? "" : "s"}, ${bytes(lib.bytes)}. ${scanned}`,
-      lib.unread ? [" ", h("button", { type: "button", class: "inlink", title: "Show these files", onclick: () => openFiles({ unread: 1 }) }, `${lib.unread.toLocaleString()} could not be read`),
+      lib.unread ? [" ", h("button", { type: "button", class: "inlink", title: "Show these files: the Unreadable part of the Status ring", onclick: () => openFiles({ status: "unreadable" }) }, `${lib.unread.toLocaleString()} could not be read`),
         ` and ${lib.unread === 1 ? "is" : "are"} left out of the rings below the first.`] : null),
     scanButton());
 
@@ -2190,25 +2298,22 @@ function viewStats() {
   const libraryRing = (title, key) => (unscanned
     ? h("section", { class: "panel card" }, h("span", { class: "label" }, title), h("div", { class: "empty" }, "Scan the library to fill this."))
     : ringCard(title, lib.rings[key].map((p) => ({ ...p, open: { [key]: p.name }, color: key === "resolution" && p.slot !== "other" ? `var(--r${p.slot + 1})` : SLOT_COLOR(p.slot) })), bySize));
-  const health = st.health.verdicts.map((v) => ({ name: (HEALTH_LOOK[v.verdict] || [v.verdict])[0], files: v.files, open: { health: v.verdict }, color: (HEALTH_LOOK[v.verdict] || [0, "var(--s-other)"])[1] }));
-  const damaged = [st.health.damaged_in_conversion ? h("div", { class: "msg" }, `${st.health.damaged_in_conversion.toLocaleString()} found damaged while converting, original kept.`) : null,
-    st.health.without_name ? h("div", { class: "msg" }, `${st.health.without_name.toLocaleString()} result${st.health.without_name === 1 ? "" : "s"} from before 0.11.0 ${st.health.without_name === 1 ? "has" : "have"} no file name on record and cannot be listed.`) : null];
   // A reason opens the files whose latest record says so, decided since the counters were reset. "Other reasons" is not one reason: no click.
   const reasons = st.reasons.slice(0, 5).map((r) => ({ name: r.status === "failed" ? `Failed: ${r.category}` : r.category, value: r.files, text: r.files.toLocaleString(), color: r.status === "failed" ? "var(--bad)" : "",
     open: { status: r.status === "failed" ? "failed" : "kept", reason: r.category, since: st.since || "" } }));
   const rest = st.reasons.slice(5).reduce((a, r) => a + r.files, 0);
   if (rest) reasons.push({ name: "Other reasons", value: rest, text: rest.toLocaleString(), color: "var(--s-other)" });
-  const folders = st.by_folder.filter((r) => r.converted).slice(0, 6).map((r) => ({ name: r.name === "unknown" ? "(single files)" : short(r.name), title: r.name, value: r.saved_bytes, text: bytes(r.saved_bytes) }));
+  // Space saved, one part for each watch folder (the outermost, with everything below it) and one for files outside them all.
+  const watched = (st.by_watch || []).map((w, i) => ({ name: w.watched ? short(w.name) : "Unwatched", files: w.files, bytes: Math.max(0, w.saved_bytes),
+    color: w.watched ? WATCH_COLOR(i) : "var(--s-other)", open: w.watched && w.files ? { folder: w.name, status: "converted" } : null }));
 
   return [
     bar,
     h("div", { class: "wall" },
       unscanned
-        ? h("section", { class: "panel card" }, h("span", { class: "label" }, "Conversions"), h("div", { class: "empty" }, "Scan the library to fill this.", h("div", { style: "margin-top:10px" }, scanButton())))
-        : ringCard("Conversions", lib.status.map((s) => ({ name: LIBRARY_STATE[s.name][0], files: s.files, bytes: s.bytes, open: { status: s.name }, color: LIBRARY_STATE[s.name][1] })), bySize,
-          h("div", { class: "msg" }, "Every library file by what the list of files already processed says about it. Reset counters does not change this ring.")),
-      health.length ? ringCard("Health checks", health, false, damaged)
-        : h("section", { class: "panel card" }, h("span", { class: "label" }, "Health checks"), h("div", { class: "empty" }, "No health checks have run. Start one from the Library."), damaged),
+        ? h("section", { class: "panel card" }, h("span", { class: "label" }, "Status"), h("div", { class: "empty" }, "Scan the library to fill this.", h("div", { style: "margin-top:10px" }, scanButton())))
+        : ringCard("Status", lib.status.map((s) => ({ name: LIBRARY_STATE[s.name][0], files: s.files, bytes: s.bytes, open: { status: s.name }, color: LIBRARY_STATE[s.name][1] })), bySize,
+          h("div", { class: "msg" }, "Every library file once, by what was found out about it last: its conversion, a health check that found it damaged or unreadable, or a scan that could not read it. Reset counters does not change this ring.")),
       h("section", { class: "panel card" },
         h("div", { class: "between" }, h("span", { class: "label" }, "Space saved"),
           h("button", { need: "admin", class: "quiet small", onclick: reset("counters", "Reset the statistics counters? Totals, breakdowns and the space-saved figure start again from zero. The files already processed and the learned quality settings are kept, so no file is looked at again.", "Statistics counters reset.") }, "Reset counters")),
@@ -2220,7 +2325,8 @@ function viewStats() {
           h("span", { class: "msg" }, `Counted ${since(st.since)}`))),
       libraryRing("Codecs", "codec"), libraryRing("Containers", "container"), libraryRing("Resolutions", "resolution"),
       libraryRing("Dynamic range", "range"), libraryRing("Audio", "audio"),
-      barCard("Space saved by folder", folders, "Nothing converted yet.", true)),
+      watched.some((w) => w.files) ? ringCard("Space saved by folder", watched, true, h("div", { class: "msg" }, "One part for each watch folder with everything below it. Files converted outside every watch folder are \"Unwatched\"."))
+        : h("section", { class: "panel card" }, h("span", { class: "label" }, "Space saved by folder"), h("div", { class: "empty" }, "Nothing converted yet."))),
     h("div", { class: "row" },
       h("section", { class: "panel block", style: "flex:2 1 520px;min-width:0" },
         h("div", { class: "between" }, h("span", { class: "label" }, "Space saved per day"),
@@ -2673,12 +2779,45 @@ function exportPanel() {
       h("button", { class: "quiet", onclick: () => $("#importFile").click() }, "Import settings"),
       h("input", { id: "importFile", type: "file", accept: "application/json,.json", hidden: "", onchange: guard(importSettings) })) : null,
     h("div", { need: "admin", class: "export-row" },
-      h("span", { class: "msg" }, "Logs, full: one zip with the application log, the last 500 jobs in full, system details and the settings. It contains file names and folder paths from your library."),
-      h("a", { class: "btn-link", href: "/api/export/logs", download: "" }, "Export logs")),
+      h("span", { class: "msg" }, "Logs, full: the whole stored log, every finished file in full, the files in work, system details and the settings. A large export comes in parts of about 20 MB, each a complete zip. It contains file names and folder paths from your library."),
+      h("button", { type: "button", class: "quiet", id: "export-logs", disabled: logExport.busy ? "" : null, onclick: () => prepareExport(false) }, logExport.busy === "full" ? "Writing…" : "Export logs")),
     h("div", { need: "admin", class: "export-row" },
-      h("span", { class: "msg" }, "Logs, redacted: the same zip with file and folder names replaced by codes and track titles removed. The same name always gets the same code, so a file can still be followed through the log. Read it before sharing."),
-      h("a", { class: "btn-link", href: "/api/export/logs?redact=true", download: "" }, "Export redacted logs")),
+      h("span", { class: "msg" }, "Logs, redacted: the same export with file and folder names replaced by codes and track titles removed. The same name always gets the same code, so a file can still be followed through the log. Read it before sharing."),
+      h("button", { type: "button", class: "quiet", id: "export-logs-redacted", disabled: logExport.busy ? "" : null, onclick: () => prepareExport(true) }, logExport.busy === "redacted" ? "Writing…" : "Export redacted logs")),
+    exportParts(),
     logPanel());
+}
+
+// The log export is written on the server first (it can hold a whole library), then downloaded: one zip, or numbered parts.
+const logExport = { busy: "", made: null };
+async function prepareExport(redact) {
+  if (logExport.busy) return;
+  logExport.busy = redact ? "redacted" : "full";
+  logExport.made = null;
+  const redraw = () => { if (state.view === "settings") redrawSettings(); };   // the export may take a while: the page may be another by then
+  redraw();
+  try {
+    const made = await api(`/export/logs/prepare${redact ? "?redact=true" : ""}`, "POST");
+    logExport.made = made;
+    if (made.parts.length === 1) h("a", { href: `/api/export/logs/${made.id}/1`, download: "" }).click();   // one zip: it downloads at once
+    else toast(`The export has ${made.parts.length} parts. Download each of them below.`);
+  } catch (e) {
+    toast(e.message || "The export could not be written.");
+  } finally {
+    logExport.busy = "";
+    redraw();
+  }
+}
+function exportParts() {
+  const made = logExport.made;
+  if (!made) return null;
+  const j = made.jobs, many = made.parts.length > 1;
+  return h("div", { need: "admin", class: "export-row parts", id: "export-parts" },
+    h("span", { class: "msg" }, h("b", {}, `${made.redacted ? "Redacted export" : "Export"} written${many ? ` in ${made.parts.length} parts` : ""}. `),
+      `${j.finished.toLocaleString()} finished file${j.finished === 1 ? "" : "s"}, ${j.in_work} in work, ${j.waiting.toLocaleString()} waiting, ${made.log_files} log file${made.log_files === 1 ? "" : "s"}. `,
+      many ? "Every part is a complete zip and names its place, so a missing part is noticed. " : "", "Kept for download for one hour."),
+    h("div", { class: "partlist" }, made.parts.map((p) => h("a", { class: "btn-link", href: `/api/export/logs/${made.id}/${p.part}`, download: "" },
+      many ? `Part ${p.part} of ${p.of} · ${bytes(p.bytes)}` : `Download again · ${bytes(p.bytes)}`))));
 }
 
 // ---------- settings import ----------
@@ -3032,10 +3171,12 @@ async function refresh() {
   try {
     state.status = await api("/status");
     if (state.view === "queue" || state.view === "history") await loadJobs(state.view);
-    if (state.view === "queue" && state.sysRange !== "2m") state.sysHistory = await api("/system/history?range=" + state.sysRange);
+    if (state.view === "queue") state.recent = await api("/jobs?view=history&limit=5");
+    if (state.view === "queue" && state.chartOpen && state.sysRange !== "2m") state.sysHistory = await api("/system/history?range=" + state.sysRange);   // nothing is fetched for a closed chart
     if (state.view === "tests") state.tests = await api("/tests");
     if (state.view === "library" && state.libraryView !== "watched" && state.browse && state.browse.root && Date.now() - (state.browseAt || 0) >= BROWSE_EVERY) await refreshBrowse();
-    if (state.view === "issues" && state.issues && state.issues.issues.length !== state.status.issues) { state.issues = await api("/issues"); render(); }
+    if (state.view === "issues" && state.issues && state.issues.issues.length + (state.submark ? state.submark.items.length : 0) !== state.status.issues) { state.issues = await api("/issues"); await loadSubmark(); render(); }
+    else if (state.view === "issues" && state.submark && state.submark.state === "searching") { await loadSubmark(); render(); }
     if (state.view === "stats" && Date.now() - state.statsAt > 15000) {  // slow-moving figures: every 15 seconds is enough
       const fresh = await api(statsUrl()), changed = JSON.stringify(fresh) !== JSON.stringify(state.stats);
       state.stats = fresh; state.statsAt = Date.now();
@@ -3043,7 +3184,7 @@ async function refresh() {
     }
   } catch (e) { /* server unreachable: keep the last state on screen */ }
   // History keeps its list current also while its name box or a choice holds the cursor, when render() would leave the page alone.
-  if (state.view === "history" && !first && $("#hist-list") && document.activeElement && ["histName", "histStatus", "histSort"].includes(document.activeElement.id) && histRedraw()) renderHeader();
+  if (state.view === "history" && !first && $("#hist-list") && document.activeElement && ["histName", "histStatus", "histSort", "histSub"].includes(document.activeElement.id) && histRedraw()) renderHeader();
   else if (["queue", "history", "tests"].includes(state.view) || first) render(); else renderHeader();
 }
 

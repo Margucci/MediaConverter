@@ -77,7 +77,8 @@ def test_a_files_state_comes_from_the_record_and_a_queued_conversion_is_waiting(
     waiting = {f"{ROOT}/Shows/3.mkv", f"{ROOT}/Shows/4.mkv"}
     found = catalog.library(rows, ledger, waiting, [ROOT])
     status = {s["name"]: (s["files"], s["bytes"]) for s in found["status"]}
-    assert status == {"new": (1, 60), "kept": (1, 10), "converted": (1, 20), "waiting": (2, 70), "failed": (1, 50)}, \
-        "a file queued again waits whatever its record says; a file that is gone is not counted; an unknown outcome counts as not looked at"
+    assert status == {"new": (1, 60), "kept": (1, 10), "converted": (1, 20), "waiting": (2, 70), "failed": (0, 0), "damaged": (0, 0), "unreadable": (1, 50)}, \
+        "a file queued again waits whatever its record says; a file that is gone is not counted; an unknown outcome counts as not looked at; " \
+        "since 0.15.0 a file whose header cannot be read is Unreadable, whatever its record says"
     assert [s["name"] for s in found["status"]] == list(catalog.STATES)
     assert sum(s["files"] for s in found["status"]) == found["files"] == 6, "an unreadable file has a state too"

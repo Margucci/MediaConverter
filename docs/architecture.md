@@ -133,9 +133,12 @@ the handles (`Manager.pause`, `resume`, `paused_ids`); the routes are `POST /api
 | `compare.py` | The side-by-side player: which two files a finished job can be played from, the paired stream and the exact stills, the one player and its processes |
 | `health.py` | Detects damaged sources, classifies the fault, repairs container faults by a verified remux |
 | `update.py` | The update notice (reads the published `VERSION` and `CHANGELOG.md`, sends nothing about the installation, installs nothing) and the state "Prepare for update" |
+| `submark.py` | One-time list of files converted by 0.14.0 or older whose first subtitle track may carry a default mark the original did not have; clears the mark in place with mkvpropedit. To be removed again (AGENTS.md) |
+| `mpeg4.py` | Reads the picture headers of an MPEG-4 Part 2 stream: which entries hold a picture of their own, for the check "pictures" and the Thorough health check |
+| `logexport.py` | The log export: the whole stored log, every finished file, files in work and the waiting line, written to disk and split into parts with a manifest |
 | `recheck.py` | One-time pass at start-up: conversions an earlier version kept as damaged or failed on frame times for a fault of the program are queued again |
 | `learn.py` | The outcomes table: statistics (also narrowed to one library folder and grouped by folder), learned starting point for the search, expected saving |
-| `catalog.py` | The library as a whole for the Statistics page: the rings grouped from the stored catalog, the record and the queue; the library scan (daily and on request) with its guard for a missing media folder; one file's entry read again after a conversion |
+| `catalog.py` | The library as a whole for the Statistics page: the rings grouped from the stored catalog, the record and the queue; the library scan (hourly and on request); `state_of`, the one rule for a file's state in the Status ring and the file list with its guard for a missing media folder; one file's entry read again after a conversion |
 | `scanner.py` | Finds video files for manual adds and watch folders; leaves out the backup and output folders (`kept_out`) |
 | `locations.py` | Storage locations and their roles: which folders are locations, the role of each (library, storage, none yet), the roles that are set by themselves, and keeping `config.MEDIA_ROOTS` in step |
 | `storage.py` | Everything that removes or moves a file on request or by age: listing storage with sizes, delete, the original of a job (download, delete), Restore original, the backup clean-up, the low space check |
@@ -144,7 +147,7 @@ the handles (`Manager.pause`, `resume`, `paused_ids`); the routes are `POST /api
 | `telemetry.py` | System utilization history, CPU temperature from the host's sensors, job stage marks for the dashboard timeline |
 | `testbench.py` | Header scan kept in the database, trait combinations, the representative test set |
 | `testprofile.py` | Test profiles and import lists: parsing and checking the pasted text, resolving its media, the preview and the tests to queue; `keep`, the folder names of kept outputs and the check of the output folder |
-| `about.py`, `redact.py` | About data, settings export and import, log export, redaction |
+| `about.py`, `redact.py` | About data, settings export and import; redaction of exports (the log is redacted file by file with a carried state) |
 | `log.py` | Log files limited by size and age, usage figure, purge |
 | `tools.py` | Running ffmpeg and the other tools, with progress, cancellation and the stall guard; the encode-into-score pipe; a job's `Work` handle (CPU pinning, pause) |
 
@@ -314,6 +317,14 @@ state of "Prepare for update" from `/api/status`. A menu is built with `menuButt
 inside `main`, `render()` leaves the page alone. The details window (`showJob`) shows the result or the
 reason first and builds every other part with `fold(title, summary, nodes, open)`.
 
-`web/classic/` holds the page of 0.13.2, served at `/classic/`. The choice is kept in the browser
-(`vc-layout`); the first lines of `web/app.js` leave for `/classic/` when it says "classic", and the
-Classic page's "New layout" link comes back. Both pages use the same routes.
+Since 0.15.0 there is one layout; `/classic` only redirects to the page. On the Queue page a card's
+second line (`.line2`) carries the captions (position, time left) and the status under the bar; the
+cards come in the order of `api.by_step`; `recentPanel` lists the five files that finished last
+(`GET /api/jobs?view=history&limit=5`, fetched with the page's refresh). The System panel (`sidePanel`)
+pairs its gauges with `pair()`; the memory lines and the chart fold, each state kept in the browser
+(`vc-memory`, `vc-chart`), and nothing is fetched for a closed chart. History's second filter
+(`#histSub`) and "Clear these" send the same `name`, `status` and `sub` to `GET /api/jobs` and
+`POST /api/jobs/clear`. The Statistics page draws the Status ring and the ring of space saved by watch
+folder (`by_watch` in the statistics answer) with `ringCard`. The log export is prepared by
+`prepareExport` and its parts are listed by `exportParts`. The Issues page ends with `submarkPanel()`,
+the one-time list of `vc/submark.py`.

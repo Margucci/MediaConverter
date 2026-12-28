@@ -38,7 +38,7 @@ def test_the_rundown_leaves_out_files_in_work_and_its_total_matches(client):
     everything = c.get("/api/jobs?view=waiting&paged=1&limit=50").json()
     assert len(everything["items"]) == everything["total"] == 3
     assert {j["status"] for j in everything["items"]} == {"queued"}
-    assert c.get("/api/jobs?view=queue&paged=1").json()["total"] == 5, "the Classic page's list still holds all five"
+    assert c.get("/api/jobs?view=queue&paged=1").json()["total"] == 5, "the whole list still holds all five"
 
 
 def test_the_page_asks_for_the_waiting_files_and_counts_them_in_the_title():
@@ -69,7 +69,8 @@ def test_page_buttons_only_with_more_than_one_page():
 
 def test_a_card_is_two_lines_and_the_side_panel_has_no_space_recovered():
     card = part("function programPanel(job, n, settings, paused) {", "// Files that have been analyzed and wait for the encoder")
-    assert card.count('h("div", { class: "line" }') == 2
+    # Since 0.15.0 the second line has its own class: it carries the captions and the status under the bar.
+    assert card.count('h("div", { class: "line" }') == 1 and card.count('h("div", { class: "line2" }') == 1
     for gone in ('"Target"', "VMAF ${settings.vmaf_target}", 'class: "stats"'):
         assert gone not in card
     assert "predicted saving ${d.prediction.predicted_saving_pct}%" in card and '"Pause")' in card and '"Cancel")' in card and '"Details")' in card

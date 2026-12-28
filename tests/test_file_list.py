@@ -94,9 +94,10 @@ def test_every_slice_and_state_opens_a_list_with_the_rings_own_count_and_size(li
 
 
 def test_the_states_are_what_the_record_says(library):
-    """What it tests: kept, converted, failed, waiting and not looked at yet, with the reason in a few words; a waiting file shows no old reason."""
+    """What it tests: kept, converted, failed, waiting and not looked at yet, with the reason in a few words; a waiting file shows no old reason.
+    Since 0.15.0 the two files whose header cannot be read are "unreadable", whatever their record says."""
     c, media, db, rows = library
-    assert {s: listed(c, status=s)["count"] for s in files.STATES} == {"new": 14, "kept": 9, "converted": 4, "waiting": 1, "failed": 2}
+    assert {s: listed(c, status=s)["count"] for s in files.STATES} == {"new": 13, "kept": 9, "converted": 4, "waiting": 1, "failed": 1, "damaged": 0, "unreadable": 2}
     kept = listed(c, status="kept", reason="Saving below the minimum")
     assert kept["count"] == 6 and all(f["reason"] == "Saving below the minimum" for f in kept["files"])
     assert listed(c, status="waiting")["files"][0]["reason"] == ""
@@ -115,7 +116,7 @@ def test_unreadable_files_are_listed_for_a_status_or_folder_and_never_for_a_ring
     """What it tests: the two files without a header are in the whole list, under their status and under "could not be read", and under no codec."""
     c, media, db, rows = library
     assert [f["name"] for f in listed(c, unread=1)["files"]] == ["broken one.mkv", "broken two.avi"]
-    assert listed(c, unread=1, status="failed")["count"] == 1
+    assert listed(c, unread=1, status="failed")["count"] == 0 and listed(c, status="unreadable")["count"] == 2, "their state is Unreadable since 0.15.0"
     assert sum(listed(c, codec=name)["count"] for name in ["HEVC", "H.264", "MPEG-2", "AV1", "Other"]) == listed(c)["count"] - 2
     assert all(f["read"] for name in ("MKV", "MP4") for f in listed(c, container=name, size=200)["files"])
 

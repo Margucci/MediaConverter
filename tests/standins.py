@@ -44,6 +44,66 @@ def with_empty_packets(path, seconds=24, every=40):
     return emptied
 
 
+def false_keyframe_marks(path, seconds=48, keyint=96, every=24, first=18):
+    """HEVC at 24 pictures a second, a real keyframe every `keyint` pictures, in which every `every`th ordinary
+    picture from the `first` on is marked as a keyframe in its Matroska block, and the file's seek index is hidden.
+
+    A stream copy that starts at such a mark opens on a picture that needs earlier ones: the decoder gives
+    nothing until the next real keyframe and reports no failure. The whole file still decodes in full.
+    Returns how many marks were set.
+    """
+    subprocess.run([FFMPEG, "-v", "error", "-y", "-f", "lavfi", "-i", f"testsrc2=s=320x180:r=24:d={seconds},noise=alls=8:allf=t",
+                    "-pix_fmt", "yuv420p", "-c:v", "libx265", "-preset", "ultrafast", "-crf", "20",
+                    "-x265-params", f"log-level=error:bframes=0:keyint={keyint}:min-keyint={keyint}:scenecut=0", str(path)], check=True)
+    out = subprocess.run([FFPROBE, "-v", "error", "-select_streams", "v:0", "-show_entries", "packet=pts,size,pos,flags", "-of", "csv=p=0", str(path)],
+                         capture_output=True, text=True, check=True).stdout
+    marked = 0
+    with open(path, "r+b") as fh:
+        for number, line in enumerate(out.split()):
+            pos, flags = line.split(",")[2:4]
+            if "K" not in flags and number % every == first % every:
+                fh.seek(int(pos) + 3)   # a Matroska block: track number (1 byte), time (2), then the flags
+                byte = fh.read(1)[0]
+                fh.seek(int(pos) + 3)
+                fh.write(bytes([byte | 0x80]))   # the keyframe bit
+                marked += 1
+        fh.seek(0)
+        data = fh.read()
+        fh.seek(0)
+        fh.write(data.replace(b"\x1c\x53\xbb\x6b", b"\x1c\x53\xbb\x6c"))   # the index's own name, made one no reader knows
+    return marked
+
+
+def not_coded_avi(path, seconds=20, step=25, lose=None):
+    """An MPEG-4 Part 2 .avi, as old DivX and Xvid files are, in which every `step`th entry from the sixth says "not
+    coded": show the last picture again. Such an entry is a packet with a time and no picture. Returns how many.
+
+    With `lose`, the picture headers of those ordinary entries are also changed to a kind the decoder can give no
+    picture for (a B-picture with nothing to refer to): pictures the stream says it holds and that are lost.
+    """
+    import re
+    subprocess.run([FFMPEG, "-v", "error", "-y", "-f", "lavfi", "-i", f"testsrc2=s=320x180:r=30000/1001:d={seconds}",
+                    "-c:v", "mpeg4", "-b:v", "600k", "-bf", "0", "-g", "250", str(path)], check=True)
+    data = bytearray(open(path, "rb").read())
+    headers = [m.start() for m in re.finditer(b"\x00\x00\x01\xb6", data)]
+    emptied = headers[5::step]
+    for at in emptied:
+        bits = "".join(f"{x:08b}" for x in data[at + 4:at + 12])
+        i = 2                           # after the kind of picture
+        while bits[i] == "1":           # whole seconds passed
+            i += 1
+        i += 1 + 1 + 15 + 1             # a marker, the time within the second (15 bits at 30000 ticks a second), a marker
+        assert bits[i] == "1", "the entry is coded as written"
+        data[at + 4 + i // 8] &= ~(0x80 >> (i % 8))
+    for entry in lose or ():
+        at = headers[entry]
+        assert at not in emptied
+        data[at + 4] = (data[at + 4] & 0x3F) | 0x80
+    with open(path, "wb") as fh:
+        fh.write(data)
+    return len(emptied)
+
+
 def counts(path):
     """Video packets stored and pictures decoded."""
     out = subprocess.run([FFPROBE, "-v", "error", "-select_streams", "v:0", "-count_packets", "-count_frames",

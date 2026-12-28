@@ -12,7 +12,7 @@ from . import hardware
 INTERVAL = 2.0
 # History the dashboard can show: seconds per point and points kept. Longer ranges hold averages.
 # Kept in memory only, so it starts empty after a restart.
-RANGES = {"2m": (INTERVAL, 60), "15m": (15.0, 60), "1h": (60.0, 60), "24h": (720.0, 120)}
+RANGES = {"2m": (INTERVAL, 60), "15m": (15.0, 60), "1h": (60.0, 60)}
 METRICS = ("cpu", "gpu", "enc", "dec", "vram", "ram")
 
 # Moments worth marking on the timeline: a job entering a stage, or ending.
