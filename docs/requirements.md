@@ -181,8 +181,29 @@ Decided after a run in which the encoder was idle for a third of the time while 
   Settings while Development mode is on. Watch folders is a view of the Library and About a page of
   Settings. The header is one line; a file in work is a compact card; the Library has one bar of
   actions; the details window opens with the result and folds the rest.
-- The layout before 0.14.0 stays in the app as "Classic", switched in Settings, so the owner can go back
-  and forth while he adjusts the new one. He plans to remove Classic afterwards.
+- The layout before 0.14.0 stayed in the app as "Classic" for one version and was removed in 0.15.0 on
+  the owner's word.
+- Queue page (0.15.0, the owner's requests and picks): position and time left as captions under the
+  progress bar with the status below (his pick from four drawings); the files in work in reverse order
+  of their step, finalize at the top; the five files that finished last; a System panel whose gauges
+  share rows (Memory with CPU temp, Decoder with Encoder, VRAM with GPU temp), whose memory lines open
+  on a click and show on hover, and whose chart opens and closes on the page itself, not in Settings;
+  no 24-hour range; no colour squares beside the gauges.
+- History (0.15.0, the owner's requests): a second filter, "Sub-status", for the warning or the reason
+  under the main status, and a way to clear only what the filters show. Every kind of HDR source is one
+  reason. An export button for History was considered and left out: the log export covers it.
+- Statistics (0.15.0, the owner's requests): "Conversions" is "Status" and counts files that are damaged
+  or unreadable; the "Health checks" ring is removed; space saved is a ring with one part for each watch
+  folder, the outermost one, however many there are, and "Unwatched" for everything else; counts and
+  lists must agree; the page is brought up to date every hour; the scan time reads in whole seconds.
+- The log export must hold the whole library at once and may be split into parts so that it can be sent
+  (0.15.0, the owner's words). Full detail for every finished file stays.
+- A source that is gone before its turn says "Source file no longer exists" and stays off the Issues
+  page (0.15.0). A missing library folder must not fail files: the queue is held instead.
+- No track of an output is marked default unless the source marked it (0.15.0). Files converted before
+  are listed once on the Issues page (the owner's pick from four places) and cleared on a click; that
+  list is to be removed again when it has done its work.
+- Old MPEG-4 files: an entry that holds no picture is not a missing picture (0.15.0, the owner's yes).
 - A waiting file can be started on its own while the queue is paused, and moved to the top or the
   bottom of the queue (0.14.0, the owner's requests), for conversions and health checks.
 - The app says when a newer version is published and offers "Prepare for update" with an explanation of

@@ -3,6 +3,120 @@
 All notable changes are recorded here. Versions follow [Semantic Versioning](https://semver.org/).
 The version number lives in the `VERSION` file and is shown in the web UI under About and Settings.
 
+## [0.15.0] - 2026-12-28
+
+### Highlights
+- **A track is marked "default" only when the source marked it.** With two or more audio or subtitle
+  tracks and none marked, the ffmpeg program marked the first one itself. For audio the verification
+  noticed after the whole encode and kept the original; for subtitles the output passed with a mark the
+  source did not have, so a player could show a subtitle unasked. Every command that writes a kept file
+  now states each track's own marks, and the verification compares language, title and marks of every
+  subtitle track. A one-time list on the Issues page names files converted earlier that may carry such a
+  mark and clears it in place, without encoding anything again.
+- **The Queue page reads at a glance**: position and time left as captions under the progress bar with
+  the status below, files in work ordered by step (the furthest first), a list of the five files that
+  finished last, and a System panel that pairs its gauges and folds its chart away.
+- **History has a second filter and a filtered clear.** Next to Status, "Sub-status" narrows the list to
+  one warning or one reason, each with its count, and "Clear these" removes only the entries shown.
+- **Statistics tells the state of every file once.** "Conversions" is now "Status" and counts damaged and
+  unreadable files beside failed ones; ring and list always agree; space saved is shown by watch folder;
+  the library is scanned every hour.
+- **The log export holds the whole library.** Every finished file in full and the whole stored log,
+  written to disk and split into parts of about 20 MB that can be sent one by one.
+- **A file that is gone is not a failure.** A source deleted before or during its turn ends as "Source
+  file no longer exists", and a library folder that is missing holds the queue instead of failing files.
+
+### Upgrade notes
+- The image now contains MKVToolNix: `mkvpropedit` clears a subtitle default mark in place for the list
+  on the Issues page. The list is made once, in the background, after the first library scan; it is
+  counted in the tab's red number and goes away when it is empty. Nothing in a file changes without a
+  click. The list and the tool are planned to be removed again in a later version.
+- The Classic layout and its switch are gone. A browser that had chosen Classic opens the one layout
+  there is; an address under `/classic/` leads to the page.
+- The library scan now runs every hour instead of once a day. A scan reads only files that are new or
+  changed, so with few changes it takes seconds.
+- The log export has a new layout inside the zip: `manifest.json`, `jobs/finished-00001.json` and so on
+  (250 finished files each, newest first), `jobs/in-work.json`, `jobs/waiting.json` (a count and the
+  first 100 in short form), `logs/`, `system.json`, `settings.json`. `jobs.json` is no longer written.
+  Writing an export is an Admin's action (reading it already was).
+- The usage chart's 24-hour range is gone; a browser that had chosen it shows one hour.
+- A sample that is one or two pictures short now stands as it is and is no longer listed under
+  Issues; a sample that is shorter is cut again from an earlier keyframe before another method is tried.
+
+### Added
+- Queue page: "Recently finished" lists the last five conversions and health checks with their result;
+  a click opens the details. A file that ends within a second (an unreadable file, for example) is
+  therefore seen on the page it was started from.
+- Queue page: under a card's progress bar, the position ("00:35:58 of 00:43:20") at the left and the
+  time left at the right, then the status in full strength with speed and predicted saving.
+- Queue page, System panel: Memory and CPU temp share a row, as do Decoder and Encoder, and VRAM and GPU
+  temp. A click on Memory opens its four lines; hovering the memory bar shows them in a box. "History"
+  opens and closes the chart; while it is closed nothing is fetched for it. Both choices are kept per
+  browser. The colour squares beside the gauges are gone.
+- History: "Sub-status" lists the warnings and the reasons that occur for the chosen name and status,
+  each with its count, and filters on the server over the whole list. Every kind of HDR source is one
+  reason, "HDR left untouched". "Clear these N" removes the entries the filters show, on all pages,
+  after a confirmation that says what goes with an entry (its details, side by side, the restore of its
+  original) and what stays (the backup files, Statistics, the list of files already processed).
+- Statistics: the ring "Space saved by folder" has one part for each watch folder with everything below
+  it (a watch folder inside another counts in the outer one) and "Unwatched" for files converted outside
+  every watch folder. A part opens that folder's converted files.
+- Issues page: the one-time section "Subtitle default mark" (see Highlights) with "Clear the mark" and
+  "Leave as it is" per file and "Clear all", which leaves out files whose first subtitle is also forced.
+  An entry says "the original had none marked" when the original is still in the backup folder to
+  compare with, otherwise "may be affected". A file whose original marks its first subtitle itself is
+  not listed.
+- Log export in parts: `POST /api/export/logs/prepare` writes the export under the temp folder and
+  answers with its parts; each part is a complete zip named "part N of M" with a manifest that lists
+  every part. The page downloads a single zip at once and lists the parts of a larger one. A prepared
+  export is kept for an hour. `GET /api/export/logs` still answers with one zip, whatever its size.
+- A file whose source is gone ends as "Source file no longer exists": its own reason in History, no
+  Issues entry, no entry in the list of files already processed. The source is looked for at the start
+  and again whenever a tool fails on it, before any fallback or retry.
+- A library folder that is missing or lists nothing (a dataset that is not mounted) puts the file back
+  in line and holds the queue, with a notice on the Queue page, until the folder is back.
+- Old MPEG-4 (DivX, Xvid) files: entries that hold no picture of their own ("not coded") are read from
+  the stream's own headers and no longer counted as missing pictures, in the check "pictures" and in the
+  Thorough health check. A picture the stream says it holds and the decoder cannot give still fails. A
+  stream whose headers cannot be read for certain is held to the check as it was.
+
+### Changed
+- Video is copied when its own predicted saving is under 5% and the audio alone reaches the minimum
+  saving (before: only when the video was predicted no smaller). The same question is asked again when
+  the search finds no setting, after extra samples lower the quality level, and before a retry encode.
+- Samples: after cutting, the pictures each sample decodes to are counted. A sample that lost pictures
+  at the cut is cut again from an earlier keyframe; one that stays empty is left out and never fails the
+  file.
+- The audio check before the encode moves the progress bar while the converted track is compared with
+  the original, by the comparison's real progress, and no longer shows the encode's last speed.
+- The files in work are listed by step: finalize at the top, then verify, encode, sample and analyze. A
+  file waiting for a step stands directly below the one that has it.
+- Statistics: "Conversions" is "Status" with the parts "Damaged" and "Unreadable"; the "Health checks"
+  ring is removed (the verdicts stay as a filter of the file list). A file counts once, by what was
+  found out about it last. The note "N could not be read" opens the Unreadable part's list and says the
+  same number. The scan time reads in whole seconds ("took 2 s", "took 1 min 5 s").
+- History shows the best sample score for a file that was kept, and a dash where there is none;
+  "pending" only while a file is not finished.
+- The result of an unreadable file states the reason ("Unreadable: no video stream found").
+- Gauge names: "Decoder", "Encoder", "GPU temp", "CPU temp".
+- The redacted export redacts the log file by file and builds a job's name pattern only when a text
+  needs it, so its time and memory no longer grow with everything at once.
+
+### Fixed
+- "Check now" answered without the running version, so its message read "Running: undefined" and could
+  never say that the running version is the newest.
+- The log export held the 500 jobs at the head of the list, files in work and waiting files first: with
+  500 or more files waiting, no finished file was in it. It also stopped at 25 MB of log text.
+- The Health checks ring counted every file ever checked, also files deleted since, while its list
+  showed only files of the last scan, so a count could be larger than its list.
+- A source that disappeared between sampling and its encode went through two pointless encode fallbacks
+  and ended as an encoder error on the Issues page.
+- The Check now button was offered while the update check was switched off, where the server refuses it.
+
+### Removed
+- The Classic layout (`web/classic/`), its switch under Settings > General and the 24-hour range of the
+  usage chart.
+
 ## [0.14.0] - 2026-12-27
 
 ### Highlights

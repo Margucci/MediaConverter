@@ -34,6 +34,9 @@ the 1% low of the whole file read up to 0.96 lower than the samples on one file 
 | Half a step tried only when predicted to pass | `quality.half_step_likely` | A half step moves the mean about 0.15 and the 1% low about 0.33 (half the per-step medians above), close to measurement noise, so it is tried once, after the whole-level answer, and only when the passing trial and the failing trial around it put the half step above both limits |
 | One encode and one scoring process per trial | `quality._trial_combined` (the setting `sample_method` was removed in 0.8.0; the separate method remains as the fallback) | 0.5.0 run: a fit over 51 searches put the fixed cost at about 2.5 s of wall time per sample, estimated 20% of search time at 2160p and up to 50% at 1080p. Measured on the RTX 3050 in the 0.6.0 run: the separate method took 48% more time per trial for the same scores |
 
+| A sample up to 2 pictures short stands | `quality.SHORT_ALLOWED` | The count check's own allowance; one overnight run listed a sample of an old MPEG-4 file one picture short |
+| A short sample is cut again 10 s earlier | `quality.RECUT_LEAD` | One film lost a few dozen pictures of one sample at the cut while every picture of the file decodes; reproduced on a generated file with keyframe marks on ordinary pictures. The 10 s is a choice, not a measurement |
+
 Time per trial on the test server with two jobs at once: about 70 s at 1080p and 200 to 270 s at 2160p.
 Before the 0.5.0 changes a 1080p file took 12 to 24 minutes to search at Thorough and a 2160p file 50 to
 78 minutes. On a CPU-only machine the 0.5.0 changes cut a synthetic file's search from 208 s to 82 s with
@@ -212,6 +215,12 @@ from it.
 
 ## Skipping and bitrate
 
+- The video is copied when its own predicted saving is under 5% and the audio alone reaches the minimum
+  saving (`pipeline.COPY_BELOW` 0.05; before 0.15.0 only when the video was predicted no smaller). Basis:
+  two of the owner's files on 0.14.0, one whose video came out slightly larger with all of its saving in the
+  audio, and one where extra samples lowered the quality level until the video was predicted larger than
+  the source, was encoded, missed and was kept although the audio alone would have saved enough.
+  Two files are not a pattern: watch what the rule does on more.
 - No low-bitrate skip rule. An early idea was to skip live action under about 0.09 bits per pixel (0 of
   5 such files could save). The larger run contradicted it: files under 0.06 saved 67 to 81%, and an
   animation at 0.062 saved 43%. The setting that carried it (`same_codec_min_bpp`) was removed in 0.14.0.
@@ -275,6 +284,17 @@ The first two whole conversions, on 0.1.0:
 2. A 1080p H.264 animation remux at 30.6 Mb/s with four lossless audio tracks, eight subtitle tracks and
    38 attachments: the first full encode failed the 1% floor, the retry two steps higher passed at
    79% smaller (VMAF 97.2, 1% low 92.15) with every structural check passing.
+
+## Library scan and log export
+
+- The library is scanned every hour (`catalog.SCAN_EVERY`; daily up to 0.14.0). Basis: on the owner's
+  library of about 28,000 files a scan with few changed files took 1 to 2 seconds; a new file costs one
+  header read.
+- A log export part is closed at about 20 MB (`logexport.PART_BYTES`), a default chosen without knowing
+  the size limit of where the owner sends it; change it on his word. On real exports a converted file's
+  record is roughly a dozen kilobytes and a kept file's a few, and they compress to about a tenth.
+  30,000 made-up finished files of those sizes gave two parts of 28 MB together, written in 8 seconds
+  (19 seconds redacted) on the 4-core test machine with about 30 MB of memory.
 
 ## Library shape (for estimates)
 

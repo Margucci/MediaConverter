@@ -111,7 +111,9 @@ def encode(monkeypatch, tmp_path):
     def make(fails, **facts):
         p = Pipeline.__new__(Pipeline)
         p.workdir, p.temp_out, p.test, p.cancel = str(tmp_path), str(tmp_path / "out.mkv"), False, None
-        p.job, p.detail, p._extra_stats, p._audio_stats = {"id": 7}, {"decode": {"encode_frames": "kept on the GPU"}}, False, {}
+        there = tmp_path / "s.mkv"   # a job always names its source, and here the source is still there when ffmpeg fails
+        there.write_bytes(b"x")
+        p.job, p.detail, p._extra_stats, p._audio_stats = {"id": 7, "path": str(there)}, {"decode": {"encode_frames": "kept on the GPU"}}, False, {}
         p._stage_progress = lambda *a: None
         p._decoded_frames = 0   # as a new pipeline has it: no full encode has run yet
         p._source_read = lambda errors, hardware_decode: p.detail.update(hardware_decode=hardware_decode)

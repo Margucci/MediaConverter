@@ -2,7 +2,7 @@
 
 What is tested: samples are stream copies that start at the nearest packet marked as a keyframe. Where that
 mark is wrong, the decoder gives nothing until the next real keyframe and reports no failure, so a sample
-came out short (seen: one sample 34 pictures short on a film whose every picture decodes). Until this
+came out short (seen: one sample a few dozen pictures short on a film whose every picture decodes). Until this
 version any shortfall, even of one picture, sent the whole job back to the slower per-sample method with a
 warning. Now the pictures each sample really decodes to are counted after the first mismatch: 1 or 2 short
 stands as it is; more than that and the sample is cut again from 10 seconds earlier, then from another
