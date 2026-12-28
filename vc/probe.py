@@ -21,6 +21,9 @@ def previously_transcoded(encoder_tag: str) -> bool:
 
 # Track flags a player acts on. All of them must survive a conversion.
 AUDIO_FLAGS = ("default", "forced", "original", "comment", "hearing_impaired", "visual_impaired", "dub")
+# Every mark ffmpeg can set on a track, by the name ffprobe prints and "-disposition" takes.
+MARKS = ("default", "dub", "original", "comment", "lyrics", "karaoke", "forced", "hearing_impaired", "visual_impaired", "clean_effects",
+         "non_diegetic", "captions", "descriptions", "metadata", "dependent", "still_image")
 
 
 @dataclass
@@ -35,6 +38,7 @@ class AudioStream:
     language: str
     title: str
     flags: str = ""  # disposition flags that are set, e.g. "default" or "default,forced"
+    marks: str = ""  # every mark that is set, as "-disposition" takes it: "default+forced", or "0" for none
 
     @property
     def lossless(self) -> bool:
@@ -190,12 +194,15 @@ def probe(path: str) -> MediaInfo:
                 bitrate=_int(s.get("bit_rate")) or _int(_tag(tags, "BPS")),
                 language=_language(tags), title=_tag(tags, "title"),
                 flags=",".join(k for k in AUDIO_FLAGS if disp.get(k)),
+                marks="+".join(k for k in MARKS if disp.get(k)) or "0",
             )
             known_audio_bits += a.bitrate
             info.audio.append(a)
         elif kind == "subtitle":
             info.subtitles.append({"index": s["index"], "codec": s.get("codec_name", ""),
-                                   "language": _language(tags), "title": _tag(tags, "title")})
+                                   "language": _language(tags), "title": _tag(tags, "title"),
+                                   "flags": ",".join(k for k in AUDIO_FLAGS if disp.get(k)),
+                                   "marks": "+".join(k for k in MARKS if disp.get(k)) or "0"})
             stated = _int(s.get("bit_rate")) or _int(_tag(tags, "BPS"))
             info.subtitle_bitrate += stated
             if not stated:
@@ -275,3 +282,19 @@ def _inspect_first_frame(info: MediaInfo) -> None:
                     info.hdr = "hdr10plus"
             if "Dolby Vision" in kind and info.hdr != "dv":
                 info.hdr = "dv"
+
+
+def disposition_args(info: MediaInfo) -> list[str]:
+    """Every audio and subtitle track's own marks (default, forced and the rest), stated outright for an output
+    that holds the same tracks in the same order.
+
+    Left to itself the ffmpeg program marks the first track of a kind as default when an output has two or
+    more of that kind and the source marked none; "-default_mode passthrough" only stops the Matroska writer
+    from doing the same. One stated value switches that guess off, so every track is stated.
+    """
+    args: list[str] = []
+    for pos, track in enumerate(info.audio):
+        args += [f"-disposition:a:{pos}", track.marks or "0"]
+    for pos, sub in enumerate(info.subtitles):
+        args += [f"-disposition:s:{pos}", sub.get("marks") or "0"]
+    return args

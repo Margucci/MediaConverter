@@ -58,9 +58,10 @@ def test_a_higher_quality_level_gives_a_smaller_output_in_both_methods(clip):
         assert half_size < base_size and half.mean < base.mean + 0.05, method
 
 
-def test_a_wrong_picture_count_falls_back_to_one_process_per_sample(clip):
-    """What it tests: when the pictures scored are not the pictures expected, the trial is repeated the proven way and says why."""
+def test_a_wrong_picture_count_falls_back_to_one_process_per_sample(clip, monkeypatch):
+    """What it tests: when the pictures scored are not the pictures expected and counting the samples again explains nothing, the trial is repeated the proven way and says why."""
     info, samples, work = clip
+    monkeypatch.setattr(quality, "recount_samples", lambda *a, **k: False)
     off = [quality.Sample(s.path, s.start, s.bytes, s.frames + (3 if i == 1 else 0)) for i, s in enumerate(samples)]
     told = []
     state, spent = {"method": "combined", "on_fallback": told.append}, {"encode": 0.0, "score": 0.0}

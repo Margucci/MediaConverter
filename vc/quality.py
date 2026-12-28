@@ -255,6 +255,8 @@ class Sample:
     bytes: int = 0       # source bytes of the asked span, plus the keyframe it decodes from
     frames: int = 0      # pictures in the asked span, counted from the excerpt's packets (0 = not counted)
     at: float = 0.0      # seconds into the source where the asked span begins
+    length: float = 0.0  # seconds asked for
+    empty: bool = False  # decodes to no picture at all, wherever it was cut: left out of every trial
 
 
 def trim_filter(start: float) -> str:
@@ -304,15 +306,103 @@ def extract_samples(info: MediaInfo, workdir: str, count: int, length: float, ca
         if on_sample:
             on_sample(i, len(points))
         out = os.path.join(workdir, f"{prefix}_{i:02d}.mkv")
-        # +genpts: AVI and other sources without presentation timestamps cannot be written to
-        # Matroska as they are ("Can't write packet with unknown timestamp").
-        run_ffmpeg(["-fflags", "+genpts", "-ss", f"{start:.3f}", "-i", info.path, "-t", f"{length:.3f}",
-                    "-map", f"0:{info.v_index}", "-c", "copy", "-an", "-sn", "-dn", out], cancel=cancel)
+        _cut(info, out, start, length, cancel)
         if os.path.getsize(out) > 0:
-            samples.append(Sample(out, *_span(out, length), at=start))
+            samples.append(Sample(out, *_span(out, length), at=start, length=length))
     if not samples:
         raise RuntimeError("could not extract any sample from the source")
     return samples
+
+
+def _cut(info: MediaInfo, out: str, start: float, length: float, cancel=None, lead: float = 0.0) -> None:
+    """Stream-copy `length` seconds of the video from `start`, opening `lead` seconds earlier (at the keyframe before that)."""
+    lead = min(lead, start)
+    # +genpts: AVI and other sources without presentation timestamps cannot be written to
+    # Matroska as they are ("Can't write packet with unknown timestamp").
+    run_ffmpeg(["-fflags", "+genpts", "-ss", f"{start - lead:.3f}", "-i", info.path, "-t", f"{length + lead:.3f}",
+                "-map", f"0:{info.v_index}", "-c", "copy", "-an", "-sn", "-dn", out], cancel=cancel)
+
+
+SHORT_ALLOWED = 2    # pictures a sample may decode short of its packets and simply be scored as it is
+RECUT_LEAD = 10.0    # seconds earlier a short sample is opened, so that it decodes from an earlier keyframe
+
+
+def _decoded_in_span(path: str, start: float) -> int | None:
+    """How many pictures of an excerpt's asked span the software decoder gives. None when that could not be counted."""
+    try:
+        out = run([FFPROBE, "-v", "error", "-select_streams", "v:0", "-show_entries", "frame=pts_time,best_effort_timestamp_time",
+                   "-of", "csv=p=1", path], timeout=600).stdout
+    except Exception:
+        return None
+    count = 0
+    for line in out.splitlines():
+        if not line.startswith("frame,"):
+            continue
+        for part in line.split(",")[1:]:
+            try:
+                count += float(part) >= start - 0.0005
+                break
+            except ValueError:
+                continue
+    return count
+
+
+def recount_samples(samples: list[Sample], info: MediaInfo, cancel=None, state: dict | None = None) -> bool:
+    """Set each sample's picture count to what it really decodes to. True when a count changed.
+
+    Called after a trial whose counts did not agree: a sample gave fewer pictures than it has packets. Both
+    sides of a trial decode the same excerpt, so they lose the same pictures and the rest still pair one for
+    one; the trial only has to expect the right number. A sample short by SHORT_ALLOWED pictures or fewer
+    stands as it is. One that is short by more is cut again from an earlier keyframe (a wrong keyframe mark
+    where it was cut makes the decoder drop what follows), then from another place nearby; the best cut is
+    kept, with the shortfall noted in `state["short"]`. A sample that decodes to nothing wherever it is cut
+    is marked empty and left out of every trial. Files whose storage explains the difference (two packets a
+    picture, entries without a picture) are counted and nothing more.
+    """
+    changed = False
+    for sample in samples:
+        if sample.empty or not sample.frames:
+            continue
+        got = _decoded_in_span(sample.path, sample.start)
+        if got is None or got == sample.frames:
+            continue
+        changed = True
+        packets, short = sample.frames, sample.frames - got
+        explained = info.codec == "mpeg4" or info.interlaced or (got > 0 and abs(packets - 2 * got) <= SHORT_ALLOWED)
+        if got > 0 and (short <= SHORT_ALLOWED or explained or not sample.length):
+            sample.frames = got
+            continue
+        best = (got, None)   # (pictures, file of another cut)
+        shift = sample.length * 2
+        moved = sample.at + shift if sample.at + shift + sample.length < info.duration else max(0.0, sample.at - shift)
+        for number, (at, lead) in enumerate(((sample.at, RECUT_LEAD), (moved, 0.0), (moved, RECUT_LEAD))):
+            other = f"{sample.path}.cut{number}.mkv"
+            try:
+                _cut(info, other, at, sample.length, cancel, lead)
+                begin, size, count = _span(other, sample.length)
+                decoded = _decoded_in_span(other, begin) if os.path.getsize(other) > 0 else 0
+            except ToolError:
+                decoded = 0
+            if decoded and decoded > best[0]:
+                if best[1] and os.path.exists(best[1][0]):
+                    os.remove(best[1][0])
+                best = (decoded, (other, at, begin, size, count))
+            elif os.path.exists(other):
+                os.remove(other)
+            if decoded and count - decoded <= SHORT_ALLOWED:
+                break
+        if best[1]:
+            other, at, begin, size, packets = best[1]
+            os.replace(other, sample.path)
+            sample.start, sample.bytes, sample.at = begin, size, at
+        sample.frames = best[0]
+        if best[0] <= 0:
+            sample.empty = True
+        elif packets - best[0] > SHORT_ALLOWED and state is not None:
+            state.setdefault("short", {})[sample.path] = {"at": round(sample.at, 1), "packets": packets, "scored": best[0]}
+    if all(s.empty for s in samples):
+        raise RuntimeError("no sample of the source decodes to a picture")
+    return changed
 
 
 def _as_sample(s) -> Sample:
@@ -572,9 +662,19 @@ def run_trial(samples: list[Sample], cand: Candidate, q: float, info: MediaInfo,
     job goes back to the separate method for good and `state["fallback"]` says why.
     """
     state = state if state is not None else {}
+    samples = [s for s in samples if not s.empty] or samples
     if state.get("method") == "combined" and all(s.frames > 0 for s in samples):
         try:
-            return _trial_combined(samples, cand, q, info, workdir, spent, on_step, cancel, measuring)
+            try:
+                return _trial_combined(samples, cand, q, info, workdir, spent, on_step, cancel, measuring)
+            except PairingError:
+                # The counts did not agree: count what each sample really decodes to, once, and go again with those.
+                done = state.setdefault("recounted", set())   # one set of samples is counted once
+                if samples[0].path in done or not recount_samples(samples, info, cancel, state):
+                    raise
+                done.add(samples[0].path)
+                samples = [s for s in samples if not s.empty]
+                return _trial_combined(samples, cand, q, info, workdir, spent, on_step, cancel, measuring)
         except Cancelled:
             raise
         except (PairingError, ToolError, OSError, ValueError) as exc:
@@ -585,7 +685,16 @@ def run_trial(samples: list[Sample], cand: Candidate, q: float, info: MediaInfo,
                 state["on_fallback"](state["fallback"])
     else:
         state["method"] = "separate"
-    return _trial_separate(samples, cand, q, info, workdir, spent, on_step, cancel, measuring, state)
+    try:
+        return _trial_separate(samples, cand, q, info, workdir, spent, on_step, cancel, measuring, state)
+    except ToolError:
+        # A sample that gives no picture at all ends its encode with an error. Count once what each sample
+        # decodes to; when that changes anything (a sample cut again, or left out as empty), go again.
+        done = state.setdefault("recounted", set())
+        if samples[0].path in done or not recount_samples(samples, info, cancel, state):
+            raise
+        done.add(samples[0].path)
+        return _trial_separate([s for s in samples if not s.empty], cand, q, info, workdir, spent, on_step, cancel, measuring, state)
 
 
 def _segments(first_input: int, samples: list[Sample]) -> str:

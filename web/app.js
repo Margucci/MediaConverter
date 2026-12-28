@@ -523,6 +523,11 @@ function queueNotices(st) {
       `${st.low_space.path} has ${bytes(st.low_space.free)} free, below your limit of ${bytes(st.low_space.limit)}. Files in work go on; no new file starts. The queue goes on by itself when there is room again. `,
       h("a", { href: "#settings/hardware" }, "Change the limit in Settings"), "."));
   }
+  if (st.missing) {
+    out.push(h("div", { class: "st bad notice", role: "alert" },
+      h("b", {}, "The queue is on hold: a library folder is missing. "),
+      `${st.missing.path} is missing or empty, as when its storage is not mounted. Files in work go on; no new file starts, and no file is marked as deleted. The queue goes on by itself when the folder is back.`));
+  }
   out.push(...locationNotices());
   return [...updateNotices(st), ...out];
 }

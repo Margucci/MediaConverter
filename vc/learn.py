@@ -38,6 +38,7 @@ CATEGORIES = (  # first match wins
     ("skipped", "Predicted saving", "Saving below the minimum"),
     ("skipped", "No setting that meets", "Saving below the minimum"),
     ("skipped", "not smaller than the source", "Output not smaller than the source"),
+    ("failed", "Source file no longer exists", "Source file gone"),
     ("failed", "Verification failed", "Verification failed"),
     ("failed", "quality target", "Quality target not reached"),
     ("failed", "no working", "No working encoder"),

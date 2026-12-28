@@ -2,8 +2,10 @@
 
 What is tested: a file that lost pictures in its samples only said so as a total ("275 pictures were
 encoded and 275 scored where 279 were expected"), so nobody could tell where in the file to look. The
-per-sample method now notes each short sample with its place, the pictures its packets count and the
-pictures scored; the job keeps the list in its details and writes one line to the log.
+recount of the samples notes each sample that stays more than two pictures short with its place, the
+pictures its packets count and the pictures scored; the job keeps the list in its details and writes one
+line to the log. (Since 0.15.0 the note comes from the recount, and the job no longer falls back to the
+per-sample method for it.)
 """
 import logging
 
@@ -34,5 +36,5 @@ def test_short_samples_are_listed_with_their_place(tmp_path, monkeypatch, caplog
     short = job["detail"]["samples_short"]
     assert short and short == sorted(short, key=lambda e: e["at"])
     assert all(0 < e["scored"] < e["packets"] and 0 < e["at"] < 24 for e in short), short
-    assert "sampling_fallback" in job["detail"]
+    assert "sampling_fallback" not in job["detail"], "since 0.15.0 the samples are counted again and the quick method goes on"
     assert any("gave fewer pictures than they have packets" in r.getMessage() and " of " in r.getMessage() for r in caplog.records)

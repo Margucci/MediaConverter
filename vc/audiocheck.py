@@ -29,7 +29,11 @@ track back.
 """
 from __future__ import annotations
 
+import os
+import re
 import subprocess
+import tempfile
+import threading
 
 from .quality import sample_points
 from .tools import FFMPEG_VMAF, FFPROBE, ToolError, run
@@ -55,9 +59,36 @@ def available() -> bool:
     return True
 
 
-def _decode(args: list[str], timeout: float = 900) -> bytes:
+def _decode(args: list[str], timeout: float = 900, on_progress=None, expected: float = 0.0) -> bytes:
+    """Run a decode and return what it wrote. `on_progress(fraction)` follows it when `expected`, the seconds of
+    sound it will write, is known: ffmpeg notes how far its output is in a file of its own, read here once a second."""
     # The measurement build is used on purpose, see _windows().
-    proc = run([FFMPEG_VMAF, "-hide_banner", "-nostdin", "-v", "error", *args], timeout=timeout, text=False, check=False)
+    note, stop = "", threading.Event()
+    if on_progress and expected > 0:
+        handle, note = tempfile.mkstemp(prefix="vc_audio_progress_", suffix=".txt")
+        os.close(handle)
+        args = ["-progress", note, "-stats_period", "1", *args]
+
+        def follow():
+            while not stop.wait(1.0):
+                try:
+                    with open(note, "rb") as fh:
+                        fh.seek(max(0, os.path.getsize(note) - 2000))
+                        found = re.findall(rb"out_time_us=(\d+)", fh.read())
+                    if found:
+                        on_progress(min(1.0, int(found[-1]) / 1e6 / expected))
+                except (OSError, ValueError):
+                    pass
+
+        threading.Thread(target=follow, name="vc-audio-progress", daemon=True).start()
+    try:
+        proc = run([FFMPEG_VMAF, "-hide_banner", "-nostdin", "-v", "error", *args], timeout=timeout, text=False, check=False)
+    finally:
+        stop.set()
+        if note and os.path.exists(note):
+            os.remove(note)
+    if note and proc.returncode == 0:
+        on_progress(1.0)
     if proc.returncode != 0:
         raise ToolError("ffmpeg could not decode the audio track", proc.stderr.decode(errors="replace")[-600:])
     return proc.stdout
@@ -68,21 +99,28 @@ def _spec(pos: int, stream: str | None) -> str:
     return stream or f"0:a:{pos}"
 
 
-def _md5(path: str, stream: str) -> str:
-    out = _decode(["-i", path, "-map", stream, "-c:a", "pcm_s32le", "-f", "md5", "-"])
+def _md5(path: str, stream: str, on_progress=None, duration: float = 0.0) -> str:
+    out = _decode(["-i", path, "-map", stream, "-c:a", "pcm_s32le", "-f", "md5", "-"], on_progress=on_progress, expected=duration)
     return out.decode(errors="replace").strip()
 
 
-def check_flac(source: str, output: str, pos: int, source_stream: str | None = None, output_stream: str | None = None) -> dict:
+def _part(on_progress, start: float, share: float):
+    """A progress callback for one part of a comparison: its own 0 to 1 mapped onto `share` of the whole from `start`."""
+    return (lambda fraction: on_progress(start + share * fraction)) if on_progress else None
+
+
+def check_flac(source: str, output: str, pos: int, source_stream: str | None = None, output_stream: str | None = None,
+               on_progress=None, duration: float = 0.0) -> dict:
     """Bit-exact comparison of the decoded audio."""
     try:
-        same = _md5(source, _spec(pos, source_stream)) == _md5(output, _spec(pos, output_stream))
+        same = (_md5(source, _spec(pos, source_stream), _part(on_progress, 0.0, 0.5), duration)
+                == _md5(output, _spec(pos, output_stream), _part(on_progress, 0.5, 0.5), duration))
     except (ToolError, subprocess.TimeoutExpired) as exc:
         return {"ok": False, "detail": f"could not be compared ({exc})"}
     return {"ok": same, "detail": "bit-exact, decoded MD5 matches" if same else "decoded audio differs from the source"}
 
 
-def _windows(path: str, stream: str, starts: list[float], channels: int) -> tuple[list, list]:
+def _windows(path: str, stream: str, starts: list[float], channels: int, on_progress=None, duration: float = 0.0) -> tuple[list, list]:
     """Decode the given windows of one track in a single pass, twice over: cut by sample count and cut by time label.
 
     By sample count, a window starts at the same sample of the track in the source and in the
@@ -101,10 +139,15 @@ def _windows(path: str, stream: str, starts: list[float], channels: int) -> tupl
     n, size = len(starts), int(round(WINDOW_SECONDS * RATE))
     cuts = [f"atrim=start_sample={int(round(t * RATE))}:end_sample={int(round(t * RATE)) + size}" for t in starts]
     cuts += [f"atrim=start={t:.6f}:duration={WINDOW_SECONDS:.6f}" for t in starts]
-    graph = f"[{stream}]aresample={RATE},asplit={2 * n}" + "".join(f"[s{i}]" for i in range(2 * n)) + ";"
+    # With progress asked for, the whole decoded track also goes to an output that is thrown away: ffmpeg reports
+    # how far its furthest output is, and the windows alone would move that figure only once per window.
+    follow = bool(on_progress) and duration > 0
+    graph = f"[{stream}]aresample={RATE},asplit={2 * n + follow}" + "".join(f"[s{i}]" for i in range(2 * n)) + ("[all]" if follow else "") + ";"
     graph += "".join(f"[s{i}]{cut},asetpts=PTS-STARTPTS,apad=whole_len={size}[w{i}];" for i, cut in enumerate(cuts))
     graph += "".join(f"[w{i}]" for i in range(2 * n)) + f"concat=n={2 * n}:v=0:a=1[o]"
-    raw = _decode(["-i", path, "-filter_complex", graph, "-map", "[o]", "-f", "f32le", "-"], timeout=3600)
+    raw = _decode(["-i", path, "-filter_complex", graph, "-map", "[o]", "-f", "f32le", "-",
+                   *(["-map", "[all]", "-f", "null", os.devnull] if follow else [])], timeout=3600,
+                  on_progress=on_progress if follow else None, expected=duration)
     data = np.frombuffer(raw, dtype=np.float32)
     data = data[: len(data) - len(data) % channels].reshape(-1, channels)
     cut = [data[i * size:(i + 1) * size] for i in range(2 * n)]
@@ -161,7 +204,7 @@ def _lag(a, b, limit: int) -> int:
 
 
 def check_opus(source: str, output: str, pos: int, channels: int, duration: float,
-               source_stream: str | None = None, output_stream: str | None = None) -> dict:
+               source_stream: str | None = None, output_stream: str | None = None, on_progress=None) -> dict:
     """Perceptual, level and sync comparison on sampled windows."""
     try:
         import numpy as np
@@ -177,8 +220,10 @@ def check_opus(source: str, output: str, pos: int, channels: int, duration: floa
     src, dst = _spec(pos, source_stream), _spec(pos, output_stream)
     try:
         starts = sample_points(duration, WINDOWS, WINDOW_SECONDS)
-        ref_count, ref_time = _windows(source, src, starts, channels)
-        out_count, out_time = _windows(output, dst, starts, channels)
+        ref_count, ref_time = _windows(source, src, starts, channels, _part(on_progress, 0.0, 0.45), duration)
+        out_count, out_time = _windows(output, dst, starts, channels, _part(on_progress, 0.45, 0.45), duration)
+        if on_progress:
+            on_progress(0.9)
         for ref, out in zip(ref_time, out_time):
             mix_ref, mix_out = ref.mean(axis=1), out.mean(axis=1)
             if len(mix_ref) == len(mix_out) and float(np.sqrt(np.mean(mix_ref ** 2))) > SILENCE:
@@ -238,7 +283,7 @@ def check_opus(source: str, output: str, pos: int, channels: int, duration: floa
 
 
 def check(action: str, source: str, output: str, pos: int, channels: int, duration: float,
-          source_stream: str | None = None, output_stream: str | None = None, decoded_lossy: bool = False) -> dict:
+          source_stream: str | None = None, output_stream: str | None = None, decoded_lossy: bool = False, on_progress=None) -> dict:
     """Measure one re-encoded track against the source track.
 
     `source_stream` and `output_stream` name the tracks when they are not audio track `pos` of
@@ -246,9 +291,10 @@ def check(action: str, source: str, output: str, pos: int, channels: int, durati
     `decoded_lossy`: the source track is a lossy one that was decoded and packed as FLAC because
     it cannot be copied. A lossy decoder's output is not whole numbers, so the FLAC can differ
     from it in the last bits; when it is not bit-exact it is measured like a lossy track instead.
+    `on_progress(fraction)` follows the comparison, which reads both versions to the end.
     """
     if action == "flac":
-        result = check_flac(source, output, pos, source_stream, output_stream)
+        result = check_flac(source, output, pos, source_stream, output_stream, on_progress, duration)
         if result["ok"] or not decoded_lossy:
             return result
-    return check_opus(source, output, pos, channels, duration, source_stream, output_stream)
+    return check_opus(source, output, pos, channels, duration, source_stream, output_stream, on_progress)

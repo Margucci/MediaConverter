@@ -11,12 +11,13 @@ import time
 from contextlib import contextmanager
 from dataclasses import replace
 
-from . import __version__, audio, audiocheck, catalog, classify, config, cpu, folders, hardware, health, issues, learn, quality, telemetry, testprofile
+from . import (__version__, audio, audiocheck, catalog, classify, config, cpu, folders, hardware, health, issues, learn, locations, mpeg4,
+               quality, telemetry, testprofile)
 from .db import ACTIVE
 from .encoders import SPECS, Candidate, candidates, fmt_q, frames_on_gpu, rate_limit, video_args
 from .log import log
 from .redact import quote
-from .probe import TAG_MARKER, MediaInfo, probe, unlabelled_wide_colour
+from .probe import TAG_MARKER, MediaInfo, disposition_args, probe, unlabelled_wide_colour
 from .quality import whole
 from .tools import Cancelled, ErrorLines, Stalled, ToolError, Work, encoding, run_ffmpeg, working
 
@@ -105,6 +106,17 @@ SIZE_PER_Q = 0.11  # share by which the output grows per step of quality, when t
 HDR_NAMES = {"hdr10": "HDR10", "hdr10plus": "HDR10+", "hlg": "HLG", "dv": "Dolby Vision"}
 
 
+GONE = "Source file no longer exists: it was deleted, moved or renamed before or during its turn"
+
+
+class Gone(Failed):
+    """The source is not there any more. Not a fault of the file or of the program: nothing is listed under Issues
+    and nothing is remembered about the file."""
+
+    def __init__(self):
+        super().__init__(GONE, remember=False)
+
+
 def check_supported(info: MediaInfo, s: dict, test: bool = False) -> None:
     """Raise Skip (or Failed) when this file is not converted under these settings. The file itself is not read."""
     codec = s["codec"]
@@ -149,6 +161,16 @@ FRAME_TIME_LIMIT = 0.003   # seconds a picture's time in the output may differ f
 PICTURES_ALLOWED, LEADING_ALLOWED = 2, 16
 MISSING_LISTED = 20        # times of missing pictures kept in a job's details
 SOURCE_LISTING_ORDER = "setts=pts=PTS:dts=N-1000000000000"
+
+
+COPY_BELOW = 0.05   # the video is copied, not encoded, when encoding would make it less than this much smaller
+COPY_CHECKS = ("video copy", "video packets", "frame times", "duration", "video codec", "resolution")
+
+
+def _differences(pairs: list[tuple]) -> str:
+    """Which properties of a track differ between source and output, named with both values: "marks: none in the source, default in the output"."""
+    said = lambda value: "none" if value in ("", None) else str(value)
+    return "; ".join(f"{name}: {said(a)} in the source, {said(b)} in the output" for name, a, b in pairs if a != b)
 
 
 def frame_times(output: list[float] | None, source: list[float] | None) -> dict:
@@ -446,12 +468,16 @@ class Pipeline:
             with working(self.work):
                 self._run()
         except Skip as exc:
+            if self._ended_gone():
+                return
             if self.remember:
                 self.db.ledger_put(self.job["path"], "kept", str(exc), __version__)
             self.db.update_job(job_id, status="skipped", message=str(exc), detail=self.detail, finished=time.time(), progress=1)
         except Cancelled:
             self.db.update_job(job_id, status="cancelled", message="Cancelled", detail=self.detail, finished=time.time())
         except (Failed, ToolError, OSError, ValueError, RuntimeError) as exc:
+            if self._ended_gone():   # whatever tool said it and however: the cause is that the file is not there
+                return
             text = str(exc)
             if isinstance(exc, ToolError) and exc.stderr:
                 self.detail["error_output"] = exc.stderr
@@ -483,20 +509,52 @@ class Pipeline:
                 for kind, text, data in self._held_back:  # the job did not finish: what it had worked around may be why
                     self.issue(kind, text, data)
             try:
-                learn.record(self.db, done, self.s)
+                if not self._gone:   # a file that went away has no outcome to learn from
+                    learn.record(self.db, done, self.s)
             except Exception:  # bookkeeping must never change a job's result
                 log.exception("Job %d: the outcome could not be recorded", job_id)
             if done.get("status") == "done" and done.get("kind") == "convert" and done.get("output_path"):
                 # The Statistics page counts the library by what the header scan stored: this file has changed.
                 catalog.refresh_file(self.db, done["output_path"], done.get("path", ""))
             telemetry.mark({"done": "Finished", "skipped": "Kept", "failed": "Failed", "cancelled": "Cancelled"}.get(done.get("status"), "Ended"), job_id)
-            level = log.error if done.get("status") == "failed" else log.info
+            level = log.error if done.get("status") == "failed" and not self._gone else log.info
             level("Job %d finished, %s: %s", job_id, done.get("status", "unknown"), done.get("message", ""))
+
+    _gone = False   # the job ended because its source was not there
+    _placing = False   # the output is being put in place, which in replace mode takes the original away
+
+    def _still_there(self) -> None:
+        """Stop at once when the source is gone, before another way of reading it is tried."""
+        if not os.path.exists(self.job["path"]):
+            raise Gone()
+
+    def _ended_gone(self) -> bool:
+        """Whether the job ended because its source is no longer there; if so, write that as its result.
+
+        One deleted file ends as "Source file no longer exists": not listed under Issues, not remembered. When the
+        whole library folder it lay in is missing or empty (a dataset that is not mounted), nothing was deleted:
+        the file goes back in line and the queue waits for the folder (worker.Manager.location_missing).
+        """
+        path, job_id = self.job["path"], self.job["id"]
+        if self._placing or os.path.exists(path):
+            return False
+        self._gone, self._held_back = True, []
+        self.detail.pop("error_output", None)
+        root = locations.missing_root(path)
+        if root and self.stages is not None:
+            log.warning("Job %d: its library folder %s is missing or empty; the file goes back in line and no file starts until the folder is back",
+                        job_id, quote(root))
+            self.db.update_job(job_id, status="queued", progress=0, message="", detail={}, finished=None)
+            self.stages.location_missing(root)
+            return True
+        self.db.update_job(job_id, status="failed", message=GONE, detail=self.detail, finished=time.time())
+        return True
 
     def _run(self) -> None:
         s, path = self.s, self.job["path"]
         codec = s["codec"]
         self.report("analyzing", 0, "Reading source")
+        self._still_there()
         info = probe(path)
         self.detail["source"] = source_facts(info)
         self._check_supported(info, codec)
@@ -574,7 +632,7 @@ class Pipeline:
         self.detail["search"] = []
         self.detail["attempts"] = []
         last_reason = "no encoder configuration reached the quality target on the samples"
-        src_video_bytes = info.video_bitrate / 8 * info.duration
+        src_video_bytes = self._src_video_bytes = info.video_bitrate / 8 * info.duration
         # Largest sample output that still predicts the minimum saving for the whole file.
         # Tests measure regardless, so they search without a budget.
         budget = None
@@ -601,6 +659,7 @@ class Pipeline:
             self.detail.setdefault("timing", {})["search_seconds"] = round(time.time() - started, 1)
             if best is None:
                 continue
+            sample_bytes = sum(x.bytes for x in samples if not x.empty)   # a sample that was cut again has another size
             predicted_video = src_video_bytes * best.sample_bytes / sample_bytes
             predicted_total = max(0.0, info.size - src_video_bytes + predicted_video - audio_saved)
             saving = 100 * (1 - predicted_total / info.size)
@@ -614,11 +673,9 @@ class Pipeline:
                 self.db.update_job(self.job["id"], status="done", progress=1, detail=self.detail, finished=time.time(),
                                    message=f"Test (samples): predicted {saving:.0f}% saving at q {fmt_q(best.q)}, VMAF {best.score.mean:.1f}")
                 return
-            if (not self.test and predicted_video >= src_video_bytes > 0 and audio_saved > 0
-                    and 100 * audio_saved / info.size >= s["min_savings_pct"]):
-                # An encode would make the video no smaller and take the picture through a lossy step for nothing.
-                if self._convert_audio_only(info, plan, predicted_video / src_video_bytes):
-                    return
+            # An encode that makes the video hardly smaller takes the picture through a lossy step for nothing.
+            if self._copy_instead(info, plan, predicted_video):
+                return
             if saving < s["min_savings_pct"] and not self.test:
                 raise Skip(f"Predicted saving {saving:.1f}% is below the {s['min_savings_pct']:g}% threshold; original kept")
             def saving_when(grown: float) -> tuple[float, float]:
@@ -626,7 +683,13 @@ class Pipeline:
                 total = max(0.0, info.size - src_video_bytes + predicted_video * grown - audio_saved)
                 return total, 100 * (1 - total / info.size)
 
-            checked = self._extra_samples(info, best, saving_when)
+            try:
+                checked = self._extra_samples(info, best, saving_when)
+            except Skip:
+                # Every setting that could pass saves too little. Where the audio alone saves enough, that is the output.
+                if self._copy_instead(info, plan, None):
+                    return
+                raise
             self._note_short_samples()
             if checked is None:
                 last_reason = (f"{SPECS[encoder].label} did not reach the quality target on {EXTRA_SAMPLES} further samples, "
@@ -634,8 +697,11 @@ class Pipeline:
                 continue
             if checked.q != best.q:
                 # The setting was lowered: the output grows by what the further samples grew.
-                predicted_total, saving = saving_when(checked.sample_bytes / max(1, best.sample_bytes))
+                grown = checked.sample_bytes / max(1, best.sample_bytes)
+                predicted_total, saving = saving_when(grown)
                 self.detail["prediction"].update(q=whole(checked.q), predicted_size=int(predicted_total), predicted_saving_pct=round(saving, 1))
+                if self._copy_instead(info, plan, predicted_video * grown):   # the same question, with the larger video
+                    return
                 if saving < s["min_savings_pct"] and not self.test:
                     raise Skip(f"More samples showed that q {fmt_q(best.q)} would miss the quality target. The setting that meets it "
                                f"(q {fmt_q(checked.q)}) is predicted to save {saving:.1f}%, below the {s['min_savings_pct']:g}% threshold; original kept")
@@ -645,6 +711,8 @@ class Pipeline:
                 return
             last_reason = outcome
         if self._no_saving and last_reason.startswith("no encoder configuration"):
+            if self._copy_instead(info, plan, None):   # no setting makes the video small enough: the audio alone may still save enough
+                return
             raise Skip(f"No setting that meets the quality target would save {s['min_savings_pct']:g}% or more; original kept")
         if self._ceiling and last_reason.startswith("no encoder configuration"):
             c = self._ceiling
@@ -912,8 +980,13 @@ class Pipeline:
                         raise
                     except ToolError:
                         run_ffmpeg(command(False), duration=info.duration, on_progress=progress, cancel=self.cancel)
+                    # The comparison reads both versions to the end: the second part of this track's share of the bar.
+                    self.detail.pop("live", None)   # the encode's last speed is not the comparison's
+                    self.report("analyzing", (number + 0.6) / len(changed),
+                                f"Comparing the {label} version of audio track {pos + 1} with the original")
                     result = audiocheck.check(act["action"], info.path, alone, pos, stream.channels, info.duration,
-                                              source_stream=f"0:{stream.index}", output_stream="0:a:0", decoded_lossy=bool(act.get("fix")))
+                                              source_stream=f"0:{stream.index}", output_stream="0:a:0", decoded_lossy=bool(act.get("fix")),
+                                              on_progress=lambda part: self.report(progress=(number + 0.6 + 0.4 * part) / len(changed), force=False))
                     size = os.path.getsize(alone)
                     packets = self._digest(listing)
                 except Stalled:
@@ -1266,6 +1339,10 @@ class Pipeline:
             planned = step["size"]
             log.info("Job %d: %s", self.job["id"], step["why"])
             saving = 100 * (1 - step["size"] / info.size)
+            # Before another long encode: is the video, at the setting that should now pass, still worth encoding?
+            others = info.size - self._src_video_bytes - sum(int(a.get("saved_bytes") or 0) for a in plan)
+            if attempt < int(s["max_attempts"]) and self._copy_instead(info, plan, step["size"] - others):
+                return True
             if not self.test and attempt < int(s["max_attempts"]) and saving < s["min_savings_pct"]:
                 raise Skip(f"The whole file missed the quality target at q {fmt_q(q)}, and the setting that should meet it is predicted to "
                            f"save {saving:.1f}%, below the {s['min_savings_pct']:g}% threshold; original kept")
@@ -1367,7 +1444,7 @@ class Pipeline:
         cmd = ["-i", self.temp_out, "-i", info.path, "-map", "0:v:0"]
         for pos in range(tracks):
             cmd += ["-map", f"1:{info.audio[pos].index}" if pos in positions else f"0:a:{pos}"]
-        cmd += ["-map", "0:s?", "-map", "0:t?", "-map_metadata", "0", "-map_chapters", "0", "-c", "copy",
+        cmd += ["-map", "0:s?", "-map", "0:t?", "-map_metadata", "0", "-map_chapters", "0", "-c", "copy", *disposition_args(info),
                 "-max_muxing_queue_size", "4096", "-default_mode", "passthrough", "-f", "matroska", fixed]
         try:
             run_ffmpeg(cmd, cancel=self.cancel)
@@ -1606,19 +1683,31 @@ class Pipeline:
         check("audio tracks", len(out.audio) == len(info.audio), f"{len(out.audio)} of {len(info.audio)}")
         if len(out.audio) == len(info.audio):
             for act, a_in, a_out in zip(plan, info.audio, out.audio):
-                same = (a_in.channels == a_out.channels and a_in.language == a_out.language
-                        and a_in.title == a_out.title and a_in.flags == a_out.flags)
+                pairs = [("channels", a_in.channels, a_out.channels), ("language", a_in.language, a_out.language),
+                         ("title", a_in.title, a_out.title), ("marks", a_in.flags, a_out.flags)]
                 if act["action"] == "copy":
-                    same = same and a_in.codec == a_out.codec and a_in.profile == a_out.profile
-                check(f"audio track {act['position'] + 1}", same, f"{a_out.codec} {a_out.channels}ch {a_out.language}")
+                    pairs += [("codec", a_in.codec, a_out.codec), ("profile", a_in.profile, a_out.profile)]
+                differs = _differences(pairs)
+                check(f"audio track {act['position'] + 1}", not differs,
+                      f"{a_out.codec} {a_out.channels}ch {a_out.language}" + (f"; {differs}" if differs else ""))
         checks.extend(self._audio_rows)
         check("subtitle tracks", len(out.subtitles) == len(info.subtitles), f"{len(out.subtitles)} of {len(info.subtitles)}")
+        if out.subtitles and len(out.subtitles) == len(info.subtitles):
+            wrong = []
+            for pos, (s_in, s_out) in enumerate(zip(info.subtitles, out.subtitles)):
+                differs = _differences([(key, s_in.get(key, ""), s_out.get(key, "")) for key in ("language", "title", "flags")])
+                if differs:
+                    wrong.append(f"track {pos + 1} {differs.replace('flags', 'marks')}")
+            check("subtitle marks", not wrong, "; ".join(wrong[:6]) + (f" and {len(wrong) - 6} more" if len(wrong) > 6 else "") if wrong
+                  else "language, title and marks of every track as in the source")
         check("attachments", out.attachments == info.attachments, f"{out.attachments} of {info.attachments}")
         check("chapters", out.chapters == info.chapters, f"{out.chapters} of {info.chapters}")
         if info.excluded:
             check("tracks left out", True, "; ".join(self.detail.get("dropped_tracks", [])) + " (your setting for tracks a Matroska file cannot hold)")
 
     # video copied, audio converted ------------------------------------------------
+    # The checks of a copied video that speak of the copy itself. Any other failed check is about a track beside the video.
+
     def _video_listing(self, path: str, v_index: int) -> tuple[list[tuple[int, str]], list[float] | None]:
         """Size and checksum of every video packet in the order stored, and the pictures' times in seconds (None when one has none)."""
         listing = os.path.join(self.workdir, f"video_packets_{'out' if path == self.temp_out else 'src'}.txt")
@@ -1643,7 +1732,27 @@ class Pipeline:
             if os.path.exists(listing):
                 os.remove(listing)
 
-    def _convert_audio_only(self, info: MediaInfo, plan: list[dict], grown: float) -> bool:
+    _src_video_bytes = 0.0
+    _copy_tried = False
+
+    def _copy_instead(self, info: MediaInfo, plan: list[dict], predicted_video: float | None) -> bool:
+        """Copy the video and convert only the audio when that is the better output. True when it was verified and placed.
+
+        Asked wherever the size of the encoded video is predicted anew: after the search, after further samples
+        lowered the setting, before a retry after a quality miss, and when no setting would save enough
+        (`predicted_video` None). The answer is yes when the video's own saving would be under COPY_BELOW of the
+        video while the audio alone reaches the minimum saving. Asked until it was tried once: a copy that
+        could not be verified is not tried again.
+        """
+        src, saved = self._src_video_bytes, sum(int(a.get("saved_bytes") or 0) for a in plan)
+        if self.test or self._copy_tried or src <= 0 or saved <= 0 or 100 * saved / info.size < self.s["min_savings_pct"]:
+            return False
+        if predicted_video is not None and predicted_video <= (1 - COPY_BELOW) * src:
+            return False
+        self._copy_tried = True
+        return self._convert_audio_only(info, plan, None if predicted_video is None else predicted_video / src)
+
+    def _convert_audio_only(self, info: MediaInfo, plan: list[dict], grown: float | None) -> bool:
         """Write the output with the video copied as it is and only the audio converted. True when it was verified and placed.
 
         For a file whose video would not get smaller at the quality target while its audio alone saves enough
@@ -1655,8 +1764,12 @@ class Pipeline:
         """
         dest = self._destination()
         self.temp_out = self._temp_path(dest)
-        log.info("Job %d: the video is predicted to come out %.2f times its size, and the audio alone saves enough: copying the video, "
-                 "converting the audio, writing to %s", self.job["id"], grown, quote(dest))
+        predicted = ("no setting that meets the quality target makes the video small enough" if grown is None else
+                     f"the video was predicted to come out {grown:.2f} times its size at the quality target")
+        log.info("Job %d: %s, and the audio alone saves enough: copying the video, converting the audio, writing to %s",
+                 self.job["id"], predicted, quote(dest))
+        if os.path.exists(self.temp_out):   # an attempt that missed the quality target
+            os.remove(self.temp_out)
         self._audio_stats = {a["position"]: os.path.join(self.workdir, f"audio_{a['position']}_encoded.packets")
                              for a in plan if a["action"] != "copy" and a.get("packets")}
         cmd = ["-i", info.path, "-map", f"0:{info.v_index}", "-map", "0:a?", "-map", "0:s?", "-map", "0:t?",
@@ -1665,7 +1778,7 @@ class Pipeline:
         for pos, sub in enumerate(info.subtitles):
             if sub["codec"] == "mov_text":
                 cmd += [f"-c:s:{pos}", "srt"]
-        cmd += ["-c:t", "copy", "-metadata", f"{TAG_MARKER}={__version__}"]
+        cmd += ["-c:t", "copy", *disposition_args(info), "-metadata", f"{TAG_MARKER}={__version__}"]
         for a in plan:
             if a["action"] != "copy":
                 for tag in STALE_TAGS:
@@ -1712,9 +1825,17 @@ class Pipeline:
             self._leave_verify()
         except (ToolError, OSError, ValueError) as exc:
             self._leave_verify()
+            self._still_there()
             checks = [{"name": "video copy", "ok": False, "detail": ((getattr(exc, "stderr", "") or "").strip().splitlines() or [str(exc)])[-1][:300]}]
             began, took_audio, copied = time.time(), 0.0, {"seconds": 0.0}
         failed = [c for c in checks if not c["ok"]]
+        tracks = [c for c in failed if c["name"] not in COPY_CHECKS]
+        if tracks:
+            # A track beside the video is not as the source has it. An encode writes those tracks the same way and
+            # would fail on the same check after its whole length: end here.
+            self.detail["checks"] = checks
+            raise Failed("Verification failed: " + "; ".join(f"{c['name']} ({c['detail']})" for c in tracks),
+                         issue="verification", data={"checks": tracks})
         if failed:
             # Not this file's fault and not a result: the video is encoded as it would have been without this path.
             why = "; ".join(f"{c['name']} ({c['detail']})" for c in failed)
@@ -1730,8 +1851,7 @@ class Pipeline:
                           ("audio_check_seconds", round(took_audio, 1))):
             timing[key] = round(timing.get(key, 0) + took, 1)
         self.detail["checks"] = checks
-        self.detail["video_copy"] = {"used": True, "predicted_growth": round(grown, 3),
-                                     "why": f"the video was predicted to come out {grown:.2f} times its size at the quality target"}
+        self.detail["video_copy"] = {"used": True, "predicted_growth": None if grown is None else round(grown, 3), "why": predicted}
         if out_size >= info.size:
             raise Skip("With the video copied and the audio converted the output is not smaller than the source; original kept")
         self.report("finalizing", 0, "Moving output into place")
@@ -1760,7 +1880,10 @@ class Pipeline:
         packets, pictures = found["source"], found["output"]
         short = health.pictures_short(packets, pictures, info)
         if packets - pictures <= PICTURES_ALLOWED:
-            check("pictures", True, f"{pictures:,} in the output for the source's {packets:,}")
+            check("pictures", True, f"{pictures:,} in the output for the source's {packets:,}" + (
+                f" ({found['empty']:,} more entries of the source hold no picture: \"show the last picture again\")" if found.get("empty") else ""))
+            if found.get("empty"):
+                self.detail["pictures"] = found
             return
         self.detail["pictures"] = found
         if not short:
@@ -1845,7 +1968,8 @@ class Pipeline:
             for pos, sub in enumerate(info.subtitles):
                 if sub["codec"] == "mov_text":  # MP4 timed text has no Matroska form
                     cmd += [f"-c:s:{pos}", "srt"]
-            cmd += ["-c:t", "copy", "-metadata", f"{TAG_MARKER}={__version__}"]
+            # each track's own marks, stated: left to itself ffmpeg marks a first track default that the source did not mark
+            cmd += ["-c:t", "copy", *disposition_args(info), "-metadata", f"{TAG_MARKER}={__version__}"]
             retagged = [("v:0", True)] + [(f"a:{a['position']}", a["action"] != "copy") for a in plan]
             for spec_, changed in retagged:
                 if changed:
@@ -1880,6 +2004,7 @@ class Pipeline:
             except Stalled:
                 raise
             except ToolError as exc:
+                self._still_there()
                 if not self._extra_stats or errors.position > 0 or errors.frames > 0 or info.gpu_frames:
                     raise
                 # It failed before the first picture: perhaps this ffmpeg build refuses the extra figures. Once more without them.
@@ -1897,6 +2022,7 @@ class Pipeline:
         except Stalled:
             raise
         except ToolError as exc:
+            self._still_there()
             if not info.gpu_frames:
                 raise
             # Frames kept on the GPU: a source this card cannot decode, or one that changes on the way, fails
@@ -1937,6 +2063,7 @@ class Pipeline:
             self._encoded_packets = len(rows)
             source_bytes = source_packets = 0
             base, src_times = 0.0, []
+            sizes: list[int] = []
             with open(src_stats, errors="replace") as fh:
                 for line in fh:  # "stream, dts, pts, duration, size, checksum"; lines beginning "#" describe the stream
                     parts = line.split(",")
@@ -1951,6 +2078,7 @@ class Pipeline:
                             source_bytes += int(parts[4])
                         except ValueError:
                             continue
+                        sizes.append(int(parts[4]))
                         source_packets += 1
                         try:
                             pts = int(parts[2])
@@ -1958,9 +2086,25 @@ class Pipeline:
                         except ValueError:
                             src_times = None
             src_seconds = [t * base for t in src_times] if src_times and base > 0 else None
+            empty = 0
+            if info.codec == "mpeg4" and source_packets - len(rows) > PICTURES_ALLOWED:
+                # Entries that say "show the last picture again" hold no picture. The pictures the stream really
+                # holds are counted from the stream itself; when that cannot be done the packets stay the measure.
+                held = mpeg4.coded_pictures(info.path, info.v_index, sizes, self.cancel)
+                if held and held.count(0):
+                    empty = held.count(0)
+                    if src_seconds and len(src_seconds) == len(held):
+                        # An empty entry has a time and no picture. Where two pictures share a packet the empty entry
+                        # after it carries the second one's time, so there every time stays.
+                        src_seconds = src_seconds if max(held) > 1 else [t for t, n in zip(src_seconds, held) if n]
+                    source_packets = sum(held)
+                    log.info("Job %d: %d of the source's %d video entries hold no picture (\"show the last picture again\"); "
+                             "it holds %d pictures", self.job["id"], empty, len(held), source_packets)
             self._frame_times = frame_times(out_times, src_seconds)
             if source_packets:
                 self._pictures = {"source": source_packets, "output": len(rows)}
+                if empty:
+                    self._pictures["empty"] = empty
                 if source_packets - len(rows) > PICTURES_ALLOWED:
                     self._pictures.update(missing_pictures(out_times, src_seconds) or {})
         except OSError:
@@ -2047,6 +2191,7 @@ class Pipeline:
             pass
         self._backup_as_set_now()
         self._check_places()  # again, now: the folder may have gone or the name been taken while this file was in work
+        self._placing = True   # from here on the app itself moves the original: its absence is no longer "the file is gone"
         # Where the original is afterwards, for the side-by-side player (compare.pair): "" when it was not kept.
         if self.s["output_mode"] == "replace":
             backup = self.s["backup_dir"]
@@ -2095,10 +2240,14 @@ class HealthCheck(Pipeline):
         options, path = self.job["options"], self.job["path"]
         depth = "thorough" if options.get("check_depth") == "thorough" else "quick"
         self.report("analyzing", 0, "Reading source")
+        self._still_there()
         try:
             info = probe(path)
         except Exception as exc:
-            report = {"depth": depth, "verdict": "unreadable", "damage": [{"message": str(exc)[:300], "count": 1, "near": None}],
+            self._still_there()
+            # The tool's own last words say why, where it gave any ("Invalid data found when processing input"); without the file's path.
+            said = ((getattr(exc, "stderr", "") or "").strip().splitlines() or [""])[-1].replace(path, "").strip(" :")
+            report = {"depth": depth, "verdict": "unreadable", "damage": [{"message": (said or str(exc))[:300], "count": 1, "near": None}],
                       "timestamps": [], "notes": []}
             report["summary"] = health.describe(report)
             self.detail["health"] = report
