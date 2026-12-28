@@ -663,6 +663,20 @@ class Database:
         """The backups that are `path` or lie below it."""
         return [dict(r) for r in self._exec("SELECT * FROM backups WHERE path=? OR path LIKE ? ESCAPE '\\'", (path, _like(path.rstrip("/") + "/") + "%"))]
 
+    def backups_of(self, output: str) -> list[str]:
+        """Where the original of this converted file lies in the backup folder, newest backup first (usually one or none)."""
+        return [r["path"] for r in self._exec("SELECT path FROM backups WHERE output=? ORDER BY made DESC", (output,))]
+
+    def output_changed(self, path: str) -> None:
+        """A converted file was changed in place by the app (its header, not its content): bring the records that know it
+        by size and time in step, so it still counts as processed and its job still opens side by side."""
+        try:
+            st = os.stat(path)
+        except OSError:
+            return
+        self._exec("UPDATE ledger SET size=?, mtime=? WHERE path=?", (st.st_size, st.st_mtime, path))
+        self._exec("UPDATE jobs SET output_size=? WHERE output_path=? AND status='done' AND output_size > 0", (st.st_size, path))
+
     def backup_forget(self, paths: list[str]) -> None:
         for path in paths:
             self._exec("DELETE FROM backups WHERE path=?", (path,))

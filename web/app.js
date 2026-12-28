@@ -2,10 +2,9 @@
 /* Video Converter web UI. No build step, no dependencies.
    All text from the server (file names, messages) is set through textContent. */
 
-// Two layouts are installed for a while: this one, and the layout of 0.13.2 under /classic/ (web/classic). The
-// choice is made in Settings > General and remembered in this browser.
-const LAYOUT_KEY = "vc-layout";
-if (localStorage.getItem(LAYOUT_KEY) === "classic") location.replace("/classic/" + location.hash);
+// Up to 0.14.0 a second layout ("Classic") was installed and a browser remembered which one it showed. It is gone:
+// the remembered choice is dropped, so nothing of it stays behind.
+try { localStorage.removeItem("vc-layout"); } catch (e) { /* storage switched off: nothing was remembered */ }
 
 const $ = (sel) => document.querySelector(sel);
 const main = $("#main");
@@ -1142,12 +1141,50 @@ const showJob = guard(async (id) => {
   $("#dialog-body").dataset.job = String(job.id);   // which job the window shows, for the follow-up while an original is copied back
 });
 
+// ---------- subtitle default mark: a one-time list on the Issues page (vc/submark.py). To be removed with that module. ----------
+async function loadSubmark() { try { state.submark = await api("/submark"); } catch (e) { state.submark = { state: "ready", items: [], tool: true }; } }
+function submarkPanel() {
+  const sm = state.submark;
+  if (!sm || (sm.state !== "searching" && !sm.items.length)) return null;   // gone when empty
+  const after = async (r) => {
+    await loadSubmark(); await refresh(); render();
+    const failed = r && r.failed && r.failed.length ? ` ${r.failed.length} not changed: ${r.failed[0].name}: ${r.failed[0].reason}` : "";
+    if (r) toast(`${r.cleared} mark${r.cleared === 1 ? "" : "s"} cleared.${r.gone ? ` ${r.gone} no longer needed it.` : ""}${failed}`);
+  };
+  const clear = (keys, n) => guard(async () => {
+    if (!keys && !confirm(`Clear the default mark of the first subtitle track in ${n} file${n === 1 ? "" : "s"}? Only each file's header is rewritten; video, audio and subtitles are not encoded again.`)) return;
+    await after(await api("/submark/clear", "POST", keys ? { keys } : {}));
+  });
+  const keep = (key) => guard(async () => { await api("/submark/keep", "POST", { keys: [key] }); await after(null); });
+  const plain = sm.items.filter((x) => !x.forced).length;
+  const known = (x) => `${x.tracks} subtitle tracks, ${x.known === "original" ? "the original had none marked" : "may be affected"}${x.forced ? "; the first one is also forced" : ""}`;
+  const when = (ts) => new Date(ts * 1000).toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
+  const rows = sm.items.map((x) => h("tr", {},
+    h("td", { class: "name" }, x.name, h("div", { class: "msg mono", style: "font-size:12px" }, x.folder)),
+    h("td", {}, known(x)),
+    h("td", { class: "mono", style: "font-size:13px;white-space:nowrap" }, when(x.written), h("div", { class: "msg" }, `version ${x.version}`)),
+    h("td", {}, h("div", { class: "actions" },
+      h("button", { need: "operator", class: "small", disabled: sm.tool ? null : "", onclick: clear([x.key]) }, "Clear the mark"),
+      h("button", { need: "operator", class: "quiet small", title: "Take it off this list and leave the file as it is", onclick: keep(x.key) }, "Leave as it is")))));
+  return h("section", { class: "panel block", id: "submark" },
+    h("div", { class: "between" }, h("span", { class: "label" }, `Subtitle default mark · ${sm.items.length}`),
+      h("div", { class: "actions" }, plain ? h("button", { need: "operator", class: "quiet", disabled: sm.tool ? null : "", onclick: clear(null, plain) }, `Clear all ${plain}`) : null)),
+    h("div", { class: "msg issuesintro", style: "padding:0 12px 12px" },
+      "Files converted by version 0.14.0 or older in which the first subtitle track is marked as default and no other is. Those versions set that mark themselves when the original had none, so a player may show the subtitle unasked. Clearing rewrites the file's header only; nothing is encoded again. ",
+      h("details", { class: "more" }, h("summary", {}, "More"), h("p", {}, "A file whose original marked its first subtitle itself looks the same, so an entry says \"may be affected\" unless the original is still in the backup folder to compare with. \"Clear all\" leaves out files whose first subtitle is also forced: clear those one by one if the mark is wrong. \"Leave as it is\" takes a file off this list without changing it. New conversions set every mark as the original has it, so this list is made once and goes away when it is empty.")),
+      sm.tool ? null : h("p", { class: "warnline" }, "mkvpropedit is not installed in this container, so marks cannot be cleared here."),
+      sm.state === "searching" ? h("p", {}, `Looking through converted files: ${sm.checked} of ${sm.of} read so far.`) : null),
+    sm.items.length ? h("div", { class: "scroll" }, h("table", { style: "min-width:820px" },
+      h("thead", {}, h("tr", {}, ["File", "What is known", "Converted", ""].map((t) => h("th", { scope: "col" }, t)))),
+      h("tbody", {}, rows))) : null);
+}
+
 // ---------- issues ----------
 function viewIssues() {
   if (!state.issues) {
     if (!state.issuesLoading) {
       state.issuesLoading = true;
-      api("/issues").then((x) => { state.issues = x; }).catch((e) => toast(e.message)).finally(() => { state.issuesLoading = false; render(); });
+      Promise.all([api("/issues").then((x) => { state.issues = x; }), loadSubmark()]).catch((e) => toast(e.message)).finally(() => { state.issuesLoading = false; render(); });
     }
     return [h("div", { class: "panel empty" }, "Loading…")];
   }
@@ -1174,7 +1211,8 @@ function viewIssues() {
       h("details", { class: "more" }, h("summary", {}, "More"), h("p", {}, "Listed are: an encoder that stopped answering to the quality level, a header that disagrees with what the file decodes to, an encoder or tool error, a stalled step, a whole-file quality miss. A file whose output name already belongs to another file is listed too: that one is yours to settle by renaming one of the two. A damaged file, or a file that simply could not be made smaller, is not listed. An entry leaves the list when it is dismissed or when a later run of the same file finishes."))),
     list.length ? h("div", { class: "scroll" }, h("table", { style: "min-width:820px" },
       h("thead", {}, h("tr", {}, ["File", "Kind", "What happened", "Found", ""].map((t) => h("th", { scope: "col" }, t)))),
-      h("tbody", {}, rows))) : h("div", { class: "empty" }, "Nothing is listed. No file has met a problem that needs a program change."))];
+      h("tbody", {}, rows))) : h("div", { class: "empty" }, "Nothing is listed. No file has met a problem that needs a program change.")),
+    submarkPanel()];
 }
 
 // ---------- library ----------
@@ -1940,18 +1978,6 @@ async function pickFolder(key, current, choose) {
   await show(current || "");
 }
 
-// Which of the two installed layouts this browser shows. Not a setting of the app: each browser keeps its own choice.
-function layoutField() {
-  const go = (e) => {
-    if (e.target.value !== "classic") return;
-    localStorage.setItem(LAYOUT_KEY, "classic");
-    location.href = "/classic/#settings";
-  };
-  return h("div", { class: "field" }, h("div", { class: "lab" }, h("label", { for: "set-layout", class: "label" }, "Layout")),
-    h("select", { id: "set-layout", onchange: go }, h("option", { value: "new", selected: "" }, "New: six tabs"), h("option", { value: "classic" }, "Classic: the layout of version 0.13.2")),
-    h("span", { class: "help" }, "Remembered in this browser only. Classic has a link back at the end of its tab bar and will be removed in a later version. Start, Move to top or bottom and the update notice are in the new layout only."));
-}
-
 // Settings > System, Updates: the switch of the check, what the last check found, and Prepare for update.
 function updatePanel(st, switchGroup) {
   const u = st.update || {}, n = u.notice, p = u.preparing;
@@ -2068,8 +2094,7 @@ function viewSettings() {
         h("span", {}, p.title),
         differ ? h("span", { class: "end" }, h("span", { class: "mk" }, `${differ} changed`)) : null)];
   }));
-  const group = ([title, keys]) => h("section", { class: "panel block" }, h("h2", { class: "label", style: "margin:0" }, title), h("div", { class: "form" }, keys.map(field),
-    title === "Schedule and appearance" ? layoutField() : null));
+  const group = ([title, keys]) => h("section", { class: "panel block" }, h("h2", { class: "label", style: "margin:0" }, title), h("div", { class: "form" }, keys.map(field)));
   let body;
   if (page.id === "users") body = [usersPanel()];
   else if (page.id === "about") body = aboutPanels();
@@ -2742,6 +2767,27 @@ function aboutPanels() {
       h("div", { class: "prose" }, a.changelog ? changelogNodes(a.changelog) : h("p", { class: "msg" }, "The changelog is not part of this installation."))),
   ];
 }
+// Settings > System: the settings as a file, and the logs with their limits.
+function exportPanel() {
+  return h("section", { class: "panel block exports" },
+    h("div", { class: "between" }, h("span", { class: "label" }, "Settings file and logs")),
+    h("div", { class: "export-row", style: "padding-top:12px" },
+      h("span", { class: "msg" }, "Settings: every setting and watch folder, as one JSON file."),
+      h("a", { class: "btn-link", href: "/api/export/settings", download: "" }, "Export settings")),
+    can("admin") ? h("div", { class: "export-row" },
+      h("span", { class: "msg" }, "Import settings: read a settings file exported here. You see every change before anything is applied. Users and passwords are never part of it."),
+      h("button", { class: "quiet", onclick: () => $("#importFile").click() }, "Import settings"),
+      h("input", { id: "importFile", type: "file", accept: "application/json,.json", hidden: "", onchange: guard(importSettings) })) : null,
+    h("div", { need: "admin", class: "export-row" },
+      h("span", { class: "msg" }, "Logs, full: the whole stored log, every finished file in full, the files in work, system details and the settings. A large export comes in parts of about 20 MB, each a complete zip. It contains file names and folder paths from your library."),
+      h("button", { type: "button", class: "quiet", id: "export-logs", disabled: logExport.busy ? "" : null, onclick: () => prepareExport(false) }, logExport.busy === "full" ? "Writing…" : "Export logs")),
+    h("div", { need: "admin", class: "export-row" },
+      h("span", { class: "msg" }, "Logs, redacted: the same export with file and folder names replaced by codes and track titles removed. The same name always gets the same code, so a file can still be followed through the log. Read it before sharing."),
+      h("button", { type: "button", class: "quiet", id: "export-logs-redacted", disabled: logExport.busy ? "" : null, onclick: () => prepareExport(true) }, logExport.busy === "redacted" ? "Writing…" : "Export redacted logs")),
+    exportParts(),
+    logPanel());
+}
+
 // The log export is written on the server first (it can hold a whole library), then downloaded: one zip, or numbered parts.
 const logExport = { busy: "", made: null };
 async function prepareExport(redact) {
@@ -2772,26 +2818,6 @@ function exportParts() {
       many ? "Every part is a complete zip and names its place, so a missing part is noticed. " : "", "Kept for download for one hour."),
     h("div", { class: "partlist" }, made.parts.map((p) => h("a", { class: "btn-link", href: `/api/export/logs/${made.id}/${p.part}`, download: "" },
       many ? `Part ${p.part} of ${p.of} · ${bytes(p.bytes)}` : `Download again · ${bytes(p.bytes)}`))));
-}
-// Settings > System: the settings as a file, and the logs with their limits.
-function exportPanel() {
-  return h("section", { class: "panel block exports" },
-    h("div", { class: "between" }, h("span", { class: "label" }, "Settings file and logs")),
-    h("div", { class: "export-row", style: "padding-top:12px" },
-      h("span", { class: "msg" }, "Settings: every setting and watch folder, as one JSON file."),
-      h("a", { class: "btn-link", href: "/api/export/settings", download: "" }, "Export settings")),
-    can("admin") ? h("div", { class: "export-row" },
-      h("span", { class: "msg" }, "Import settings: read a settings file exported here. You see every change before anything is applied. Users and passwords are never part of it."),
-      h("button", { class: "quiet", onclick: () => $("#importFile").click() }, "Import settings"),
-      h("input", { id: "importFile", type: "file", accept: "application/json,.json", hidden: "", onchange: guard(importSettings) })) : null,
-    h("div", { need: "admin", class: "export-row" },
-      h("span", { class: "msg" }, "Logs, full: the whole stored log, every finished file in full, the files in work, system details and the settings. A large export comes in parts of about 20 MB, each a complete zip. It contains file names and folder paths from your library."),
-      h("button", { type: "button", class: "quiet", id: "export-logs", disabled: logExport.busy ? "" : null, onclick: () => prepareExport(false) }, logExport.busy === "full" ? "Writing…" : "Export logs")),
-    h("div", { need: "admin", class: "export-row" },
-      h("span", { class: "msg" }, "Logs, redacted: the same export with file and folder names replaced by codes and track titles removed. The same name always gets the same code, so a file can still be followed through the log. Read it before sharing."),
-      h("button", { type: "button", class: "quiet", id: "export-logs-redacted", disabled: logExport.busy ? "" : null, onclick: () => prepareExport(true) }, logExport.busy === "redacted" ? "Writing…" : "Export redacted logs")),
-    exportParts(),
-    logPanel());
 }
 
 // ---------- settings import ----------
@@ -3149,7 +3175,8 @@ async function refresh() {
     if (state.view === "queue" && state.chartOpen && state.sysRange !== "2m") state.sysHistory = await api("/system/history?range=" + state.sysRange);   // nothing is fetched for a closed chart
     if (state.view === "tests") state.tests = await api("/tests");
     if (state.view === "library" && state.libraryView !== "watched" && state.browse && state.browse.root && Date.now() - (state.browseAt || 0) >= BROWSE_EVERY) await refreshBrowse();
-    if (state.view === "issues" && state.issues && state.issues.issues.length !== state.status.issues) { state.issues = await api("/issues"); render(); }
+    if (state.view === "issues" && state.issues && state.issues.issues.length + (state.submark ? state.submark.items.length : 0) !== state.status.issues) { state.issues = await api("/issues"); await loadSubmark(); render(); }
+    else if (state.view === "issues" && state.submark && state.submark.state === "searching") { await loadSubmark(); render(); }
     if (state.view === "stats" && Date.now() - state.statsAt > 15000) {  // slow-moving figures: every 15 seconds is enough
       const fresh = await api(statsUrl()), changed = JSON.stringify(fresh) !== JSON.stringify(state.stats);
       state.stats = fresh; state.statsAt = Date.now();

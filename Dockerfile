@@ -2,6 +2,8 @@
 # Two ffmpeg builds are installed:
 #   jellyfin-ffmpeg  encoding and probing. Bundles the NVIDIA, Intel and AMD driver stacks.
 #   BtbN static      quality measurement only (libvmaf), runs on the CPU.
+# MKVToolNix (mkvpropedit) clears a subtitle default mark in place for the one-time list of vc/submark.py;
+# it goes again with that module if nothing else uses it by then.
 FROM python:3.12-slim-bookworm
 
 ARG JELLYFIN_FFMPEG_PACKAGE=jellyfin-ffmpeg8
@@ -14,7 +16,8 @@ RUN set -eux; \
     curl -fsSL https://repo.jellyfin.org/jellyfin_team.gpg.key | gpg --dearmor --yes --output /etc/apt/keyrings/jellyfin.gpg; \
     printf 'Types: deb\nURIs: https://repo.jellyfin.org/debian\nSuites: bookworm\nComponents: main\nArchitectures: amd64\nSigned-By: /etc/apt/keyrings/jellyfin.gpg\n' > /etc/apt/sources.list.d/jellyfin.sources; \
     apt-get update; \
-    apt-get install -y --no-install-recommends "${JELLYFIN_FFMPEG_PACKAGE}"; \
+    apt-get install -y --no-install-recommends "${JELLYFIN_FFMPEG_PACKAGE}" mkvtoolnix; \
+    mkvpropedit --version; \
     mkdir -p /opt/vmaf /tmp/ff; \
     curl -fsSL "${VMAF_FFMPEG_URL}" -o /tmp/ff/ffmpeg.tar.xz; \
     tar -xJf /tmp/ff/ffmpeg.tar.xz -C /tmp/ff --strip-components=1; \

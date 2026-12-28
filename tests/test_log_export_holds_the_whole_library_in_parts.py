@@ -170,6 +170,8 @@ def test_only_admins_prepare_and_download(client):
     assert c.post("/api/users", json={"username": "helper", "password": "temporary pass 1", "role": "operator"}).status_code == 200
     other = TestClient(c.app)
     assert other.post("/api/auth/login", json={"username": "helper", "password": "temporary pass 1"}).status_code == 200
+    assert other.post("/api/auth/password", json={"current": "temporary pass 1", "new": "a real password 2"}).status_code == 200
+    assert other.get("/api/export/settings").status_code == 200, "an operator may export the settings; the logs are for admins"
     assert other.post("/api/export/logs/prepare").status_code == 403 and other.get(f"/api/export/logs/{made['id']}/1").status_code == 403
 
 

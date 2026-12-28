@@ -16,7 +16,7 @@ from pydantic import BaseModel
 import threading
 
 from . import (__version__, about, audio, audiocheck, auth, catalog, classify, compare, config, files, folders, hardware, issues, learn, logexport,
-               locations, log, scanner, storage, telemetry, testbench, testprofile, tools, update)
+               locations, log, scanner, storage, submark, telemetry, testbench, testprofile, tools, update)
 from .db import ACTIVE, FINISHED, NO_BACKUP_ACK, Database
 from .probe import probe
 from .redact import quote
@@ -55,11 +55,13 @@ async def lifespan(app: FastAPI):
     manager = Manager(db)
     manager.player_files = compare.player.files
     manager.start()
+    submark.start(db)   # the one-time search for subtitle default marks (vc/submark.py)
     sampler.start()
     yield
     compare.player.close()
     sampler.stop()
     manager.stop()
+    submark.stop()
     log.log.info("Media Converter stopped")
 
 
@@ -363,7 +365,8 @@ def status():
     """Everything the dashboard polls, in one call."""
     system = sampler.snapshot()
     return {"stats": db.stats(), "ledger": db.ledger_stats(), "ledger_copies": db.ledger_copies(), "gpus": system["gpus"], "system": system, "settings": db.settings(),
-            "issues": db.issue_count(), "locations": locations.listing(db, in_use=_library_in_use), "low_space": manager.low_space, "missing": manager.missing,
+            "issues": db.issue_count() + submark.count(db),   # the one-time subtitle mark list counts in the tab's number (vc/submark.py)
+            "locations": locations.listing(db, in_use=_library_in_use), "low_space": manager.low_space, "missing": manager.missing,
             "no_backup_ack": db.meta(NO_BACKUP_ACK) if config.deletes_originals(db.settings()) else None,
             "active": by_step([db.get_job(i) for i in manager.running_ids()]), "paused": manager.paused_ids(), "time": time.time(),
             "update": _update_state()}
@@ -790,6 +793,38 @@ def issue_dismiss(body: IssueIds, request: Request):
     count = db.dismiss_issues(body.ids)
     log.log.info("Issues dismissed by %s: %d", request.state.user["username"], count)
     return {"dismissed": count}
+
+
+# The one-time list of subtitle default marks (vc/submark.py). To be removed with that module. ---------------
+class MarkFiles(BaseModel):
+    keys: list[str] | None = None
+
+
+@app.get("/api/submark")
+def submark_list():
+    """Converted files whose first subtitle track may carry a default mark the original did not have."""
+    return submark.listing(db)
+
+
+@app.post("/api/submark/clear")
+def submark_clear(body: MarkFiles, request: Request):
+    """Clear the mark in the files with these keys, or in every listed file whose first subtitle is not also forced. Nothing is encoded again."""
+    try:
+        done = submark.clear(db, body.keys)
+    except RuntimeError as exc:
+        raise HTTPException(409, str(exc))
+    log.log.info("Subtitle default mark: %d cleared, %d no longer listed, %d not changed, asked by %s",
+                 done["cleared"], done["gone"], len(done["failed"]), request.state.user["username"])
+    return done
+
+
+@app.post("/api/submark/keep")
+def submark_keep(body: MarkFiles, request: Request):
+    """Take files off the list and leave them as they are."""
+    left = submark.keep(db, body.keys or [])
+    log.log.info("Subtitle default mark: %d file(s) left as they are, asked by %s", left, request.state.user["username"])
+    return {"kept": left}
+# ---------------------------------------------------------------------------------------------------------
 
 
 @app.get("/api/issues/export")
@@ -1433,18 +1468,12 @@ if os.path.isdir(WEB_DIR):
     def index_file():
         return _page()
 
-    # The layout of 0.13.2, kept beside the new one for a while (web/classic). Settings has the switch; the choice is
-    # remembered in the browser. Both pages use the same routes under /api.
+    # The second layout of 0.14.0 ("Classic", under /classic/) is gone. A tab or a bookmark that still points there
+    # lands on the page; the place in the page (after "#") is kept by the browser.
     @app.get("/classic")
-    def classic_redirect():
-        return RedirectResponse("/classic/")
-
     @app.get("/classic/")
-    def classic_index():
-        return _page("classic")
-
     @app.get("/classic/index.html")
-    def classic_index_file():
-        return _page("classic")
+    def classic_is_gone():
+        return RedirectResponse("/")
 
     app.mount("/", StaticFiles(directory=WEB_DIR), name="web")
