@@ -39,6 +39,7 @@ CATEGORIES = (  # first match wins
     ("skipped", "No setting that meets", "Saving below the minimum"),
     ("skipped", "predicted to save", "Saving below the minimum"),
     ("skipped", "the predicted saving is already", "Saving below the minimum"),
+    ("skipped", "The encoded file saves", "Saving below the minimum"),
     ("skipped", "Matroska file", "Cannot be written to Matroska"),
     ("skipped", "not smaller than the source", "Output not smaller than the source"),
     ("failed", "Source file no longer exists", "Source file gone"),

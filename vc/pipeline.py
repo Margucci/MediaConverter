@@ -1351,12 +1351,32 @@ class Pipeline:
         for attempt in range(1, int(s["max_attempts"]) + 1):
             spec = cand.spec
             tried.add((cand.label, float(q)))
+            self.detail.pop("encoded", None)   # the size of an attempt that missed says nothing about the one starting now
             self._take_encode_place(attempt)
             self.report("encoding", 0, f"Encoding with {spec.label}, {cand.label}, q {fmt_q(q)} (attempt {attempt})")
             with self._step("encode", attempt=attempt) as encoded:
                 self._encode_full(info, cand, q, plan)
             took_audio = self._confirm_audio(info, plan)
+            low = self._real_saving(info, attempt, planned)
             self.report("encoding", 1, "Encoded")
+            if low and not self.test:
+                # The output is known to save too little: verifying it would spend minutes on a file that is not kept.
+                took_encode = encoded["seconds"]
+                timing = self.detail.setdefault("timing", {})
+                for key, took in (("encode_seconds", took_encode), ("audio_check_seconds", round(took_audio, 1))):
+                    timing[key] = round(timing.get(key, 0) + took, 1)
+                self.detail["attempts"].append({
+                    "encoder": cand.encoder, "config": cand.label, "q": whole(q), "size": self.detail["encoded"]["size"], "vmaf": None,
+                    "checks": [], "encode_seconds": took_encode, "verify_seconds": 0, "score_seconds": 0,
+                    "audio_check_seconds": round(took_audio, 1), "passes": [], "then": "Not verified: " + low})
+                log.info("Job %d: %s", self.job["id"], low)
+                # Where the audio alone saves enough, the encoded video is what took the saving away: copy the video instead.
+                noted = dict(self.detail["encoded"])
+                others = info.size - self._src_video_bytes - sum(int(a.get("saved_bytes") or 0) for a in plan)
+                if self._copy_instead(info, plan, noted["size"] - others, encoded=True):
+                    return True
+                self.detail["encoded"] = noted   # a copy that was tried and not used has left its own figures here
+                raise Skip(low + "; original kept")
             self._take_verify_place()
             t3 = time.time()
             checks, score, passes = self._verify(info, plan, best, attempt)
@@ -1394,7 +1414,7 @@ class Pipeline:
                 if self.test:
                     self._finish_test(info, out_size, cand, q, score)
                     return True
-                if out_size >= info.size:
+                if out_size >= info.size:   # held before verification already (_real_saving); kept as the last line of defence
                     raise Skip("Output that meets the quality target is not smaller than the source; original kept")
                 self._finalize(info, dest, out_size, cand, q, score)
                 return True
@@ -1414,6 +1434,37 @@ class Pipeline:
                            f"save {saving:.1f}%, below the {s['min_savings_pct']:g}% threshold; original kept")
             cand, q = step["cand"], step["q"]
         return f"{cand.spec.label} did not reach the quality target on the full file"
+
+    def _real_saving(self, info: MediaInfo, attempt: int, planned: float | None = None, copied: bool = False) -> str:
+        """Note the size of the file just written (detail.encoded). "" when it saves enough, otherwise why it does not.
+
+        The minimum saving used to be held against predictions only. A prediction rests on a few samples,
+        and a file whose samples compress better than the rest came out well under it: such an output was
+        verified for minutes and then replaced its original with less saved than the owner's minimum. The
+        size is known the moment the encode ends, so it is held then, before the verification. The pages
+        show this figure instead of the prediction from here on.
+        """
+        out_size, minimum = os.path.getsize(self.temp_out), float(self.s["min_savings_pct"])
+        saving = 100 * (1 - out_size / max(1, info.size))
+        self.detail["encoded"] = {"attempt": attempt, "size": out_size, "saving_pct": round(saving, 1)}
+        if copied:
+            self.detail["encoded"]["video"] = "copied"
+        made = "With the video copied and the audio converted the file" if copied else "The encoded file"
+        if out_size >= info.size:
+            return f"{made} is not smaller than the source ({out_size / 1e6:.1f} MB against {info.size / 1e6:.1f} MB)"
+        if (info.size - out_size) * 100 >= minimum * info.size:   # in whole bytes: 10% of a file is 10%, whatever a division makes of it
+            return ""
+        said = ""
+        if not copied:
+            first = self.detail.get("prediction") or {}
+            predicted = 100 * (1 - planned / max(1, info.size)) if planned else first.get("predicted_saving_pct")
+            if predicted is not None:
+                self.detail["encoded"]["predicted_saving_pct"] = round(predicted, 1)
+                said = f"; {predicted:.1f}% was predicted from the samples"
+        shown = round(saving, 1)
+        if shown >= minimum:   # never rounded up to the threshold it is under
+            shown = ((info.size - out_size) * 1000 // info.size) / 10
+        return f"{made} saves {shown:.1f}%, below the {minimum:g}% threshold ({out_size / 1e6:.1f} MB against {info.size / 1e6:.1f} MB{said})"
 
     def _settings_used(self, cand: Candidate, q: float, attempt: int, predicted_size: int | None, source_size: int) -> dict:
         """The setting of a later attempt that made the output, in the shape of detail.prediction.
@@ -1786,13 +1837,15 @@ class Pipeline:
 
     _src_video_bytes = 0.0
     _copy_tried = False
+    _copy_after_encode = False   # the copy in work was asked for by a finished encode's real size, not by a prediction
 
-    def _copy_instead(self, info: MediaInfo, plan: list[dict], predicted_video: float | None) -> bool:
+    def _copy_instead(self, info: MediaInfo, plan: list[dict], predicted_video: float | None, encoded: bool = False) -> bool:
         """Copy the video and convert only the audio when that is the better output. True when it was verified and placed.
 
         Asked wherever the size of the encoded video is predicted anew: after the search, after further samples
         lowered the setting, before a retry after a quality miss, and when no setting would save enough
-        (`predicted_video` None). The answer is yes when the video's own saving would be under COPY_BELOW of the
+        (`predicted_video` None). Asked once more with the real size (`encoded`) when a finished encode saves
+        less than the minimum. The answer is yes when the video's own saving would be under COPY_BELOW of the
         video while the audio alone reaches the minimum saving. Asked until it was tried once: a copy that
         could not be verified is not tried again.
         """
@@ -1801,7 +1854,7 @@ class Pipeline:
             return False
         if predicted_video is not None and predicted_video <= (1 - COPY_BELOW) * src:
             return False
-        self._copy_tried = True
+        self._copy_tried, self._copy_after_encode = True, encoded
         return self._convert_audio_only(info, plan, None if predicted_video is None else predicted_video / src)
 
     def _convert_audio_only(self, info: MediaInfo, plan: list[dict], grown: float | None) -> bool:
@@ -1817,6 +1870,7 @@ class Pipeline:
         dest = self._destination()
         self.temp_out = self._temp_path(dest)
         predicted = ("no setting that meets the quality target makes the video small enough" if grown is None else
+                     f"the encoded video came out {grown:.2f} times its size" if self._copy_after_encode else
                      f"the video was predicted to come out {grown:.2f} times its size at the quality target")
         log.info("Job %d: %s, and the audio alone saves enough: copying the video, converting the audio, writing to %s",
                  self.job["id"], predicted, quote(dest))
@@ -1845,7 +1899,19 @@ class Pipeline:
                 run_ffmpeg(cmd, duration=info.duration, on_progress=self._stage_progress, cancel=self.cancel,
                            frames=info.frames or 0, rate=info.fps or 0.0)
             took_audio = self._confirm_audio(info, plan)
+            low = self._real_saving(info, 1, copied=True)
             self.report("encoding", 1, "Copied")
+            if low:
+                # Not worth its verification. The file is judged as it would have been without this path.
+                log.info("Job %d: %s; the copy is not used", self.job["id"], low)
+                timing = self.detail.setdefault("timing", {})
+                for key, took in (("encode_seconds", copied["seconds"]), ("audio_check_seconds", round(took_audio, 1))):
+                    timing[key] = round(timing.get(key, 0) + took, 1)
+                self.detail["video_copy"] = {"used": False, "why": low, "checks": []}
+                self.detail.pop("encoded", None)
+                os.remove(self.temp_out)
+                self._audio_rows = [r for r in self._audio_rows if "kept" in r["detail"]]
+                return False
             self._take_verify_place()
             began = time.time()
             self.report("verifying", 0, "Verifying output: every video packet against the source")
@@ -1904,7 +1970,9 @@ class Pipeline:
             timing[key] = round(timing.get(key, 0) + took, 1)
         self.detail["checks"] = checks
         self.detail["video_copy"] = {"used": True, "predicted_growth": None if grown is None else round(grown, 3), "why": predicted}
-        if out_size >= info.size:
+        if self._copy_after_encode:
+            self.detail["video_copy"]["after_encode"] = True
+        if out_size >= info.size:   # held before the verification already (_real_saving); kept as the last line of defence
             raise Skip("With the video copied and the audio converted the output is not smaller than the source; original kept")
         self.report("finalizing", 0, "Moving output into place")
         self._place(info.path, dest)
