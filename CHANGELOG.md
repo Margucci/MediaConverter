@@ -3,6 +3,45 @@
 All notable changes are recorded here. Versions follow [Semantic Versioning](https://semver.org/).
 The version number lives in the `VERSION` file and is shown in the web UI under About and Settings.
 
+## [0.15.2] - 2026-12-28
+
+### Highlights
+- **The minimum saving is held against the encoded file, not only against the prediction.** The
+  predicted saving rests on a few short samples, and a file whose samples compress better than the rest
+  comes out larger than predicted. Such a file was verified for minutes and then replaced its original
+  with less saved than the minimum. The size is now read the moment the encode ends: a file that saves
+  less than the minimum is not verified, and the original is kept with both figures in the reason.
+- **A file in work shows what it really saves.** From the end of its encode the card says "real
+  saving" in place of "predicted saving", also through the whole verification.
+
+### Upgrade notes
+- More files can end as kept with the reason "The encoded file saves N%, below the M% threshold": those
+  whose encode came out under the minimum saving although the samples predicted enough. Their encode
+  time is spent, their verification is not. The History filter lists them under "Saving below the
+  minimum". Lower "Minimum saving" in Settings > Savings and audio to convert such files.
+- An encode that is not smaller than its source is no longer verified before the original is kept. Its
+  reason now reads "The encoded file is not smaller than the source".
+- A job's details hold a new entry `encoded` (attempt, size, saving), and an encode attempt that was
+  not verified has no score, no checks and a line that says why. A log export carries both.
+
+### Added
+- The details of a file show "Encoded size" with its saving beside the predicted size and saving.
+
+### Changed
+- The size of the encoded file is held against "Minimum saving" right after the encode and before the
+  verification, on every attempt. A Test bench job runs to its end as before.
+- Where such an encode saves too little while the converted audio alone saves enough, the video is
+  copied and only the audio converted, as it already was when the prediction said so.
+- A video copy is held to the same minimum before its own verification. A copy that saves less is not
+  used, and the file is judged as it would have been without the copy.
+- Settings: the note under "Minimum saving" says that it applies to the prediction and to the encoded
+  file.
+
+### Fixed
+- A file predicted to save more than the minimum and encoded to less replaced its original (seen: a
+  prediction about twice the real saving, with the minimum between the two).
+- The card of a file being verified showed the predicted saving although the real one was known.
+
 ## [0.15.1] - 2026-12-28
 
 ### Highlights

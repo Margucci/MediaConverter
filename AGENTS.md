@@ -220,6 +220,11 @@ Release checklist:
 - `detail.prediction` is the search's first choice and is never rewritten by a retry: analyses compare it
   with the result. The setting of a later attempt that made the output is `detail.used`
   (`Pipeline._settings_used`); the page shows that one under "Chosen settings".
+- The minimum saving is held twice: against the prediction before the encode, and against the encoded
+  file's real size when the encode ends (`Pipeline._real_saving`), before the verification. Any new
+  path that writes an output a conversion may keep (as the video copy does) calls it before verifying
+  and before placing. It notes `detail.encoded`, which the pages show in place of the prediction and
+  which `api.summary` must keep carrying. `detail.prediction` is still never rewritten.
 - `locations.listing` writes each fixed role's reason for a person ("Can't be changed: ...", what locks
   it, what unlocks it). The page shows it as it is, and a refused change answers with the same text.
 - A stream copy made only to list or to check packets must not let ffmpeg make up decode times for the
