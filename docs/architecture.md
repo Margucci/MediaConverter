@@ -68,6 +68,12 @@ step. One process. Port 7645. Everything the program keeps is under the data fol
    (`quality.lowest_moments`). A quality miss retries: a configuration already
    measured on the samples that covers the miss, or a step of miss divided by the file's own slope,
    whichever predicts the smaller file; the minimum saving is checked again first.
+   Since 0.15.2 the encoded file's real size is held against the minimum saving before any of this
+   (`Pipeline._real_saving`, called when the encode ends, on every attempt and for a video copy): an
+   output that saves too little is not verified. The size is noted in `detail.encoded` (attempt, size,
+   saving, and the prediction it missed), which the pages show in place of the prediction. Where the
+   converted audio alone saves enough, `_copy_instead` is asked once more with the real size. A Test
+   bench job is never stopped by it.
 8. **Finalize**: only a verified, smaller output is moved into place. Otherwise the original stays.
 
 A test job (Test bench) runs steps 1 to 5, or all of them at full depth, and never writes to the library.

@@ -12,6 +12,9 @@ Nothing is queued. New requests go here with the date; nothing is built until th
 From 0.15.0, on the owner's server:
 - The three files that failed or were kept for a track mark or for a video the copy would have saved:
   a Retry of each, and what History then says.
+- From 0.15.2: how many files end as "The encoded file saves N%, below the M% threshold", how far each
+  prediction was from the real size, and the encode time spent on them. If they are many, the
+  prediction is what to improve (more or longer samples for files that vary), not the check.
 - From 0.15.1: whether the log shows any line "Slow answer" while films are in work, and for which
   route. None is expected; a line names the request that still holds up the pages.
 - From 0.15.1: the pages through the owner's tunnel (clicks, the chart, the tabs), and the Queue page's

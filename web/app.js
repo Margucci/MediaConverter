@@ -186,6 +186,11 @@ function conversion(job, settings) {
   const target = codecName(job.options.codec || (settings && settings.codec) || "hevc");
   return src ? `${codecName(src.codec)} → ${target} 10-bit` : `→ ${target} 10-bit`;
 }
+// The saving under a file in work: the real one once its encode has ended (detail.encoded), the samples' prediction before that.
+function savingText(d) {
+  if (d.encoded && typeof d.encoded.saving_pct === "number") return `real saving ${d.encoded.saving_pct}%`;
+  return d.prediction ? `predicted saving ${d.prediction.predicted_saving_pct}%` : null;
+}
 function qualityText(job) {
   const d = job.detail;
   if (job.kind === "check") return "";
@@ -271,7 +276,7 @@ function programPanel(job, n, settings, paused) {
   // Under the bar: where the step is in the file and the time left, then what is happening with speed and predicted saving.
   const position = positionText(job, src.duration);
   const figures = [paused ? null : live.fps ? `${Math.round(live.fps)} fps` : null,
-    d.prediction ? `predicted saving ${d.prediction.predicted_saving_pct}%` : null].filter(Boolean);
+    savingText(d)].filter(Boolean);
   const note = [job.message, ...figures].filter(Boolean).join(" · ");
   const buttons = (small) => [
     paused
@@ -1077,7 +1082,9 @@ const showJob = guard(async (id) => {
   }
   const stepNote = d.quality_step ? `steps of ${d.quality_step.step}: ${d.quality_step.test}` : "";
   const limitNote = d.rate_limit ? (d.rate_limit.measuring ? `${d.rate_limit.max_mbps} Mb/s, level chosen by the encoder (Test bench: high enough not to interfere)` : `${d.rate_limit.max_mbps} Mb/s, HEVC level ${d.rate_limit.level}`) : "";
-  if (d.video_copy && d.video_copy.used) parts.push(h("h3", {}, "Settings used"), h("div", { class: "msg" }, "The video was copied as it is and only the audio converted: encoding the video again was predicted to make it no smaller, while the audio saved enough on its own."));
+  if (d.video_copy && d.video_copy.used) parts.push(h("h3", {}, "Settings used"), h("div", { class: "msg" }, d.video_copy.after_encode
+    ? "The video was copied as it is and only the audio converted: the encoded video came out too large for the file to save enough, while the audio saved enough on its own."
+    : "The video was copied as it is and only the audio converted: encoding the video again was predicted to make it no smaller, while the audio saved enough on its own."));
   else if (d.prediction) {
     // The settings that made the output. When a later attempt made it, these are that attempt's, and the search's first choice is named below them.
     const first = d.prediction, used = settingsUsed(job) || first;
@@ -1085,6 +1092,7 @@ const showJob = guard(async (id) => {
     parts.push(h("h3", {}, "Settings used"), kv([["Encoder", used.encoder || first.encoder], ["Configuration", used.config],
       ["Quality parameter", used === first ? first.q : `${used.q} (attempt ${used.attempt})`], ["Stated bitrate maximum", limitNote],
       ["Sample VMAF", used.sample_vmaf], ["Sample 1% low", used.sample_p1], ["Predicted size", size(used)], ["Predicted saving", saving(used)],
+      ["Encoded size", d.encoded && !(d.video_copy && d.video_copy.used) ? `${bytes(d.encoded.size)} (${d.encoded.saving_pct}% smaller than the source${d.encoded.attempt > 1 ? `, attempt ${d.encoded.attempt}` : ""})` : ""],
       ["Bitrate needed", d.bitrate_need ? `average ${d.bitrate_need.avg_mbps} Mb/s, highest second ${d.bitrate_need.peak_mbps} Mb/s (${d.bitrate_need.from})` : ""]]));
     if (used !== first) parts.push(h("div", { class: "msg", id: "first-choice" },
       `The search's first choice was ${first.config} at q ${first.q} (sample VMAF ${first.sample_vmaf}, 1% low ${first.sample_p1}, predicted ${size(first)}, ${saving(first)} saving). `
@@ -1173,7 +1181,7 @@ const showJob = guard(async (id) => {
     if (last.bitrate && last.bitrate.avg_mbps) fold("Output bitrate", `average ${last.bitrate.avg_mbps} Mb/s`, [kv([["Video, average", `${last.bitrate.avg_mbps} Mb/s`], ["Video, highest second", `${last.bitrate.peak_mbps} Mb/s`], ["Stated maximum", limitNote]])]);
   }
   if (d.attempts && d.attempts.length > 1) fold("Encode attempts", `${d.attempts.length} attempts`, [h("div", { class: "checks one" }, d.attempts.map((a, i) => h("div", { class: i === d.attempts.length - 1 && job.status === "done" ? "ok" : "no" },
-    `${a.config}, q ${a.q}: ${bytes(a.size)}${a.vmaf ? `, VMAF ${a.vmaf.mean} / 1% low ${a.vmaf.p1}` : ""}${a.encode_seconds ? `, encode ${secs(a.encode_seconds)}, verification ${secs(a.verify_seconds)}` : ""}${a.then ? `. ${a.then}` : ""}`)))]);
+    `${a.config}, q ${a.q}: ${bytes(a.size)}${a.vmaf ? `, VMAF ${a.vmaf.mean} / 1% low ${a.vmaf.p1}` : ""}${a.encode_seconds ? `, encode ${secs(a.encode_seconds)}${a.verify_seconds ? `, verification ${secs(a.verify_seconds)}` : ""}` : ""}${a.then ? `. ${a.then}` : ""}`)))]);
   if (d.error_output) fold("Encoder output", "what the encoder printed", [h("pre", {}, d.error_output)], job.status === "failed");
   if (folds.length) {
     const allOpen = () => localStorage.getItem("vc-details-open") === "1";
@@ -1680,7 +1688,7 @@ const SETTING_FIELDS = [
     ["search_depth", "Search depth", "select", [["fast", "Fast"], ["balanced", "Balanced"], ["extended", "Extended"], ["thorough", "Thorough"]], "More configurations (B-frames, AQ) and samples take longer and usually find a smaller file. Counts are for the encoder in use."],
     ["learned_start", "Start the quality search where similar earlier files ended", "checkbox", null, ""],
     ["nvenc_preset", "NVIDIA encoder preset", "select", [["p5", "p5: fastest (default)"], ["p7", "p7: smallest files"]], "Speed against size on NVIDIA cards; quality is held to the same target and the same checks either way. Measured on an RTX 3050: p5 encoded a 1080p episode 1.7 times as fast as p7 at practically the same size and quality; across samples of 11 files p5 came out about 2% larger and p6 about 0.5%. Not used by other encoders."],
-    ["min_savings_pct", "Minimum saving (%)", "number", null, "Files predicted to save less than this are left untouched."],
+    ["min_savings_pct", "Minimum saving (%)", "number", null, "Files that would save less than this are left untouched. Held against the prediction from the samples, and again against the encoded file before it is verified."],
     ["verify_subsample", "Verification coverage", "select", [[0, "Automatic: by the file's length"], [1, "Full: every frame"]], "Automatic scores every frame of a file under 10 minutes. A longer file is first scored at the widest spacing (every 12th, 6th or 3rd frame) that still scores 10,000 frames; a result within 0.3 of a limit is scored again at every 3rd frame, and one within 0.2 of a limit at every frame. Full scores every frame of every file, which takes several times as long on a film. Frame count and structural checks always cover the whole file."],
     ["max_attempts", "Encode attempts per file", "number", null, "After a whole file misses the target, the next attempt is sized to the miss: a setting already measured on the samples that covers it, or a step worked out from the file's own samples. A retry is skipped when it is predicted to save less than the minimum."],
     ["damaged_sources", "Sources with damaged data", "select", [["keep", "Keep the original and report it"], ["convert", "Convert anyway"]], "While a file is encoded the decoder reports damaged picture or sound data. Converting such a file encodes the damage into the new file for good, so by default the original is kept and listed for replacement. GPU decoding does not report damage; use a thorough health check from the Library for that."],
@@ -1730,7 +1738,7 @@ const SHORT = {
   vmaf_target: ["Average quality to reach. 96 looks the same as the source to most viewers."],
   search_depth: ["Deeper takes longer and usually finds a smaller file."],
   verify_subsample: ["How many frames of the finished file are scored."],
-  min_savings_pct: ["Files predicted to save less are left untouched."],
+  min_savings_pct: ["Files that save less are left untouched: by prediction, and again by the encoded file's real size."],
   audio_mode: ["Automatic re-encodes lossless tracks only when it saves enough."],
   cpu_limit_pct: ["Share of the server's threads for video work. 100 means no limit."],
   concurrency: ["Searches run ahead of the one encode and one verification."],

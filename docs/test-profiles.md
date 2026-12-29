@@ -114,7 +114,8 @@ Files that a test cannot use (HDR, interlaced, under 20 seconds and so on) are l
   file whose saving is below the minimum or whose output is not smaller than the source. Such an
   output is kept as well and marked: `detail.result.a_conversion_would_have` says
   "skipped this file: the saving is below the N% minimum" or "kept the original: the output is not
-  smaller than the source". The minimum is `min_savings_pct` of the test's own settings. Files the
+  smaller than the source". The minimum is `min_savings_pct` of the test's own settings. A conversion
+  holds the encoded file against that minimum before its verification (0.15.2); a test never does. Files the
   settings skip for another reason (HDR, interlaced, under 20 seconds and so on) are left out at the
   preview, as for any profile. A file this app converted before is
   not left out of a test.

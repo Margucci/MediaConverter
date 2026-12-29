@@ -73,7 +73,9 @@ def test_a_card_is_two_lines_and_the_side_panel_has_no_space_recovered():
     assert card.count('h("div", { class: "line" }') == 1 and card.count('h("div", { class: "line2" }') == 1
     for gone in ('"Target"', "VMAF ${settings.vmaf_target}", 'class: "stats"'):
         assert gone not in card
-    assert "predicted saving ${d.prediction.predicted_saving_pct}%" in card and '"Pause")' in card and '"Cancel")' in card and '"Details")' in card
+    # Since 0.15.2 the card's saving comes from savingText: the prediction until the encode has ended, then the real saving.
+    assert "savingText(d)" in card and "predicted saving ${d.prediction.predicted_saving_pct}%" in part("function savingText(d) {", "function qualityText(job) {")
+    assert '"Pause")' in card and '"Cancel")' in card and '"Details")' in card
     assert ".strip .stage:not(.now){display:none}" in STYLE, "a phone shows only the current step"
     side = part("function sidePanel(st) {", "// History's table.")
     assert "Space recovered" not in side and "saved_bytes" not in side

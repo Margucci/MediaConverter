@@ -360,7 +360,7 @@ def summary(job: dict) -> dict:
     and a list that does not know it is waiting shows that step as if it were running.
     """
     d = job["detail"]
-    slim = {k: d[k] for k in ("source", "content", "prediction", "result", "live", "audio_offer", "timing", "test", "health",
+    slim = {k: d[k] for k in ("source", "content", "prediction", "encoded", "result", "live", "audio_offer", "timing", "test", "health",
                               "warnings", "needs_program_change", "waiting", "waiting_attempt", "restored") if k in d}
     if "prediction" not in d and "result" not in d and job["status"] in FINISHED:
         # A file that was kept before any setting was chosen: the best score its samples reached, where any were scored.

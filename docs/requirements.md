@@ -212,6 +212,11 @@ Decided after a run in which the encoder was idle for a third of the time while 
 - The pages must stay usable while files are in work, also through a tunnel (0.15.1): a click shows at
   once.
 - The one-time subtitle mark list was removed in 0.15.1, as planned, after the owner had cleared it.
+- The minimum saving applies to the file that was really made, not only to the prediction (0.15.2, the
+  owner's word after a file predicted well above the minimum replaced its original at less): the
+  encoded file's size is checked right after the encode, and the original is kept when it saves less.
+  The encode time of such a file is spent; its verification is not. A file in work shows the real
+  saving as soon as it is known.
 - Old MPEG-4 files: an entry that holds no picture is not a missing picture (0.15.0, the owner's yes).
 - A waiting file can be started on its own while the queue is paused, and moved to the top or the
   bottom of the queue (0.14.0, the owner's requests), for conversions and health checks.

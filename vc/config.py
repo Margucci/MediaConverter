@@ -22,7 +22,7 @@ DEFAULTS: dict = {
     "sample_seconds": 6,
     "nvenc_preset": "p5",            # p5 | p7: speed against size on NVIDIA. p5 encodes 1.7 times as fast as p7 for about 2% more size (docs/tuning.md)
     "damaged_sources": "keep",       # keep | convert: what to do when the source's own data is damaged
-    "min_savings_pct": 10.0,         # skip files whose predicted saving is below this
+    "min_savings_pct": 10.0,         # keep the original when the predicted or the encoded file's real saving is below this
     "verify_subsample": 0,           # frames the full-file check scores: 0 = automatic (by the file's length), 1 = every frame
     "max_attempts": 3,               # full encodes per file before giving up
     "output_mode": "directory",      # directory | replace
