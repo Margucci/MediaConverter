@@ -1035,6 +1035,8 @@ def browse(path: str = ""):
         k = known.get(e["path"], {})
         traits = k.get("traits") or {}
         e["status"] = "waiting" if k.get("waiting") else k["outcome"] if k.get("outcome") in catalog.STATES else "new"
+        # A file kept for a good reason is shown in green, any other kept file as a warning (learn.KEPT_AS_INTENDED).
+        e["kept_ok"] = e["status"] == "kept" and learn.kept_as_intended(learn.categorize("skipped", k.get("reason") or ""))
         e["codec"], e["resolution"] = traits.get("codec", ""), traits.get("resolution", "")
     # The watch folders, so the folder view can mark a watched folder and offer to stop watching it.
     watches = [{k: w[k] for k in ("id", "path", "interval_minutes", "enabled")} for w in db.watches()]

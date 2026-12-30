@@ -9,6 +9,16 @@ Nothing is queued. New requests go here with the date; nothing is built until th
 
 ## Next data to collect
 
+From 0.17.0, on the owner's server:
+- A turned clip (a phone video held sideways) converted on the GPU: that its details name the turn, that
+  the log says it is decoded into memory, that the row "rotation" passes, and that it plays upright. No
+  turned file has been converted on a GPU with this version.
+- Whether any file converted by 0.8.0 to 0.16.0 plays sideways (see the changelog's upgrade notes), and
+  whether the repair by a copy with the mark set works on it.
+- The colours on real entries: green and yellow "Kept original" in History, and the bars of "Why files
+  were kept or failed".
+- The volume slider on the owner's browsers and devices, and a kept HDR original in the player.
+
 From 0.16.0, on the owner's server:
 - "Back up now" on the real database: the time it takes and the file's size, shown on the page; the
   "Before update" backup in the list after the first start; the daily backup after a night.
@@ -150,6 +160,11 @@ The owner runs the Test bench on their server and exports the results (tests and
 
 ## Open questions
 
+- A turned video: only quarter and half turns are tested. A display matrix that flips the picture, or
+  turns it by another angle, takes the same path through memory, where ffmpeg applies it; the check
+  "resolution" then compares with the stored size, which is right for those. Not seen on a real file.
+- Files converted by 0.8.0 to 0.16.0 cannot be checked for a lost turn afterwards by the app: where the
+  original was replaced, nothing records how it was shown. The changelog says how to repair one by hand.
 - A trimmed MP4 or MOV, the sound: the copied sound keeps the packets stored before the cut, so the
   output starts with that sound, the picture starts as much later, and the output runs longer than the
   original plays. Up to half a second the check "duration" allows it; beyond, it fails and the original

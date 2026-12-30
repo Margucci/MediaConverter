@@ -113,7 +113,7 @@ td.name{font:13px "IBM Plex Mono",monospace;color:var(--strong);overflow-wrap:an
 tr.click{cursor:pointer}
 tr.click:hover td{background:var(--idle)}
 .st{font-weight:700;letter-spacing:.5px;text-transform:uppercase;font-size:13px;white-space:nowrap}
-.st.run{color:var(--accent)}.st.ok{color:var(--ok)}.st.bad{color:var(--bad)}.st.wait{color:var(--sec);font-weight:600}.st.skip{color:var(--warn)}
+.st.run{color:var(--accent)}.st.ok{color:var(--ok)}.st.bad{color:var(--bad)}.st.wait{color:var(--sec);font-weight:600}.st.skip{color:var(--warn)}.st.kept{color:var(--ok)}
 button,.btn{min-height:44px;padding:0 18px;background:transparent;border:2px solid var(--accent);color:var(--accent);font:700 13px "IBM Plex Sans",sans-serif;letter-spacing:.6px;text-transform:uppercase;border-radius:2px;cursor:pointer}
 button:hover{border-color:var(--accent-hover);color:var(--accent-hover)}
 button.solid{background:var(--accent);color:var(--on-accent)}
@@ -307,6 +307,7 @@ details.fold[open]{padding-bottom:12px}
 .cmpmark{position:absolute;top:0;transform:translateX(-50%);min-height:0;height:22px;min-width:22px;padding:0 5px;border:0;border-radius:2px;background:var(--warn);color:var(--panel);font:700 12px "IBM Plex Mono",monospace;letter-spacing:0}
 .cmpmark::after{content:"";position:absolute;left:50%;top:22px;height:12px;border-left:2px dotted var(--warn)}
 .cmpmark:hover{color:var(--panel);filter:brightness(1.12)}
+.cmpvolume{width:110px;margin:0 0 0 4px;accent-color:var(--accent);cursor:pointer}.cmpvolume:disabled{opacity:.4;cursor:default}
 .cmpseek{-webkit-appearance:none;appearance:none;display:block;width:100%;height:18px;margin:0;background:transparent;cursor:pointer;--at:0%}
 .cmpseek::-webkit-slider-runnable-track{height:6px;border-radius:3px;background:linear-gradient(90deg,var(--accent) var(--at),var(--line) var(--at))}
 .cmpseek::-moz-range-track{height:6px;border-radius:3px;background:var(--line)}
@@ -403,7 +404,7 @@ details.fold[open]{padding-bottom:12px}
 .fname{all:unset;box-sizing:border-box;cursor:pointer;color:var(--strong);overflow-wrap:anywhere}
 .fname:hover,tr.sel .fname{color:var(--accent)}
 .fdir{font-size:12px;color:var(--sec);overflow-wrap:anywhere}
-.fstate{font-weight:600;color:var(--strong)}.fstate.converted{color:var(--ok)}.fstate.failed,.fstate.damaged,.fstate.unreadable{color:var(--bad)}.fstate.new,.fstate.waiting{color:var(--sec)}
+.fstate{font-weight:600;color:var(--strong)}.fstate.converted{color:var(--ok)}.fstate.failed,.fstate.damaged,.fstate.unreadable{color:var(--bad)}.fstate.new,.fstate.waiting{color:var(--sec)}.fstate.kept{color:var(--warn)}.fstate.kept.good{color:var(--ok)}
 .fpanel{position:sticky;top:12px;max-height:calc(100vh - 24px);overflow:auto;padding:0;min-width:0}
 /* No padding on the scrolling box itself: a header that sticks is held inside the padding, and would then cover the first line below it. */
 .fpanel>*{margin-left:20px;margin-right:20px}
@@ -428,7 +429,8 @@ details.fold[open]{padding-bottom:12px}
   .ftable{max-height:none}
   .fpanel{overflow-x:hidden}
 }
-.warnline{color:var(--bad);font-weight:600;margin:10px 0}
+/* A step that deletes for good: red on purpose, and its own class so that it cannot recolour a warning. */
+.dangerline{color:var(--bad);font-size:13px;font-weight:600;margin:10px 0}
 
 /* A standing warning above a page: stays while its cause does */
 .notice{padding:10px 14px;border:1px solid currentColor;border-radius:6px;background:var(--panel);line-height:1.5;text-transform:none;letter-spacing:0;font-weight:400;font-size:14px;white-space:normal}
@@ -514,7 +516,7 @@ main .libviews a.on:not(.btn-link),.libviews a.on{background:var(--accent);borde
 .fig b{font-weight:400;font-size:17px;color:var(--strong);overflow-wrap:anywhere}
 .fig b.ok{color:var(--ok)}
 .reason{margin-top:14px;padding:12px 14px;border:1px solid var(--border);border-left:4px solid var(--warn);border-radius:2px;color:var(--strong);overflow-wrap:anywhere}
-.reason.bad{border-left-color:var(--bad)}
+.reason.bad{border-left-color:var(--bad)}.reason.good{border-left-color:var(--ok)}
 .reason .label{display:block;margin-bottom:4px}
 .outpath{margin-top:8px}
 .dtech{margin-top:20px;padding-bottom:8px}

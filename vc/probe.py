@@ -64,8 +64,14 @@ class MediaInfo:
     v_index: int = -1
     codec: str = ""
     profile: str = ""
-    width: int = 0
+    width: int = 0                       # as shown: a picture stored on its side has these two swapped (see turn)
     height: int = 0
+    # The stream's display matrix: how a player must turn the stored picture. ffmpeg applies it by itself
+    # to frames in memory and then drops it; frames that stay on the GPU are never turned (see turn).
+    rotation: int = 0                    # degrees, 0 to 359; 0 with display_matrix set is a flip or no change
+    display_matrix: bool = False
+    stored_width: int = 0                # the picture as stored, before the turn
+    stored_height: int = 0
     pix_fmt: str = ""
     bit_depth: int = 8
     fps: float = 0.0
@@ -132,6 +138,34 @@ def _tag(tags: dict, *names: str) -> str:
     return ""
 
 
+def turn(info: "MediaInfo", stream: dict) -> None:
+    """Record a video stream's display matrix, and state the picture size as it is shown.
+
+    A phone clip is often stored on its side with a mark that tells the player to turn it. ffmpeg turns
+    such pictures by itself wherever frames pass through memory (and the output then carries no mark),
+    so the size every later step meets is the shown one: quarter turns swap width and height, exactly
+    as ffmpeg does (within one degree of 90 or 270). Other angles and flips keep the stored size.
+    """
+    angle = None
+    for sd in stream.get("side_data_list", []):
+        if "rotation" in sd or "display matrix" in str(sd.get("side_data_type", "")).lower():
+            info.display_matrix = True
+            try:
+                angle = float(sd.get("rotation") or 0)
+            except (TypeError, ValueError):
+                angle = 0.0
+    if angle is None:
+        said = _tag(stream.get("tags", {}), "rotate")     # how older builds of ffprobe report it
+        if said:
+            info.display_matrix = True
+            angle = -float(_int(said))
+    if angle is None:
+        return
+    info.rotation = int(round(angle)) % 360
+    if abs(angle % 180 - 90) < 1.0:
+        info.width, info.height = info.height, info.width
+
+
 def _language(tags: dict) -> str:
     """Track language, with "undetermined" read as none: MP4 writes "und" where Matroska writes nothing."""
     value = _tag(tags, "language")
@@ -169,6 +203,8 @@ def probe(path: str) -> MediaInfo:
             info.codec = s.get("codec_name", "")
             info.profile = s.get("profile", "")
             info.width, info.height = _int(s.get("width")), _int(s.get("height"))
+            info.stored_width, info.stored_height = info.width, info.height
+            turn(info, s)
             info.pix_fmt = s.get("pix_fmt", "")
             info.bit_depth = _int(s.get("bits_per_raw_sample")) or (10 if "10" in info.pix_fmt else 12 if "12" in info.pix_fmt else 8)
             info.fps = _rate(s.get("avg_frame_rate")) or _rate(s.get("r_frame_rate"))

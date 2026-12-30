@@ -206,3 +206,21 @@ def colour_labels(path, kind, seconds=24, size="320x240", crf=8):
     subprocess.run([FFMPEG, "-v", "error", "-y", "-r", "30", "-i", raw, "-c", "copy", *header, str(path)], check=True)
     os.remove(raw)
     return str(path)
+
+
+def turned(path, degrees, seconds=24, size="240x320", crf=10):
+    """An MP4 whose pictures are stored upright in `size` and marked to be shown turned by `degrees` (0: no mark).
+
+    This is how a phone stores a clip held sideways: the picture data is not turned, a display matrix in
+    the header tells the player to do it. The picture has no symmetry, so a turn cannot be missed.
+    """
+    import os
+    plain = str(path) + ".plain.mp4"
+    subprocess.run([FFMPEG, "-v", "error", "-y", "-f", "lavfi", "-i", f"testsrc2=s={size}:r=30:d={seconds}", "-pix_fmt", "yuv420p",
+                    "-c:v", "libx264", "-preset", "fast", "-crf", str(crf), plain], check=True)
+    if degrees:
+        subprocess.run([FFMPEG, "-v", "error", "-y", "-display_rotation", str(degrees), "-i", plain, "-c", "copy", str(path)], check=True)
+        os.remove(plain)
+    else:
+        os.replace(plain, str(path))
+    return str(path)

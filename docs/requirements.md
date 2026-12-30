@@ -233,6 +233,17 @@ Decided after a run in which the encoder was idle for a third of the time while 
 - History shows the date and time of every entry in the list and in the details (0.16.0, the owner's wish).
 - Where the original of a conversion is gone, the converted file can still be played by itself: the
   button reads "View video" (0.16.0, the owner's wish).
+- A video stored turned (on its side or upside down, with a mark for the player) is converted to a file
+  that is shown the same way, and a check holds that (0.17.0, after one file of the owner's failed on it
+  and the fault behind it was found: a turned file could be saved unturned).
+- Good is green, a warning is yellow, an error is red, for every status on every page. An original kept
+  for a good reason is a green square, never a check mark: the check mark is for conversions that saved
+  space. HDR left untouched counts as good. A warning has the same colour in a list and in the details.
+  The Statistics rings keep their own colours (0.17.0, the owner's wishes and choice).
+- The player has a volume control (0.17.0, the owner's wish).
+- A kept original can be played from its details, like a converted file (0.17.0, the owner's wish).
+- The warning "Frame count or rate mismatch" is left out where the pictures a file hides itself explain
+  the whole difference (0.17.0, the owner's yes).
 - Pictures a trimmed clip stores before its cut and hides are not lost pictures; real losses still
   fail (0.16.0, the owner's wish after one file failed there). The sound stored before the cut stays
   in the output for now (the owner's choice); see docs/backlog.md.

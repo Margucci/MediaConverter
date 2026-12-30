@@ -410,12 +410,30 @@ def named_reason(stderr: str | None, otherwise: str, paths: tuple = ()) -> str:
     return said[:300]
 
 
+def shown_alike(info: MediaInfo, out: MediaInfo, copied: bool) -> tuple[bool, str]:
+    """Whether the output is shown turned the same way as a source that is stored turned (check "rotation").
+
+    An encode gets the pictures already turned upright, so its file must state no turn of its own: one
+    more would turn them twice. A copied video stream holds the stored pictures, so it must state the
+    source's turn. The size as shown is held by the check "resolution".
+    """
+    turned = f"{out.rotation} degrees" if out.display_matrix else "none"
+    if copied:
+        ok = (out.display_matrix, out.rotation) == (info.display_matrix, info.rotation)
+        return ok, f"{turned} stated, as in the source" if ok else f"{turned} stated, the source states {info.rotation} degrees"
+    if out.display_matrix:
+        return False, f"{turned} stated, though the pictures were already turned upright ({info.rotation} degrees in the source)"
+    return True, f"none stated: the source's {info.rotation} degrees are applied to the pictures, stored {out.width}x{out.height}"
+
+
 def source_facts(info: MediaInfo) -> dict:
     return {
         "codec": info.codec, "width": info.width, "height": info.height, "bit_depth": info.bit_depth,
         "fps": round(info.fps, 3), "duration": round(info.duration, 2), "video_bitrate": info.video_bitrate,
         "hdr": info.hdr, "encoder_tag": info.video_encoder, "audio_tracks": len(info.audio), "subtitle_tracks": len(info.subtitles),
         "attachments": info.attachments, "chapters": info.chapters,
+        # A picture stored turned (phone clips): width and height above are as shown.
+        **({"rotation": info.rotation, "stored_width": info.stored_width, "stored_height": info.stored_height} if info.display_matrix else {}),
         # Set when the file stated a bitrate its size cannot hold, and the size was used instead.
         **({"video_bitrate_stated": info.video_bitrate_stated} if info.video_bitrate_derived else {}),
     }
@@ -693,6 +711,12 @@ class Pipeline:
         info.gpu_decode, info.gpu_measure = tested["available"], tested["measure"]
         info.gpu_select = tested["measure"] and tested.get("select", False)
         info.gpu_frames = tested["available"] and bool(tested.get("frames", {}).get(10 if info.bit_depth >= 10 else 8))
+        if info.display_matrix:
+            # A picture stored turned: only frames in memory are turned upright, so nothing stays on the GPU.
+            info.gpu_frames = info.gpu_select = False
+            log.info("Job %d: the picture is stored turned (%d degrees, stored %dx%d, shown %dx%d); it is decoded into memory so that "
+                     "every step sees it as shown, and the output is stored upright", self.job["id"], info.rotation,
+                     info.stored_width, info.stored_height, info.width, info.height)
         if tested["applicable"]:
             self.detail["decode"] = {"encode": "GPU" if info.gpu_decode else "CPU", "measure": "GPU" if info.gpu_measure else "CPU",
                                      "select_on_gpu": info.gpu_select, "encode_frames": "kept on the GPU" if info.gpu_frames else "through memory",
@@ -1732,6 +1756,8 @@ class Pipeline:
         check("duration", abs(out.duration - info.duration) <= tol, f"{out.duration:.2f}s vs {info.duration:.2f}s")
         check("video codec", out.codec == CODEC_NAMES[s["codec"]], out.codec)
         check("resolution", (out.width, out.height) == (info.width, info.height), f"{out.width}x{out.height}")
+        if info.display_matrix or out.display_matrix:
+            check("rotation", *shown_alike(info, out, copied=False))
         # The frame rate and the frame count are held against what the source decodes to: the pictures the
         # encoder was given. A header can state a rate or a count the file does not have.
         decoded = self._decoded_frames
@@ -1844,9 +1870,14 @@ class Pipeline:
                     ok = ok and abs(self._encoded_packets - count) <= max(2, count * 0.002)
                     said += f"; the output holds {self._encoded_packets} video frames"
                 check("frame count", ok, said)
-                if decoded and info.frames and not info.frames_derived and abs(info.frames - decoded) > max(2, decoded * 0.002):
-                    self.warn("frame_mismatch", f"The file's header states {info.frames} frames, but it decodes to {decoded}. The decoded count was used.",
-                              {"stated_frames": info.frames, "decoded_frames": decoded})
+                # Pictures the file itself leaves out of what it presents (a trimmed clip) are counted by the header and
+                # never decoded. Where they explain the whole difference there is nothing to warn about.
+                hidden = (self._pictures or {}).get("unshown", 0)
+                if decoded and info.frames and not info.frames_derived and abs(info.frames - hidden - decoded) > max(2, decoded * 0.002):
+                    self.warn("frame_mismatch", f"The file's header states {info.frames} frames, but it decodes to {decoded}"
+                              + (f" ({hidden} of the difference are pictures the file itself leaves out of what it presents)" if hidden else "")
+                              + ". The decoded count was used.",
+                              {"stated_frames": info.frames, "decoded_frames": decoded, **({"hidden": hidden} if hidden else {})})
             check("quality coverage", True, coverage)
             check("quality", score.passes(target, floor),
                   f"VMAF mean {score.mean:.2f} (target {s['vmaf_target']:g}), 1% low {score.p1:.2f} (floor {s['vmaf_floor']:g})")
@@ -1996,6 +2027,8 @@ class Pipeline:
             check("duration", abs(out.duration - info.duration) <= tol, f"{out.duration:.2f}s vs {info.duration:.2f}s")
             check("video codec", (out.codec, out.pix_fmt) == (info.codec, info.pix_fmt), f"{out.codec} {out.pix_fmt}, copied")
             check("resolution", (out.width, out.height) == (info.width, info.height), f"{out.width}x{out.height}")
+            if info.display_matrix or out.display_matrix:
+                check("rotation", *shown_alike(info, out, copied=True))
             before, src_times = self._video_listing(info.path, info.v_index)
             self.report(progress=0.5)
             after, out_times = self._video_listing(self.temp_out, out.v_index)

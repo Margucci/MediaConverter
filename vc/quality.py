@@ -184,7 +184,9 @@ def vmaf_frames(distorted: str, reference: str, info: MediaInfo, workdir: str,
     try:
         if grouped:
             select = f"select='{group_select(subsample)}',"
-            on_gpu = info.gpu_select and info.gpu_measure and not ref_start
+            # Not for a file with a display matrix: frames that stay on the GPU are not turned, so a source
+            # stored on its side would be compared as stored, and an output that lost the turn would pass.
+            on_gpu = info.gpu_select and info.gpu_measure and not ref_start and not info.display_matrix
             if on_gpu:
                 # The frames stay on the GPU until the unwanted ones are dropped, so only one frame in
                 # spacing / 3 is copied to memory and converted. The output is always 10-bit; the

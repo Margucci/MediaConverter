@@ -152,6 +152,12 @@ function clock(sec) {
 const STAGES = ["analyzing", "sampling", "encoding", "verifying", "finalizing"];
 const STAGE_LABEL = ["Analyze", "Sample", "Encode", "Verify", "Finalize"];
 const CODEC = { hevc: "HEVC", av1: "AV1", h264: "H.264", mpeg2video: "MPEG-2", vc1: "VC-1", mpeg4: "MPEG-4" };
+// A picture stored on its side or upside down (phone clips): the size beside it is the size as shown.
+function turnedNote(src) {
+  if (src.rotation === undefined) return "";
+  return src.rotation ? `, stored ${src.stored_width}×${src.stored_height} and turned ${src.rotation}° for display`
+    : ", with a display mark that is no turn (a flip, or nothing)";
+}
 const COLOUR_LABEL = { color_space: "matrix", color_range: "range" };
 const codecName = (c) => CODEC[c] || (c || "").toUpperCase();
 
@@ -168,7 +174,9 @@ function statusCell(job) {
   }
   if (s === "done" && job.detail.restored) return h("span", { class: "st wait" }, "↩ Original restored");
   if (s === "done") return h("span", { class: "st ok" }, `✓ Verified −${Math.round(100 * (1 - job.output_size / job.source_size))}%`);
-  if (s === "skipped") return h("span", { class: "st skip" }, "■ Kept original");
+  // Kept for a good reason (the settings ask for it, or nothing is to be gained) is a good result and green; the check
+  // mark stays with conversions. Kept because of something about the file the app cannot handle is a warning.
+  if (s === "skipped") return h("span", { class: "st " + (job.kept_ok ? "kept" : "skip") }, "■ Kept original");
   if (s === "cancelled") return h("span", { class: "st wait" }, "■ Cancelled");
   return h("span", { class: "st bad" }, job.detail.needs_program_change ? "✗ Failed: needs a program change" : "✗ Failed");
 }
@@ -1012,8 +1020,10 @@ const showJob = guard(async (id) => {
   // Top right: the side-by-side player. Greyed out with the reason where the two files cannot both be played; left out where nothing was converted.
   const pairing = job.compare || { state: "none" };
   // When the original cannot be played any more and the converted file can, the button plays that file by itself.
+  // A kept original has the same button: it plays the original, the one file there is.
   const sideBySide = pairing.state === "none" ? null :
     h("button", { need: "operator", class: "small", id: "view-video", disabled: pairing.state !== "ready", title: pairing.single ? `Plays the converted file. ${pairing.why}` : null,
+      ...(pairing.kept ? { title: `Plays the original, which was kept. ${pairing.why}` } : {}),
       onclick: () => { $("#dialog").close(); location.hash = `#compare/${job.id}`; } }, pairing.single ? "View video" : "View side by side");
   // Beside it: the original in the backup folder can be downloaded, put back or deleted. Offered only while it is there.
   const orig = job.original || { state: "none" };
@@ -1077,7 +1087,7 @@ const showJob = guard(async (id) => {
     if (job.output_path) parts.push(h("div", { class: "msg outpath" }, "Output: ", h("span", { class: "mono" }, job.output_path)));
   } else if (finishedBadly) {
     const why = { failed: "Why it failed", skipped: "Why the original was kept", cancelled: "Cancelled" }[job.status];
-    parts.push(h("div", { class: "reason " + (job.status === "failed" ? "bad" : "kept"), id: "result-reason" }, h("span", { class: "label" }, why), h("div", {}, job.message || "No reason was recorded.")));
+    parts.push(h("div", { class: "reason " + (job.status === "failed" ? "bad" : job.kept_ok ? "good" : "kept"), id: "result-reason" }, h("span", { class: "label" }, why), h("div", {}, job.message || "No reason was recorded.")));
   }
   // Health checks: the report is the result, so it is shown open.
   const healthNodes = (report) => {
@@ -1087,7 +1097,7 @@ const showJob = guard(async (id) => {
   };
   if (job.kind === "check" && d.health) parts.push(h("h3", {}, `File health · ${d.health.depth} check`), ...healthNodes(d.health));
   if (d.source) {
-    parts.push(h("h3", {}, "Source"), kv([["Video", `${codecName(src.codec)} ${src.width}×${src.height} ${src.bit_depth}-bit`], ["Frame rate", src.fps], ["Video bitrate", (src.video_bitrate_stated ? `${mbps(src.video_bitrate)}, worked out from the file size (the file states ${mbps(src.video_bitrate_stated)}, more than it can hold)` : mbps(src.video_bitrate))
+    parts.push(h("h3", {}, "Source"), kv([["Video", `${codecName(src.codec)} ${src.width}×${src.height} ${src.bit_depth}-bit` + turnedNote(src)], ["Frame rate", src.fps], ["Video bitrate", (src.video_bitrate_stated ? `${mbps(src.video_bitrate)}, worked out from the file size (the file states ${mbps(src.video_bitrate_stated)}, more than it can hold)` : mbps(src.video_bitrate))
         + (src.video_bitrate_measured ? `; measured while the whole file was read: ${mbps(src.video_bitrate_measured)}` : "")],
       ["Dynamic range", (src.hdr || "").toUpperCase()], ["Content", d.content ? d.content.replace("_", " ") + (d.classification ? ` (${d.classification.rule ? d.classification.rule + "; " : ""}flat ratio ${d.classification.flat_ratio}${d.classification.held_ratio !== undefined ? `, held frames ${d.classification.held_ratio}` : ""})` : "") : ""], ["Size", bytes(job.source_size)],
       ["Tracks", `${src.audio_tracks} audio, ${src.subtitle_tracks} subtitle, ${src.attachments} attachments, ${src.chapters} chapters`]]));
@@ -1434,7 +1444,7 @@ function libRows(b) {
     h("td", { class: "name" }, e.dir ? h("button", { class: "small quiet", style: "text-transform:none;letter-spacing:0;font:13px 'IBM Plex Mono',monospace;border:0;padding:0;color:var(--accent)", onclick: guard(() => loadBrowse(e.path)) }, e.name + "/") : e.name,
       e.dir && library && watchOf(e.path) ? h("span", { class: "tag watched", title: `Scanned every ${watchOf(e.path).interval_minutes} minutes${watchOf(e.path).enabled ? "" : " (switched off)"}` }, "Watched") : null),
     // What the app knows of the file. Folders have none of the three; a file the library scan has not read yet shows a dash.
-    library ? h("td", {}, e.dir || !FILE_STATE[e.status] ? null : h("span", { class: "st " + FILE_STATE[e.status][0] }, FILE_STATE[e.status][1])) : null,
+    library ? h("td", {}, e.dir || !FILE_STATE[e.status] ? null : h("span", { class: "st " + (e.kept_ok ? "kept" : FILE_STATE[e.status][0]) }, FILE_STATE[e.status][1])) : null,
     library ? h("td", { class: "mono", style: "font-size:13px" }, e.dir ? "" : e.codec ? (CODEC_NAMES[e.codec] || codecName(e.codec)) : "–") : null,
     library ? h("td", { class: "mono", style: "font-size:13px" }, e.dir ? "" : e.resolution || "–") : null,
     h("td", { class: "mono", style: "font-size:13px;white-space:nowrap" }, library ? (e.dir ? "folder" : bytes(e.size))
@@ -1721,7 +1731,7 @@ const SETTING_FIELDS = [
     ["learned_start", "Start the quality search where similar earlier files ended", "checkbox", null, ""],
     ["nvenc_preset", "NVIDIA encoder preset", "select", [["p5", "p5: fastest (default)"], ["p7", "p7: smallest files"]], "Speed against size on NVIDIA cards; quality is held to the same target and the same checks either way. Measured on an RTX 3050: p5 encoded a 1080p episode 1.7 times as fast as p7 at practically the same size and quality; across samples of 11 files p5 came out about 2% larger and p6 about 0.5%. Not used by other encoders."],
     ["min_savings_pct", "Minimum saving (%)", "number", null, "Files that would save less than this are left untouched. Held against the prediction from the samples, and again against the encoded file before it is verified."],
-    ["verify_subsample", "Verification coverage", "select", [[0, "Automatic: by the file's length"], [1, "Full: every frame"]], "Automatic scores every frame of a file under 10 minutes. A longer file is first scored at the widest spacing (every 12th, 6th or 3rd frame) that still scores 10,000 frames; a result within 0.3 of a limit is scored again at every 3rd frame, and one within 0.2 of a limit at every frame. Full scores every frame of every file, which takes several times as long on a film. Frame count and structural checks always cover the whole file."],
+    ["verify_subsample", "Verification coverage", "select", [[0, "Automatic: by the file's length"], [1, "Full: every frame"]], "Automatic scores every frame of a file under 10 minutes. A longer file is first scored at the widest spacing (every 12th, 6th or 3rd frame) that still scores 5,000 frames. A result at every 12th or 6th frame within 0.2 of a limit is scored again at every 3rd frame. A result at every 3rd frame is final once it scored 10,000 frames; with fewer, one within 0.2 of a limit is scored again at every frame. Full scores every frame of every file, which takes several times as long on a film. Frame count and structural checks always cover the whole file."],
     ["max_attempts", "Encode attempts per file", "number", null, "After a whole file misses the target, the next attempt is sized to the miss: a setting already measured on the samples that covers it, or a step worked out from the file's own samples. A retry is skipped when it is predicted to save less than the minimum."],
     ["damaged_sources", "Sources with damaged data", "select", [["keep", "Keep the original and report it"], ["convert", "Convert anyway"]], "While a file is encoded the decoder reports damaged picture or sound data. Converting such a file encodes the damage into the new file for good, so by default the original is kept and listed for replacement. GPU decoding does not report damage; use a thorough health check from the Library for that."],
     ["unsupported_tracks", "Tracks an MKV file cannot hold", "select", [["skip", "Skip the file and name the track"], ["convert", "Convert the audio track to FLAC"], ["drop", "Leave the track out"]], "Some audio, subtitle or attachment tracks cannot be copied into a Matroska (MKV) file as they are. The file is skipped by default and the track is named in the reason. Convert decodes such an audio track and packs it as FLAC, which loses nothing but is larger, and measures it like any converted track; a subtitle or attachment cannot be converted. Leave out removes the track from the output: that is a loss, so it only happens when chosen here, and the job says which track was left out."],
@@ -1872,11 +1882,12 @@ function logPanel() {
       h("span", { class: "help", style: "grid-area:h2" }, "Older log files are deleted. 0 means no age limit. Whichever limit is reached first applies. Saved when you leave the field."))];
 }
 
+// Red is for what stops the work (no quality measurement). A limit the app works within is a warning.
 const systemNotices = (s, sys) => [
-  sys && sys.cpu && sys.cpu.notice ? h("div", { class: "st bad", style: "padding:10px 12px" }, sys.cpu.notice) : null,
+  sys && sys.cpu && sys.cpu.notice ? h("div", { class: "st skip", style: "padding:10px 12px;white-space:normal" }, sys.cpu.notice) : null,
   sys && !sys.libvmaf ? h("div", { class: "st bad", style: "padding:10px 12px" }, "ffmpeg was built without libvmaf. Quality measurement will fail.") : null,
-  sys && sys.gpu_decode && sys.gpu_decode.applicable && !(sys.gpu_decode.available && sys.gpu_decode.measure) ? h("div", { class: "st bad", style: "padding:10px 12px" }, `The GPU decoder did not pass its self-test, so ${sys.gpu_decode.available ? "only encodes use it" : "the CPU decoder is in use"}: ${sys.gpu_decode.detail}.`) : null,
-  sys && sys.audio_metric === false ? h("div", { class: "st bad", style: "padding:10px 12px" }, "The audio quality metric (Zimtohrli) is not installed. Audio is copied instead of re-encoded to Opus.") : null].filter(Boolean);
+  sys && sys.gpu_decode && sys.gpu_decode.applicable && !(sys.gpu_decode.available && sys.gpu_decode.measure) ? h("div", { class: "st skip", style: "padding:10px 12px;white-space:normal" }, `The GPU decoder did not pass its self-test, so ${sys.gpu_decode.available ? "only encodes use it" : "the CPU decoder is in use"}: ${sys.gpu_decode.detail}.`) : null,
+  sys && sys.audio_metric === false ? h("div", { class: "st skip", style: "padding:10px 12px;white-space:normal" }, "The audio quality metric (Zimtohrli) is not installed. Audio is copied instead of re-encoded to Opus.") : null].filter(Boolean);
 
 // Draw the settings page again although a field of it has the cursor, and put the cursor back.
 function redrawSettings() {
@@ -2438,8 +2449,10 @@ function viewStats() {
   // library, by the same filters, as the list a bar opens (files.reasons), so a bar and its list show one number.
   // By size the bar's length, the order and the figure are the size of the reason's files, with their count in brackets.
   const reasonSize = (r) => r.bytes || 0;
+  // The colour rule: a failure is red, a file kept for a good reason green, any other kept file a warning.
+  const REASON_COLOR = (r) => (r.status === "failed" ? "var(--bad)" : r.good ? "var(--ok)" : "var(--warn)");
   const reasons = st.reasons.map((r) => ({ name: r.status === "failed" ? `Failed: ${r.category}` : r.category, value: bySize ? reasonSize(r) : r.files,
-    text: bySize ? `${bytes(reasonSize(r))} (${r.files.toLocaleString()})` : r.files.toLocaleString(), color: r.status === "failed" ? "var(--bad)" : "",
+    text: bySize ? `${bytes(reasonSize(r))} (${r.files.toLocaleString()})` : r.files.toLocaleString(), color: REASON_COLOR(r),
     title: `${r.status === "failed" ? `Failed: ${r.category}` : r.category}: ${r.files.toLocaleString()} file${r.files === 1 ? "" : "s"}, ${bytes(reasonSize(r))}`,
     open: { status: r.status === "failed" ? "failed" : "kept", reason: r.category, since: st.since || "" } }));
   if (bySize) reasons.sort((a, b) => b.value - a.value);   // the server lists most files first; a sort keeps that order among equals
@@ -2487,7 +2500,7 @@ function viewStats() {
         h("div", { class: "behind" }, h("div", { class: "label" }, "Why files were kept or failed"),
           st.reasons.length ? h("div", { class: "scroll" }, h("table", { style: "min-width:520px" },
             h("thead", {}, h("tr", {}, ["Outcome", "Reason", "Files", "Size"].map((x) => h("th", { scope: "col" }, x)))),
-            h("tbody", {}, st.reasons.map((r) => h("tr", {}, h("td", {}, r.status === "failed" ? h("span", { class: "st bad" }, "Failed") : "Kept"), h("td", {}, r.category), h("td", { class: "mono" }, r.files.toLocaleString()), h("td", { class: "mono" }, bytes(r.bytes || 0))))))) : h("div", { class: "empty" }, "Nothing yet.")),
+            h("tbody", {}, st.reasons.map((r) => h("tr", {}, h("td", {}, r.status === "failed" ? h("span", { class: "st bad" }, "Failed") : h("span", { class: "st " + (r.good ? "kept" : "skip") }, "Kept")), h("td", {}, r.category), h("td", { class: "mono" }, r.files.toLocaleString()), h("td", { class: "mono" }, bytes(r.bytes || 0))))))) : h("div", { class: "empty" }, "Nothing yet.")),
         h("div", { class: "behind" }, h("div", { class: "label" }, "File health"),
           st.health.checked || st.health.damaged_in_conversion ? h("div", { class: "scroll" }, h("table", { style: "min-width:420px" },
             h("thead", {}, h("tr", {}, ["Finding", "Files"].map((x) => h("th", { scope: "col" }, x)))),
@@ -2511,6 +2524,19 @@ function viewStats() {
 let cmp = null;
 const CMP_KEEP = "#05080c";   // the stage stays dark in both themes
 
+// The player's loudness, remembered in this browser between videos. A page cannot set it on an iPhone or
+// iPad (there the device's own buttons do), which the browser shows by not taking the value.
+const VOLUME_KEY = "vc-volume";
+function savedVolume() {
+  let said = NaN;
+  try { said = parseFloat(localStorage.getItem(VOLUME_KEY)); } catch (e) { /* storage switched off: full volume */ }
+  return said >= 0 && said <= 1 ? said : 1;
+}
+function volumeCanBeSet() {
+  const probe = document.createElement("video");
+  probe.volume = 0.5;
+  return probe.volume === 0.5;
+}
 function closeCompare() {
   const c = cmp;
   if (!c) return;
@@ -2585,6 +2611,7 @@ function cmpStatus() {
   c.el.apart.hidden = !c.apart;
   for (const [i, b] of c.el.moments.entries()) b.classList.toggle("on", !c.playing && Math.abs(f.moments[i].t - at) < 0.75 / f.fps);
   for (const [k, b] of Object.entries(c.el.sound)) { b.classList.toggle("on", String(c.sound) === k); b.setAttribute("aria-pressed", String(c.sound) === k); }
+  c.el.volume.disabled = c.sound === "off";   // nothing to set while the sound is off, or the files have none
   for (const [k, b] of Object.entries(c.el.zoom)) { b.classList.toggle("on", c.zoom === k); b.setAttribute("aria-pressed", c.zoom === k); }
   c.el.divider.style.left = `${c.split * 100}%`;
   c.el.divider.setAttribute("aria-valuenow", Math.round(c.split * 100));
@@ -2614,6 +2641,7 @@ async function cmpPlay() {
     if (cmp !== c || my !== c.token) return;
     Object.assign(c, { pos: at.t, t0: at.t, apart: at.apart, previous: at.previous, next: at.next, playing: true, loading: false });
     c.video.muted = c.sound === "off";
+    c.video.volume = c.volume;
     c.video.src = `/api/compare/${c.id}/stream?${cmpQuery(c, { t: at.t, back: at.back, audio: c.sound === "off" ? -1 : c.sound, n: my })}`;
     const each = (now, meta) => {
       if (cmp !== c || my !== c.token || !c.playing) return;
@@ -2670,8 +2698,9 @@ const cmpGo = (t) => { const c = cmp; if (c) { c.pos = t; c.playing ? cmpPlay() 
 function viewCompare(id = state.compareId, from = state.compareFrom) {
   if (cmp && cmp.id === id) return [cmp.root];
   closeCompare();
-  const c = cmp = { id, from, token: 0, pos: 0, t0: 0, split: 0.5, zoom: "fit", pan: { x: 0, y: 0 }, sound: 0, playing: false, exact: false, loading: true, el: {} };
+  const c = cmp = { id, from, token: 0, pos: 0, t0: 0, split: 0.5, zoom: "fit", pan: { x: 0, y: 0 }, sound: 0, volume: savedVolume(), playing: false, exact: false, loading: true, el: {} };
   c.video = h("video", { class: "cmpvideo", playsinline: true, preload: "auto", "aria-hidden": "true", tabindex: "-1" });
+  c.video.volume = c.volume;
   document.body.append(c.video);   // outside the page's own area, so no redraw of the page can touch it
   c.canvas = h("canvas", { class: "cmpcanvas", role: "img", "aria-label": "Original on the left of the divider, optimized on the right" });
   c.ctx = c.canvas.getContext("2d");
@@ -2698,6 +2727,17 @@ function viewCompare(id = state.compareId, from = state.compareFrom) {
   E.frame = h("span", { class: "mono msg" });
   const pick = (group, key, text, act) => (E[group][key] = h("button", { class: "quiet seg2", onclick: act }, text));
   E.sound = {}; E.zoom = {}; E.moments = [];
+  // "Off" stays the one way to mute; the slider sets how loud the chosen sound is, for this and every later video.
+  const loud = () => `Volume ${Math.round(c.volume * 100)}%`;
+  E.volume = h("input", { type: "range", class: "cmpvolume", id: "cmp-volume", min: 0, max: 100, step: 1, value: Math.round(c.volume * 100), "aria-label": "Volume", title: loud(),
+    oninput: (e) => {
+      c.volume = Math.min(1, Math.max(0, Number(e.target.value) / 100));
+      c.video.volume = c.volume;
+      e.target.title = loud();
+      try { localStorage.setItem(VOLUME_KEY, String(c.volume)); } catch (err) { /* storage switched off: kept for this video only */ }
+    } });
+  E.volumeNote = h("span", { class: "msg", id: "cmp-volume-note", hidden: true }, "Volume: use the device's buttons");
+  if (!volumeCanBeSet()) { E.volume.hidden = true; E.volumeNote.hidden = false; }
   const sound = (k) => () => { c.sound = k; c.video.muted = k === "off"; if (c.playing && k !== "off") cmpPlay(); else cmpStatus(); };
   E.full = h("button", { class: "quiet icon", "aria-label": "Full screen", title: "Full screen", onclick: () => (document.fullscreenElement ? document.exitFullscreen() : c.root.requestFullscreen().catch((e) => toast(e.message))) },
     icon("M2 2h4v2H4v2H2zM10 2h4v4h-2V4h-2zM2 10h2v2h2v2H2zM12 10h2v4h-4v-2h2z"));
@@ -2712,7 +2752,7 @@ function viewCompare(id = state.compareId, from = state.compareFrom) {
         h("div", { class: "actions" }, E.play, h("button", { class: "quiet", onclick: () => cmpGo(Math.max(0, c.pos - 10)) }, "−10 s"), E.back, E.fwd,
           h("button", { class: "quiet", onclick: () => cmpGo(Math.min(c.facts ? c.facts.duration : 0, c.pos + 10)) }, "+10 s")),
         h("div", { class: "cmpwhere" }, E.clock, E.total, E.frame),
-        h("div", { class: "actions", role: "group", "aria-label": "Sound" }, h("span", { class: "label" }, "Sound"), pick("sound", "0", "Original", sound(0)), pick("sound", "1", "Optimized", sound(1)), pick("sound", "off", "Off", sound("off"))),
+        h("div", { class: "actions", role: "group", "aria-label": "Sound" }, h("span", { class: "label" }, "Sound"), pick("sound", "0", "Original", sound(0)), pick("sound", "1", "Optimized", sound(1)), pick("sound", "off", "Off", sound("off")), E.volume, E.volumeNote),
         h("div", { class: "actions", role: "group", "aria-label": "Size" }, pick("zoom", "fit", "Fit", () => { c.zoom = "fit"; cmpDraw(); cmpStatus(); }),
           pick("zoom", "one", "1:1", () => { c.zoom = "one"; const f = c.facts; c.pan = { x: (c.canvas.width - f.original.width) / 2, y: (c.canvas.height - f.original.height) / 2 }; cmpDraw(); cmpStatus(); }), E.full)),
       E.momentRow));
@@ -2808,6 +2848,10 @@ function viewCompare(id = state.compareId, from = state.compareFrom) {
         c.root.classList.add("single");
         c.canvas.setAttribute("aria-label", "The converted file");
         E.single.textContent = `This is the converted file by itself. ${f.why}`;
+        if (f.kept) {   // a kept original: the one file there is
+          c.canvas.setAttribute("aria-label", "The original, which was kept");
+          E.single.textContent = `This is the original, which was kept as it is. ${f.why}`;
+        }
         E.single.hidden = false;
         E.sound["0"].textContent = "On"; E.sound["1"].hidden = true;
       }
@@ -3179,8 +3223,8 @@ async function importSettings(e) {
     h("h2", {}, `Import settings from ${file.name}`),
     h("p", { class: "msg" }, `${plan.source_version ? `Exported by version ${plan.source_version}. ` : ""}${plan.unchanged} setting${plan.unchanged === 1 ? "" : "s"} already match.`
       + (todo ? "" : " Nothing would change.")),
-    plan.deletes_originals ? h("p", { class: "warnline", role: "alert" }, "After this import, Replace original is on with no backup folder: every original is deleted once its new file has passed all checks, and the app cannot bring it back.") : null,
-    plan.cleans_backups ? h("p", { class: "warnline", role: "alert" }, "After this import, the backup clean-up is on or deletes earlier than now: originals in the backup folder are deleted for good once they are older than the days set.") : null,
+    plan.deletes_originals ? h("p", { class: "dangerline", role: "alert" }, "After this import, Replace original is on with no backup folder: every original is deleted once its new file has passed all checks, and the app cannot bring it back.") : null,
+    plan.cleans_backups ? h("p", { class: "dangerline", role: "alert" }, "After this import, the backup clean-up is on or deletes earlier than now: originals in the backup folder are deleted for good once they are older than the days set.") : null,
     plan.changes.length ? h("h3", {}, `Settings that change · ${plan.changes.length}`) : null,
     plan.changes.length ? h("div", { class: "scroll" }, h("table", {},
       h("thead", {}, h("tr", {}, ["Setting", "Now", "After import"].map((t) => h("th", { scope: "col" }, t)))),
@@ -3386,7 +3430,7 @@ function drawFilesList() {
     if (k === "name") return h("td", { class: "name" }, h("button", { type: "button", class: "fname mono", "data-key": f.key, "aria-expanded": String(f.key === u.fileKey),
       onclick: (e) => { e.stopPropagation(); filesSet({ file: f.key === u.fileKey ? "" : f.key }, true); } }, f.name));
     if (k === "directory") return h("td", { class: "mono fdir" }, f.directory);
-    if (k === "status") return h("td", {}, h("b", { class: "fstate " + f.status }, LIBRARY_STATE[f.status][0]),
+    if (k === "status") return h("td", {}, h("b", { class: "fstate " + f.status + (f.kept_ok ? " good" : "") }, LIBRARY_STATE[f.status][0]),
       f.reason ? h("div", { class: "msg" }, f.reason) : null, !f.read ? h("div", { class: "msg" }, "Header could not be read") : null,
       f.health ? h("div", { class: "msg" }, `Health check: ${healthName(f.health)}`) : null);
     if (k === "size") return h("td", { class: "mono", style: "white-space:nowrap" }, bytes(f.size));

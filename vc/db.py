@@ -340,6 +340,10 @@ class Database:
         job["options"] = json.loads(job["options"])
         job["detail"] = json.loads(job["detail"])
         job["facts"] = json.loads(job["facts"]) if job.get("facts") else None
+        if job.get("status") == "skipped":
+            from . import learn   # learn knows the reasons; it does not import this module
+            # Kept for a good reason (the settings ask for it, or nothing is to be gained): the page shows it in green.
+            job["kept_ok"] = learn.kept_as_intended(job.get("reason") or learn.reason(job))
         return job
 
     def add_job(self, path: str, root: str = "", options: dict | None = None, force: bool = False,
@@ -713,8 +717,8 @@ class Database:
             marks = ",".join("?" * len(part))
             for r in self._exec(f"SELECT path, traits FROM catalog WHERE path IN ({marks})", part).fetchall():
                 found.setdefault(r["path"], {})["traits"] = json.loads(r["traits"])
-            for r in self._exec(f"SELECT path, outcome FROM ledger WHERE path IN ({marks})", part).fetchall():
-                found.setdefault(r["path"], {})["outcome"] = r["outcome"]
+            for r in self._exec(f"SELECT path, outcome, reason FROM ledger WHERE path IN ({marks})", part).fetchall():
+                found.setdefault(r["path"], {}).update(outcome=r["outcome"], reason=r["reason"])
             for r in self._exec(f"SELECT path FROM jobs WHERE path IN ({marks}) AND kind='convert' AND status IN ({marks_active})",
                                 (*part, "queued", *ACTIVE)).fetchall():
                 found.setdefault(r["path"], {})["waiting"] = True

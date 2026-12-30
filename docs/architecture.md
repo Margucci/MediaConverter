@@ -10,6 +10,9 @@ step. One process. Port 7645. Everything the program keeps is under the data fol
 
 1. **Probe** (`probe.py`): ffprobe reads the streams into a `MediaInfo`. A stated video bitrate that,
    with the known audio, exceeds the file by more than 1% is replaced by one derived from the size.
+   A display matrix (a picture stored turned, as phones do) is read by `probe.turn`: `rotation`,
+   `display_matrix`, the stored size, and `width` and `height` as shown. Such a file is decoded into
+   memory everywhere, where ffmpeg turns it upright; no step keeps its frames on the GPU (0.17.0).
 2. **Support check** (`pipeline.check_supported`): HDR, 10-bit 2160p labelled BT.2020 without a
    transfer label (`probe.unlabelled_wide_colour`), interlaced, more than 10-bit, several video
    streams, shorter than 20 seconds, no readable picture size, already converted, and the same-codec
@@ -199,6 +202,7 @@ addresses and marked to be rechecked every time, so a new version never runs wit
 | Conversion into the output folder, both files unchanged | Ready: `detail.original.path` (the source) against `output_path` |
 | Conversion that replaced the original, backup folder set | Ready: the backup copy recorded in `detail.original.path` against `output_path` |
 | Conversion whose original cannot be played (not kept, deleted, gone, changed) while the converted file can | Ready with `single`: the converted file by itself, button "View video" (0.16.0) |
+| Kept original (status "skipped"), the file still the one the job read | Ready with `single` and `kept`: the original by itself, button "View video" (0.17.0). Gone, changed or outside the library: no button |
 | Original restored, or neither file left | Greyed out with the reason |
 | Replaced by a version before 0.10.0 (no `detail.original`) | Greyed out: where a backup went was not recorded |
 | Full test that kept its output (import list) | Ready: the source against `output_path` |
