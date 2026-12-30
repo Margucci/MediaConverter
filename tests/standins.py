@@ -149,3 +149,60 @@ def convert(src, out, **settings):
     job_id = db.add_job(str(src), root=os.path.dirname(os.path.dirname(str(src))), force=True)
     pipeline.Pipeline(db, db.claim_next(), db.settings(), threading.Event()).run()
     return db.get_job(job_id)
+
+
+def held_picture(path, seconds=150, hold=(40, 102)):
+    """A variable frame rate MP4 that shows one picture from `hold[0]` to `hold[1]` and stores nothing meanwhile.
+
+    MP4 stores how long each picture is shown, so the held picture's packet carries the whole hold; a sample
+    cut inside the hold has no picture of its own. Returns the seconds the hold lasts.
+    """
+    begin, end = hold
+    subprocess.run([FFMPEG, "-v", "error", "-y", "-f", "lavfi", "-i", f"testsrc2=s=320x180:r=24:d={seconds}",
+                    "-vf", f"select='lt(t,{begin})+gte(t,{end})'", "-fps_mode", "vfr", "-pix_fmt", "yuv420p", "-c:v", "libx264",
+                    "-preset", "veryfast", "-g", "48", str(path)], check=True)
+    return end - begin
+
+
+def starts_after_stored_pictures(path, seconds=12, start=4.0, keyint=90, rate=30):
+    """A .mov whose edit list starts the film after pictures that are stored in it: what a clip trimmed on a phone looks like.
+
+    A stream copy cut at `start` keeps every picture from the keyframe before the cut and writes an
+    edit list that begins at the cut. The file's reader marks the pictures before it "discard": they
+    are stored, every decoder drops them, no player shows them. Returns (packets stored, pictures shown).
+    """
+    whole = str(path) + ".whole.mp4"
+    subprocess.run([FFMPEG, "-v", "error", "-y", "-f", "lavfi", "-i", f"testsrc2=s=320x240:r={rate}:d={seconds}", "-f", "lavfi", "-i", f"sine=d={seconds}",
+                    "-c:v", "libx264", "-preset", "veryfast", "-crf", "12", "-g", str(keyint), "-keyint_min", str(keyint), "-sc_threshold", "0", "-bf", "2",
+                    "-c:a", "aac", "-shortest", whole], check=True)
+    subprocess.run([FFMPEG, "-v", "error", "-y", "-ss", str(start), "-i", whole, "-c", "copy", str(path)], check=True)
+    import os
+    os.remove(whole)
+    return counts(path)
+
+
+COLOUR_HEADER = ["-color_range", "tv", "-colorspace", "bt709", "-color_trc", "bt709", "-color_primaries", "bt709"]
+COLOUR_PICTURES = "colorprim=bt709:transfer=bt709:colormatrix="
+# name: (what the pictures state, what the header states)
+COLOUR_CLIPS = {"agree": (COLOUR_PICTURES + "bt709:fullrange=off", COLOUR_HEADER),
+                "matrix": (COLOUR_PICTURES + "smpte170m:fullrange=off", COLOUR_HEADER),
+                "range": (COLOUR_PICTURES + "bt709:fullrange=on", COLOUR_HEADER),
+                "header_only": ("", COLOUR_HEADER),
+                "picture_only": (COLOUR_PICTURES + "bt709:fullrange=off", [])}
+
+
+def colour_labels(path, kind, seconds=24, size="320x240", crf=8):
+    """An MP4 whose header and whose pictures each state their own colour labels (`kind` is a name of COLOUR_CLIPS).
+
+    The pictures' labels are written by the encoder into the stream; the header's are written when the
+    stream is copied into the MP4. "matrix": header bt709, pictures smpte170m. "range": header tv,
+    pictures pc. "agree": both the same. "header_only", "picture_only": one side states nothing.
+    """
+    import os
+    pictures, header = COLOUR_CLIPS[kind]
+    raw = str(path) + ".h264"
+    subprocess.run([FFMPEG, "-v", "error", "-y", "-f", "lavfi", "-i", f"testsrc2=s={size}:r=30:d={seconds},noise=alls=5:allf=t", "-pix_fmt", "yuv420p",
+                    "-c:v", "libx264", "-preset", "fast", "-crf", str(crf), *(["-x264-params", pictures] if pictures else []), raw], check=True)
+    subprocess.run([FFMPEG, "-v", "error", "-y", "-r", "30", "-i", raw, "-c", "copy", *header, str(path)], check=True)
+    os.remove(raw)
+    return str(path)

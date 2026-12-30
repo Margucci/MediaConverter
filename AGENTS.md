@@ -74,7 +74,10 @@ updates weekly as pull requests; `tests/test_dependencies.py` checks the files s
 - `main` is released code; the image tag `latest` is built from it. `develop` builds the tag `develop`.
 - Work is merged into `main` by pull request from `develop` after CI passes.
 - CI (`.github/workflows/build.yml`) runs the tests and builds the image on pushes to `main` and
-  `develop`, on version tags and on pull requests. Other branches build nothing.
+  `develop`, on version tags and on pull requests. Other branches build nothing. A pull request builds
+  the image without publishing it. After the image of `main` is pushed, the job tags the commit with the
+  version (`v0.16.0`); the app's update notice announces a version only once that tag exists, so never
+  make such a tag by hand before the image is out.
 
 Release checklist:
 
@@ -86,7 +89,9 @@ Release checklist:
 4. Update this file and `docs/`: move shipped items out of the backlog, record new findings and new gaps.
 5. Run the full test suite. Check changed pages in a browser.
 6. Push to `develop`, open the pull request, wait for CI (it runs the whole suite on Python 3.12), merge.
-7. Review the GitHub "About" description and topics against what the program now does.
+7. After the image job on `main`: the tag `v<version>` exists (the last step of the job makes it).
+   Without it no installation is told about the release.
+8. Review the GitHub "About" description and topics against what the program now does.
 
 ## Conventions
 
@@ -217,6 +222,16 @@ Release checklist:
 - `render()` in `web/app.js` leaves a page alone while an input or a select on it holds the cursor. A
   handler of such a control that must change the page draws it itself and puts the cursor back
   (`redrawLibrary`, `redrawSettings`, `histRedraw`) or blurs the control first; calling `render()` from it does nothing.
+- **No redraw wipes what is being typed or loses a click, and a setting saves when it is changed.** Every
+  redraw of `main` goes through `keepTyped(draw)` (a field's unsaved text, its cursor and the focus are
+  carried to the new field with the same id) and a handler's own redraw through `redrawKeeping(draw)`,
+  which also waits for the release while a button is held down. A setting is saved by its own field when
+  the field is left or Enter is pressed (`saveLimit`, the App backup fields, the settings pages); there
+  is no Save button for a single value. A save that is refused shows the server's reason and puts the
+  stored value back. Forms that belong together or cannot be undone keep their button and their
+  confirmation (accounts, passwords, watch folders, import, restore, purge, factory reset). An input
+  that takes text needs an `id`, or its text cannot be carried. `tests/test_a_redraw_never_wipes_what_is_typed.py`
+  reads the page for these.
 - `detail.prediction` is the search's first choice and is never rewritten by a retry: analyses compare it
   with the result. The setting of a later attempt that made the output is `detail.used`
   (`Pipeline._settings_used`); the page shows that one under "Chosen settings".
@@ -251,8 +266,9 @@ Release checklist:
   by the worker (`db.claim_next`). Change the order there and nowhere else, or the Rundown stops
   showing what runs next. `place` holds a move to the top or bottom, `start_now` a press on Start.
 - Nothing in the app installs anything or changes its own files. `vc/update.py` reads two public files
-  and stores what it read; it is the only code that makes an outbound request, it sends nothing about
-  the installation, and `update_check` turns it off. Keep it that way: a new outbound request needs the
+  (and, for a newer version, the version file at that version's tag, to learn whether its image is
+  published) and stores what it read; it is the only code that makes an outbound request, every request
+  goes through `update.read`, it sends nothing about the installation, and `update_check` turns it off. Keep it that way: a new outbound request needs the
   owner's word, a setting, and a line in the README's "Outbound requests".
 - "Prepare for update" is a state of its own beside the queue's pause (`update.preparing`). While it is
   on, the worker claims no file and the Start route answers 409. Any new way to start work must check it.
@@ -318,6 +334,58 @@ Release checklist:
   the library, through the same filters as the list a bar opens. `learn.statistics` still returns
   `reasons` counted from finished jobs; the statistics route replaces it. Do not show the job count
   beside a list of files again.
+- A sample is where the source has pictures. `quality.extract_samples` moves a sample whose span stores
+  none (`nearest_pictures`) and names it in the list's `moved`; the pipeline keeps that in
+  `detail.samples_moved`. A count of 0 on a `Sample` means "not counted", never "no picture": such a
+  sample is counted by decoding (`recount_samples`) before anything is concluded from it.
+- No request waits for the GPU self-tests. They run from `hardware.start_checks()`; a page reads
+  `hardware.checks_known()` and shows "GPU checks running" while `checking` is true. Job threads may call
+  `hardware.gpu_decode()`, which waits for a run under way.
+- The Dockerfile and the workflow name the same two ffmpeg builds, each with a checksum. Change them in
+  one commit; `tests/test_image_installs_the_ffmpeg_builds_the_checks_use.py` holds them together.
+- **The app's own backup is `vc/appbackup.py` and nothing else writes, lists or restores one.** A backup
+  is a zip with a manifest, a consistent copy of the database (SQLite's online backup, read through a
+  second, read-only connection) and, when full, the logs and the redaction key. It is made in a child
+  process (`appbackup._child`, started by `Runner`): the web process never copies the database in a
+  Python loop. This is the app's own maintenance, not video work, so it does not go through `vc.tools`.
+  One backup runs at a time. Files are written as `.part`, read back, renamed and kept owner-readable
+  (they hold password hashes and every path).
+- Backup routes (`/api/backup…`) are Admin for every method (`vc/auth.py`) and take a name from the
+  app's own list or a token it issued, never a path (`appbackup.named`, `NAME`, `TOKEN`). Clean-up
+  deletes only files that match the app's name pattern, never the newest one.
+- A backup file is untrusted input, also one from the list: `prepare` checks the zip's entries, the
+  manifest, the sizes and the checksum, opens the database read-only and refuses one that holds a
+  trigger or a view (`_plain_tables_only`) or is newer than this version. A restore copies named columns
+  of known tables (`TABLES`, `KNOWN_TABLES`) with SQL out of that checked copy; it never takes the
+  file's own table definitions or runs anything from it. A new table belongs to exactly one part in `appbackup.TABLES`, or a restore silently
+  leaves it behind; `tests/test_app_backup_file_holds_everything.py` fails when a table is in no part.
+- A restore replaces a part and never merges rows. The present state is backed up first, and the
+  restore is refused when that backup fails. Parts whose rows other rows point at by number (history,
+  queue and issues) and a full restore are applied at the next start, before anything reads the
+  database (`appbackup.apply_pending` in the lifespan, ahead of `before_update`). Sessions and sign-in
+  failures are never carried in a backup.
+- `appbackup.before_update` runs at start, before any step that changes the database for a new
+  version, and compares the stored `_app_version` with the running one. Keep it first; a failure there
+  never stops the start.
+- **Pictures a file hides itself are not lost pictures.** An MP4 or MOV whose edit list starts after
+  stored pictures marks their packets "discard"; `pipeline.outside_presentation` lists them by that mark
+  alone and the check "pictures" and the frame times leave them out (`detail.pictures.unshown`). It
+  answers None when the listing cannot be trusted, and the plain count then stands: never excuse a
+  missing picture another way. Such a file is never taken by the video copy (`_convert_audio_only`),
+  which would show the hidden pictures.
+- **The encode asks for the pictures' colour matrix and range only where header and pictures both state
+  one and differ** (`probe.use_picture_colours`, called once in `Pipeline._run` after the support
+  checks; `detail.colour_labels`). Asking for the header's makes ffmpeg convert every picture. Keep the
+  rule that narrow: every other file must get the encode arguments it got before, and primaries and
+  transfer are never changed. `tests/test_colour_labels_follow_the_pictures.py` compares picture data
+  number for number. The checks do not measure colour, so nothing after the encode would catch a
+  mistake here.
+- `compare.pair()` answers `single` when a conversion's original cannot be played and the converted file
+  can: the same player then gets the converted file for both halves and the page shows one picture
+  ("View video"). A restored original stays unavailable, and a Test bench result never plays alone.
+- The reason a GPU-frames encode fell back is taken from ffmpeg's output with `pipeline.named_reason`,
+  which skips the lines every failed run closes with and takes file paths out. Use it wherever one line
+  of a failed run goes into the log.
 - Stand-in media that several tests need is built in `tests/standins.py`, with ffmpeg alone.
 - No figure, title or path from a real library goes into code, tests, docs or commit messages. Use
   made-up ones ("Night Train", "Harbour Lights") or general wording; measured results that the owner

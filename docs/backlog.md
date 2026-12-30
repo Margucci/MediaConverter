@@ -9,6 +9,16 @@ Nothing is queued. New requests go here with the date; nothing is built until th
 
 ## Next data to collect
 
+From 0.16.0, on the owner's server:
+- "Back up now" on the real database: the time it takes and the file's size, shown on the page; the
+  "Before update" backup in the list after the first start; the daily backup after a night.
+- A Retry of the trimmed clip that failed the check "pictures": whether it is verified, and what the
+  rows "pictures", "frame times" and "duration" say.
+- Whether the log still holds a line "the encode with its frames kept on the GPU failed", and the reason
+  it now names; whether a job's details show "different colour labels" (`detail.colour_labels`), and
+  that such a file is then encoded on the GPU's own frames.
+- The Statistics reasons panel by size, History's "Finished" column and "View video" on real entries.
+
 From 0.15.0, on the owner's server:
 - The three files that failed or were kept for a track mark or for a video the copy would have saved:
   a Retry of each, and what History then says.
@@ -33,7 +43,11 @@ From 0.14.0, on the owner's server:
   "bitrate mismatch" note still appears.
 - A file whose video was copied: that History says "video copied" and the saving is the audio's.
 - Start, Move to top and Move to bottom on the real queue; "Prepare for update" before the next install.
-- That the update notice appears when the next version is published.
+- That the update notice appears when the next version is published, and since 0.16.0 only once its
+  image is out (the release after 0.16.0 is the first that shows it).
+- Retry of the file that failed with "exited with code 187": its samples should now be moved; whether its
+  full encode then passes the duration check on the GPU encoder (see "Open questions").
+- Settings right after a start of the container: "GPU checks running" for some twenty seconds, then the results.
 - The new layout in the owner's browsers and on a phone.
 
 From 0.13.2, on the owner's server:
@@ -127,12 +141,34 @@ The owner runs the Test bench on their server and exports the results (tests and
 
 ## The ffmpeg builds under the checks
 
-- Since 0.11.0 the checks use the image's layout with two fixed builds (docs/testing.md). The image
-  itself still takes the newest Jellyfin package and the newest static build when it is built. Pinning
-  the image to the same two builds would make checks and image identical; it is not asked for, and it
-  would need a way to learn of new versions (the weekly CI job under "Ideas", below).
+- Since 0.11.0 the checks use the image's layout with two fixed builds, and since 0.16.0 the image
+  installs the same two (docs/testing.md). Nothing tells anyone of a newer build yet: see the weekly CI
+  job under "Ideas", below. Until then a newer ffmpeg arrives only when someone changes the workflow and
+  the Dockerfile together.
 - x265 4.4 changes sizes at the same quality level and makes single samples disagree with a joined
   run. Look at the CPU encoder's sample method before the image's build moves to it.
+
+## Open questions
+
+- A trimmed MP4 or MOV, the sound: the copied sound keeps the packets stored before the cut, so the
+  output starts with that sound, the picture starts as much later, and the output runs longer than the
+  original plays. Up to half a second the check "duration" allows it; beyond, it fails and the original
+  is kept. In a bare ffmpeg run `-copypriorss:a 0` gave an output of the presented length and dropped
+  the one sound packet that straddles the cut (about 0.02 s). The owner chose to leave this for now and
+  to see figures first: how many library files hide a start, and by how much.
+- A trimmed clip whose cut falls between two pictures: the two ffmpeg builds can begin one picture
+  apart, the scoring then compares each picture with its neighbour, and quality fails falsely (seen on a
+  generated clip: one picture more scored on one side, a score far below the target). The original is
+  kept. Not solved; the fix belongs where the two listings are paired, not in the limits.
+- A file that holds one picture for long (variable frame rate, stored with each picture's own length, as
+  MP4 does): since 0.16.0 its samples are moved off the hold. Its full encode with the CPU encoder of the
+  checks then writes the hold's length on another packet, a few pictures later, so the output states a
+  longer duration than the source and the duration check refuses it; the original is kept. Seen on a
+  generated file only. Whether a hardware encoder does the same is not known. If it does, the fix belongs
+  in the full encode (state each packet's length from the picture times), not in the check.
+- Samples moved off a hold keep clear of every other sample's place, also of one that will itself be
+  moved. In a short file with many samples in one hold most are left out for that reason. Fine for long
+  files, where samples are minutes apart; a smarter choice of the next free place is possible.
 
 ## Open questions from the 0.5.0 run
 
@@ -181,8 +217,8 @@ The owner runs the Test bench on their server and exports the results (tests and
 - An opt-in CPU x265 retry when the GPU encoder cannot save space.
 - A weekly CI job that opens a pull request when ffmpeg or libvmaf publish a new
   version, so updates are tested and chosen rather than automatic. Python packages, the base image and
-  the CI actions already arrive that way; the two ffmpeg builds still follow their publishers' current
-  release. Advised against updating components inside a running container. The owner wants to revisit this.
+  the CI actions already arrive that way; the two ffmpeg builds are fixed since 0.16.0 and nothing
+  proposes a newer one. Advised against updating components inside a running container. The owner wants to revisit this.
 - Choosing the Test bench set by library size (three files for each of the ten largest combinations, one
   for each of the next twenty). Declined for now: a run over every type is planned instead.
 - Faster search options that were measured or estimated and not adopted: running two configurations at

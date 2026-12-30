@@ -49,6 +49,10 @@ DEFAULTS: dict = {
     "dev_mode": False,               # Development mode: shows the Test bench tab and the Library's Import list button
     "log_max_mb": 100,               # total size of the application log on disk; 0 = no size limit
     "log_max_days": 30,              # log files older than this are deleted; 0 = no age limit
+    "app_backup_enabled": True,      # back up the app's own data every day (vc/appbackup.py)
+    "app_backup_time": "03:00",      # the time of day of the daily backup
+    "app_backup_days": 14,           # an app backup is deleted this many days after it was made, whatever its kind; 0 = never
+    "app_backup_dir": "",            # where app backups go; empty = the folder "backups" in the app's own folder
 }
 
 # What a setting may be: the allowed values, or the lowest and highest number. Applied to every
@@ -66,9 +70,9 @@ RANGES: dict = {
     "vmaf_target": (0, 100), "vmaf_floor": (0, 100), "sample_margin": (0, 10), "sample_seconds": (1, 60),
     "min_savings_pct": (0, 100), "verify_subsample": (0, 30), "max_attempts": (1, 10), "concurrency": (1, 16),
     "audio_offer_pct": (0, 100), "cpu_limit_pct": (0, 100), "cpu_scoring_reserve": (0, 64), "log_max_mb": (0, 100000), "log_max_days": (0, 3650),
-    "backup_days": (0, 3650), "min_free_gb": (0, 1000000),
+    "backup_days": (0, 3650), "min_free_gb": (0, 1000000), "app_backup_days": (0, 3650),
 }
-TIMES = ("schedule_start", "schedule_end")
+TIMES = ("schedule_start", "schedule_end", "app_backup_time")
 
 
 # Settings removed in 0.14.0. A stored value is not read any more; one that arrives in a save, an import, a watch

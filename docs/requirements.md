@@ -115,9 +115,10 @@ Decided after a run in which the encoder was idle for a third of the time while 
   deliberately uses no company branding.
 - A dashboard panel shows GPU, encoder, decoder, VRAM, CPU and memory use over time on one timeline,
   with memory split into this app, ZFS cache and everything else.
-- Settings > About: version, license, source link and changelog. Settings > System: settings export and
-  import, log export in a full and a redacted form (file and folder names replaced by codes). Until
-  0.14.0 these were one About page with its own tab.
+- Settings > About: version, license, source link and changelog. Settings > System: log export in a
+  full and a redacted form (file and folder names replaced by codes). Until 0.14.0 these were one About
+  page with its own tab. Since 0.16.0 the settings export and import are "Export data" and "Import data"
+  on Settings > App backup.
 - The changelog shows the newest version in full and older versions as a few highlights that expand.
 - Log size and age are limited by settings (default 100 MB or 30 days), the current size is shown, and
   a purge asks for confirmation. These sit beside the exports (Settings > System); the buttons there
@@ -217,6 +218,34 @@ Decided after a run in which the encoder was idle for a third of the time while 
   encoded file's size is checked right after the encode, and the original is kept when it saves less.
   The encode time of such a file is spent; its verification is not. A file in work shows the real
   saving as soon as it is known.
+- The app backs up its own data (0.16.0, the owner's wish): one file a day with everything needed to
+  set the app up again after a reinstall (settings, accounts, history, what it has learned, statistics,
+  the record of checked files, logs), kept 14 days; time, days and folder can be changed and the daily
+  backup switched off. The default folder is the app's own; any other mounted folder can be chosen. A
+  backup can be made on command, every backup is listed with date and time, its kind and a download, and
+  the app also backs up before a restore and at the first start of a new version.
+- "Export settings" became "Export data" with a choice of what to include, statistics among it; a
+  restore replaces the chosen parts and never merges (0.16.0, the owner's wish and yes).
+- A setting saves when it is changed, without a button of its own, and no redraw wipes something typed
+  or loses a click; this holds for every page, old and new (0.16.0, the owner's wish after a log limit
+  was lost twice).
+- With "Size" chosen on Statistics, every panel shows sizes, also in the brackets (0.16.0, the owner's wish).
+- History shows the date and time of every entry in the list and in the details (0.16.0, the owner's wish).
+- Where the original of a conversion is gone, the converted file can still be played by itself: the
+  button reads "View video" (0.16.0, the owner's wish).
+- Pictures a trimmed clip stores before its cut and hides are not lost pictures; real losses still
+  fail (0.16.0, the owner's wish after one file failed there). The sound stored before the cut stays
+  in the output for now (the owner's choice); see docs/backlog.md.
+- Where a file's header and its pictures disagree on the colour matrix or range, the encode keeps the
+  pictures' labels and converts nothing; every other file is encoded exactly as before (0.16.0, the
+  owner's yes, on the condition that the change stays that narrow).
+- A sample that lands where the source holds one picture is cut at another place, the nearest that has
+  pictures, and is left out only when there is none (0.16.0, the owner's wish after one file failed there).
+- A newer version is announced only once its image can be downloaded (0.16.0, the owner's yes after a
+  check named a version that was still being built).
+- Pages answer at once after a start; the GPU self-tests run in the background (0.16.0, the owner's yes).
+- The image carries the ffmpeg builds the checks ran on; GPU support for NVIDIA, Intel and AMD stays as
+  it was (0.16.0, the owner's yes). Newer builds arrive only with a release that names them.
 - Old MPEG-4 files: an entry that holds no picture is not a missing picture (0.15.0, the owner's yes).
 - A waiting file can be started on its own while the queue is paused, and moved to the top or the
   bottom of the queue (0.14.0, the owner's requests), for conversions and health checks.

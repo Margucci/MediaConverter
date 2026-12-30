@@ -447,6 +447,8 @@ def required_role(method: str, path: str) -> str:
         return "operator"
     if path.startswith("/api/storage/"):
         return "admin"   # deleting in storage, and reading what a clean-up would delete
+    if path == "/api/backup" or path.startswith("/api/backup/"):
+        return "admin"   # app backups hold the accounts and every path: listing and downloading them is an Admin's too
     if method in ("GET", "HEAD", "OPTIONS"):
         # The log bundle names who signed in from where, and whatever was typed into the user name box.
         return "admin" if path.startswith(("/api/users", "/api/export/logs", "/api/folders")) else "viewer"

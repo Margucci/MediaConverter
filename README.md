@@ -23,6 +23,8 @@ before it is kept.
 - Originals in the backup folder can be downloaded, deleted or put back (Restore original) from a finished conversion's details. Storage is browsed with sizes and totals, and an Admin deletes there after a confirmation.
 - Optional, off by default: delete backed-up originals a set number of days after their backup, and hold the queue while free space is below a limit.
 - Factory reset under Settings > System: clears what the app has recorded and been told, never a media file, a backup or an output.
+- App backup: once a day the app writes one file with everything needed to set it up again (settings, accounts, history, the record of checked files, statistics, learned data, logs), keeps it 14 days, and lists every backup with a download. "Back up now", a backup before every restore and before the first start of a new version, "Export data" with a choice of parts, and a restore of everything or of chosen parts. See [App backup](#app-backup).
+- Every History row shows when it finished; a converted file whose original is gone can still be played by itself ("View video").
 - Replace mode is guarded: another file's name is never taken (the job fails and the Issues page lists it), the backup folder is checked before every file and an existing backup is never overwritten, and replacing with no backup folder needs a confirmation. A folder picker sets the output and the backup folder.
 - History filters by name, by status and by sub-status (one warning or one reason, each with its count), and "Clear these" removes only the entries the filters show.
 - The Rundown and the History are shown in pages of 10 to 200 entries. A waiting file can be moved to the top or the bottom of the queue, and started on its own while the queue is paused.
@@ -50,7 +52,7 @@ before it is kept.
 - GPU decoding on NVIDIA, used only after a self-test shows it matches the CPU decoder bit for bit. Frames for verification are picked on the GPU, and encode frames stay on the GPU, where further self-tests pass.
 - Statistics: the whole library as rings (the status of every file: not looked at yet, kept, converted, waiting, failed, damaged or unreadable; codecs, containers, resolutions, dynamic range and audio), for all folders or one, counted by files or by size, with the space saved in total, by watch folder and per day. The library is scanned every hour and on request. A slice, a legend row or a reason opens the list of its files, with search and filters, and a panel with everything the app holds about a file, from which it can be converted or health-checked. The tables by codec, resolution, dynamic range, content and folder are folded away below, with a reset of the counters.
 - Learns from finished files: the quality search for a new file starts where similar earlier files ended, which saves trial encodes. The result is still measured per file.
-- Settings > About with version, license and changelog. Settings > System with settings export and import, and the log export, optionally with file and folder names redacted. The log export holds the whole stored log and every finished file, and comes in parts of about 20 MB when it is large.
+- Settings > About with version, license and changelog. Settings > System with the log export, optionally with file and folder names redacted. The log export holds the whole stored log and every finished file, and comes in parts of about 20 MB when it is large.
 - Log size and age limits, with the current size shown and a purge, under Settings > System.
 - Current version: see `VERSION` and [CHANGELOG.md](CHANGELOG.md).
 
@@ -77,6 +79,8 @@ before it is kept.
 | Locked roles explained, settings of the attempt that made the output, dismissable warning, Library redraw (0.13.1) | Covered by automated tests and a browser check in headless Chromium with made-up files; the Library fault was reproduced there on 0.13.0 with a selector that holds the cursor and is gone in 0.13.1. Not yet seen on the owner's server |
 | False "Damaged" verdicts and false "frame times" failures corrected, wrongly judged files queued again, Retry in the details window, History filters (0.13.2) | Both faults were found on a real library (22 of 37 checked files kept as damaged, two right encodes failed) and reproduced on made-up files that fail on 0.13.1 and pass on 0.13.2, with CPU encoders. Not yet run on the real files, on a GPU, or on an installation with a real History |
 | Check "pictures", TrueHD and subtitle bitrates, video copy, Start and Move, update notice and Prepare for update, six-tab layout (0.14.0) | Covered by automated tests on made-up files and browser checks in headless Chromium, with one real conversion started from the page on a CPU encoder. Not yet run on a GPU, on real files, or against a real published update |
+| App backup, Export data, restore by part and at a restart; pictures a file hides itself; settings that save when changed; Statistics by size; History times; "View video" (0.16.0) | Covered by automated tests on made-up data and files (whole conversions with a CPU encoder for the trimmed clip) and browser checks in headless Chromium, including a restore carried out across a restart of the app. Not yet run on a real server: a backup of a real database (its time and size), a backup folder on another dataset, the daily backup over a night, and the trimmed clip that showed the fault |
+| Samples moved off a held picture, update notice that waits for the image, system details that do not wait for the GPU checks, image pinned to the checks' ffmpeg builds (0.16.0) | The sample fault was seen on a real server (one file) and reproduced on a made-up file that holds one picture for a minute; covered by automated tests with a CPU encoder and by a browser check. The full encode of such a file, the GPU, the real window between a merge and its image, and the GPU checks' real duration are not tested |
 | Minimum saving held against the encoded file's real size before verification, real saving shown on the card (0.15.2) | Covered by automated tests: whole conversions with a CPU encoder of generated clips whose output is made larger after the encode. The miss it answers was seen on a real server; the new check has not yet run there or on a GPU |
 | Pages that stay responsive while a film is finished, clicks answered at once on a slow line, slow or failed loads that say so, collapsible Queue panels, reasons panel counted from files (0.15.1) | The freeze was found on a real server and reproduced with made-up data: a listing of 200,000 packets and a library of tens of thousands of made-up files. Covered by automated tests and browser checks in headless Chromium with a delay added to every request. Not yet run on a real server, behind a real tunnel or on a real phone |
 | Track marks as the source has them, video copy under 5%, samples counted and cut again, source file gone, empty entries in old MPEG-4 files, Queue page and System panel, History sub-status and filtered clear, Status ring and watch-folder ring, log export in parts (0.15.0) | Covered by automated tests on made-up files and browser checks in headless Chromium with made-up data; the export was written for 30,000 made-up finished files and the pages timed with 16,000 waiting. Not yet run on a GPU or a real library: the mark fix and the clearing on real files, a real "packed" DivX file, a real file with a falsely marked keyframe, an export of a real library, Safari, Firefox and a real phone |
@@ -167,10 +171,34 @@ For an Intel or AMD GPU, remove the `deploy:` block from the compose file and un
 
 | Container path | Purpose |
 |---|---|
-| `/config` | Database and temporary sample files |
+| `/config` | Database, logs, temporary sample files and, unless another folder is chosen, the app's own backups (`/config/backups`) |
 | `/media` | The library. Needs write access for replace mode |
 | `/output` | Destination while output handling is "Write to output folder". A folder below it also serves as the backup folder for originals in replace mode. Because it holds one of the two, the app treats this mount as storage: it can be browsed and cleaned up on the Library page |
 | any further path | One more line under `volumes:` adds a location. It appears on the Library page and can only be browsed until an Admin chooses its role (media library or storage) |
+
+### App backup
+
+The app's own data (not the media) is backed up to one zip file a day, at 3:00 by default, and kept 14
+days. Settings > App backup changes the time, the days and the folder, switches the daily backup off,
+makes a backup at once ("Back up now"), and lists every backup with its date, time, kind, size, a
+download and a restore. A backup is also made before every restore and at the first start of a new
+version, before that version changes anything. All kinds are deleted after the same number of days; the
+newest one always stays.
+
+By default backups go to `/config/backups`, on the same disk as the data. That guards against a bad
+update, a damaged database or a reset, not against losing the disk. To keep them elsewhere, mount a
+folder and choose it on the page:
+
+```yaml
+    volumes:
+      - /mnt/tank/app-backups:/backups
+```
+
+A backup holds the accounts (password hashes) and every file path the app knows, so the files are
+readable by their owner only and everything about them is for Admins. To move to a new installation:
+start it, sign in, open Settings > App backup, choose "Import data…" (or put the file into the backup
+folder and press Restore in the list), choose "Everything" and restart the container. A restore replaces
+a part and never merges; the window shows what would be replaced, and the present state is backed up first.
 
 ### Environment variables
 
@@ -192,7 +220,7 @@ Every page and API route needs a signed-in session. `/api/health` is the one exc
 
 | Role | May |
 |---|---|
-| Admin | Everything, including users, settings, watch folders, imports, log export and log purge |
+| Admin | Everything, including users, settings, watch folders, imports, log export and log purge, and app backups (list, download, export, restore) |
 | Operator | Add, run, cancel and clear jobs and tests; pause and resume; dismiss Issues entries; open the side-by-side player |
 | Viewer | Look only |
 
@@ -217,9 +245,12 @@ user name and password right after installing.
 
 The app makes one kind of outbound request: the update check. A few times a day it reads two public
 files of this repository, `VERSION` and `CHANGELOG.md`, from raw.githubusercontent.com, and tells Admins
-when the version there is newer. Nothing about your installation is sent: no identifier, no settings, no
-file names. It installs nothing. Turn it off under Settings > System with
-"Tell me when a newer version is available"; the app then makes no outbound request at all.
+when the version there is newer. A newer version is announced only once its image can be downloaded: for
+that the app reads `VERSION` once more, at the tag the release job gives a published version, from the
+same address. While a version is merged and not published yet, the check is repeated every ten minutes.
+Nothing about your installation is sent: no identifier, no settings, no file names. It installs nothing.
+Turn it off under Settings > System with "Tell me when a newer version is available"; the app then makes
+no outbound request at all.
 
 The app is meant for a trusted network. Do not expose port 7645 to the internet; use a VPN, or a reverse
 proxy that adds HTTPS, if you need to reach it from outside. The API refuses any path outside `VC_MEDIA_ROOTS`.
@@ -237,7 +268,9 @@ with `pip-compile --generate-hashes --strip-extras --allow-unsafe` on Python 3.1
 as pull requests.
 
 The image carries two ffmpeg builds: jellyfin-ffmpeg for encoding (it bundles the GPU driver stacks) and a
-static BtbN build for VMAF measurement, because jellyfin-ffmpeg is built without libvmaf.
+static BtbN build for VMAF measurement, because jellyfin-ffmpeg is built without libvmaf. Both are fixed by
+version and checksum in the `Dockerfile`, and they are the two builds the checks run on; a test fails when
+the `Dockerfile` and the workflow name different ones. To move to newer builds, change both files together.
 
 Notes for whoever continues development, human or AI coding agent, are in [AGENTS.md](AGENTS.md) and [docs/](docs/).
 

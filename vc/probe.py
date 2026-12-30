@@ -260,6 +260,40 @@ def unlabelled_wide_colour(info: MediaInfo) -> bool:
             and (info.color_primaries in WIDE_COLOUR or info.color_space in WIDE_COLOUR))
 
 
+PICTURE_LABELS = ("color_range", "color_space")   # the two an encode converts the picture data for
+FIRST_PACKETS = 40   # one packet is not enough: H.264 in MP4 gives no picture for "%+#1"
+
+
+def use_picture_colours(info: MediaInfo) -> dict:
+    """Where the file's header and its first decoded picture state a different colour matrix or range, take the picture's.
+
+    An encode that asks for a matrix or range other than the one the decoded pictures carry makes ffmpeg
+    convert the picture data: work nobody asked for, a rounding loss, and a filter that cannot be put
+    between frames kept on the GPU. The pictures' own label needs no conversion.
+
+    Kept narrow on purpose. Nothing is changed when either side states none, when both agree, or when no
+    picture can be read; primaries and transfer are never touched (they change no picture data). Every
+    such file gets the encode command it got before. Returns what was changed, for the job's details:
+    {"color_space": ("bt709", "smpte170m")}.
+    """
+    try:
+        out = run([
+            FFPROBE, "-v", "error", "-select_streams", f"{info.v_index}",
+            "-read_intervals", f"%+#{FIRST_PACKETS}", "-show_frames", "-show_entries", "frame=" + ",".join(PICTURE_LABELS),
+            "-of", "json", info.path,
+        ], timeout=120).stdout
+        first = json.loads(out).get("frames", [])[0]
+    except Exception:
+        return {}
+    changed = {}
+    for name in PICTURE_LABELS:
+        header, picture = getattr(info, name), str(first.get(name) or "")
+        if header not in UNLABELLED and picture not in UNLABELLED and header != picture:
+            setattr(info, name, picture)
+            changed[name] = (header, picture)
+    return changed
+
+
 def _inspect_first_frame(info: MediaInfo) -> None:
     """HDR10 static metadata and HDR10+ dynamic metadata live in frame side data."""
     try:

@@ -6,7 +6,7 @@ import os
 import threading
 import time
 
-from . import catalog, config, learn, locations, recheck, scanner, storage, update
+from . import appbackup, catalog, config, learn, locations, recheck, scanner, storage, update
 from .log import log
 from .pipeline import Failed, HealthCheck, Pipeline, Skip, check_supported, purge_leftovers
 from .probe import probe
@@ -169,6 +169,9 @@ class Manager:
                     scanner.scan_due_watches(self.db)
                     if catalog.due(self.db):   # the library is listed once a day for the Statistics page
                         catalog.start_scan(self.db)
+                    daily = self.db.settings()
+                    if appbackup.due(self.db, daily):   # the app's own data, once a day; it runs beside files in work
+                        appbackup.runner.start(self.db, daily, "daily")
                 settings = self.db.settings()
                 if self._short_of_space(settings):
                     self._stop.wait(1.0)

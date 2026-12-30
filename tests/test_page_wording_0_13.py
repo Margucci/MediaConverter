@@ -2,8 +2,8 @@
 
 What is tested: the two records carry their clearer names everywhere a person reads them
 ("Files already processed", "Learned quality settings") and the old names are gone from the
-page, the README and the docs; the Statistics ring legends show the file count in brackets
-after the share; the History page no longer builds or fetches the "Space saved" panel; the
+page, the README and the docs; the Statistics ring legends show a figure in brackets after
+the share (the file count, and since 0.16.0 the size when the page counts by size); the History page no longer builds or fetches the "Space saved" panel; the
 Library page has the location selector, the select-all box and the five-second refresh; the two
 new settings are on a settings page with a short line each.
 """
@@ -28,7 +28,9 @@ def test_the_two_records_have_their_clearer_names_everywhere():
 
 
 def test_ring_legends_show_the_file_count_after_the_share():
-    assert "`${share(value(p), total)} (${p.files.toLocaleString()})`" in PAGE, 'the legend reads like "27% (7,564)"; the count is files also when the ring is by size'
+    # Since 0.16.0, by the owner's wish, the brackets hold the size when the page counts by size (tests/test_statistics_by_size.py).
+    assert "`${share(value(p), total)} (${bracket(p)})`" in PAGE, 'the legend reads like "27% (7,564)"'
+    assert "p.files.toLocaleString()" in PAGE[PAGE.index("const bracket = (p) =>"):PAGE.index("`${share(value(p), total)} (${bracket(p)})`")], "the count is files when the page counts files"
 
 
 def test_history_has_no_space_saved_panel():

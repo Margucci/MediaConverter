@@ -10,12 +10,18 @@ ADMIN_PASSWORD = "correct horse battery"
 
 @pytest.fixture(autouse=True)
 def no_update_check(monkeypatch):
-    """No test reaches out to the published version: the check finds the address unreachable unless a test supplies an answer."""
+    """No test reaches out to the published version: the check finds the address unreachable unless a test supplies an answer.
+
+    A version a test supplies counts as published (its image can be downloaded) unless the test says otherwise;
+    `update.read`, the one function that makes a request, is closed for every test.
+    """
     from vc import update
 
     def unreachable(name):
         raise OSError("tests do not use the network")
+    monkeypatch.setattr(update, "read", unreachable)
     monkeypatch.setattr(update, "fetch", unreachable)
+    monkeypatch.setattr(update, "published", lambda version: True)
     monkeypatch.setattr(update, "FIRST_AFTER", 10 ** 9)
 
 
@@ -98,3 +104,59 @@ def stored(client, tmp_path):
     saved = c.put("/api/settings", json={"output_dir": str(tmp_path / "store"), "backup_dir": str(backup), "output_mode": "replace"})
     assert saved.status_code == 200, saved.text
     return c, media, backup
+
+
+def in_use(c, media):
+    """An installation that holds something of every part an app backup has. Every name and figure is made up.
+
+    Settings and a watch folder, a second account, a finished and a waiting file, an issue, a
+    statistics row with space saved, a record of a checked file, a log line and the key of the
+    redacted exports. Returns the paths it named: (finished file, waiting file).
+    """
+    import os
+    from vc import api, redact
+    assert c.put("/api/settings", json={"vmaf_target": 91, "min_free_gb": 5}).status_code == 200
+    assert c.post("/api/watch", json={"path": str(media / "Night Train")}).status_code == 200
+    assert c.post("/api/users", json={"username": "helper", "password": "a starting password", "role": "viewer"}).status_code == 200
+    done = media / "Night Train" / "Episode 01.mkv"
+    done.write_bytes(b"d" * 2000)
+    job = api.db.add_job(str(done), root=str(done.parent))
+    api.db.update_job(job, status="done", progress=1, output_path=str(done), output_size=2000, finished=1000.0)
+    waiting = media / "Night Train" / "Episode 02.mkv"
+    waiting.write_bytes(b"w" * 64)
+    assert c.post("/api/jobs", json={"paths": [str(waiting)]}).json()["added"] == 1
+    api.db.add_issue(str(done), "stall", "stood still")
+    api.db.add_outcome(kind="convert", status="done", finished=1000.0, path=str(done), root=str(done.parent), source_size=5000, output_size=2000)
+    api.db.record_saving(str(done), str(done.parent), 5000, 2000)
+    api.db.ledger_put(str(done), "converted", "", "test")
+    log.log.info("a line from before the backup")
+    redact._key()
+    assert os.path.isfile(os.path.join(config.DATA_DIR, redact.KEY_FILE))
+    return done, waiting
+
+
+def backed_up(c, timeout=30.0):
+    """Press "Back up now" and wait for the backup to finish. Returns the state the page then reads (GET /api/backup)."""
+    import time
+    started = c.post("/api/backup/now")
+    assert started.status_code == 200, started.text
+    limit = time.time() + timeout
+    while time.time() < limit:
+        state = c.get("/api/backup").json()
+        if not state["running"]:
+            return state
+        time.sleep(0.05)
+    raise AssertionError("the backup did not finish")
+
+
+def restart():
+    """The app stopped and started again on the same data folder, as a restart of the container. Use it as `with restart() as c:`.
+
+    The caller closes the fixture's own client first (`c.__exit__(None, None, None)`) and opens it
+    again afterwards (`c.__enter__()`), so the fixture can end the way it expects.
+    """
+    from vc import api
+    for handler in list(log.log.handlers):
+        log.log.removeHandler(handler)
+        handler.close()
+    return TestClient(api.app)

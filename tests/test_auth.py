@@ -185,7 +185,7 @@ def test_every_changing_route_has_a_role_rule():
     """A new route is admin-only or operator-level by its path; this pins the ones that must be admin-only."""
     for method, path in (("PUT", "/api/users/3"), ("POST", "/api/users"), ("DELETE", "/api/watch/2"), ("POST", "/api/ledger/clear"),
                          ("POST", "/api/statistics/reset"), ("POST", "/api/logs/purge"), ("POST", "/api/import/settings"),
-                         ("GET", "/api/users")):
+                         ("GET", "/api/users"), ("GET", "/api/backup"), ("POST", "/api/backup/restore"), ("GET", "/api/backup/file/x")):
         assert auth.required_role(method, path) == "admin", (method, path)
     assert auth.required_role("POST", "/api/watch/2/scan") == "operator"
     assert auth.required_role("POST", "/api/jobs") == "operator" and auth.required_role("GET", "/api/jobs") == "viewer"

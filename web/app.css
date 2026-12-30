@@ -237,12 +237,12 @@ details.fold[open]{padding-bottom:12px}
 .exports .export-row>.btn-link,.exports .export-row>button,.exports .loglimits button{display:inline-flex;align-items:center;justify-content:center;padding:0 8px;white-space:nowrap}
 .exports .actions.pair{display:grid;grid-template-columns:1fr 1fr;gap:8px}
 .exports .actions.pair button{min-height:44px;padding:0 4px;width:100%}
-.loglimits{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr) var(--export-col);grid-template-areas:"l1 l2 ." "i1 i2 b" "h1 h2 .";column-gap:20px;row-gap:6px;padding:0 12px 12px}
+.loglimits{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr) var(--export-col);grid-template-areas:"l1 l2 ." "i1 i2 ." "h1 h2 .";column-gap:20px;row-gap:6px;padding:0 12px 12px}
 .loglimits input,.loglimits button{height:44px;min-height:44px;width:100%;box-sizing:border-box}
 .loglimits .help{font-size:12px;color:var(--muted)}
 @media(max-width:640px){
   .exports .export-row>.btn-link,.exports .export-row>button,.exports .export-row>.actions{width:100%}
-  .loglimits{grid-template-columns:1fr;grid-template-areas:"l1" "i1" "h1" "l2" "i2" "h2" "b"}
+  .loglimits{grid-template-columns:1fr;grid-template-areas:"l1" "i1" "h1" "l2" "i2" "h2"}
 }
 /* Queue: files standing in line for the encoder or for verification */
 .inline{display:flex;flex-direction:column;gap:12px;padding:14px 16px}
@@ -611,3 +611,21 @@ button[aria-busy="true"]{opacity:.6;cursor:progress}
 .foldtitle{display:inline-flex;align-items:center;gap:12px;flex-wrap:wrap}
 .block>.between:last-child{padding-bottom:8px}
 .loadfailed{color:var(--bad)}.loadfailed button{margin-left:8px}
+
+/* Settings > App backup: the list of backups beside the controls; one column when the page is narrow, controls first. */
+.bk{display:grid;grid-template-columns:minmax(0,1fr) minmax(300px,400px);gap:14px;align-items:start}
+.bkside{display:flex;flex-direction:column;gap:14px;min-width:0}
+.bkbig{font-size:22px;margin:4px 0 2px}
+.bklist td{vertical-align:middle}
+.btn-link.small{min-height:36px;padding:0 12px;font-size:12px;border-color:var(--accent);color:var(--accent)}
+.bkpart{display:grid;grid-template-columns:28px minmax(0,1fr) auto;gap:12px;align-items:center;padding:12px 4px;border-top:1px solid var(--border);cursor:pointer}
+.bkpart>span:nth-child(2){display:flex;flex-direction:column;gap:2px}
+.bkchoice{display:flex;flex-wrap:wrap;gap:12px 28px;margin:6px 0 12px}
+.bkchoice label{display:flex;gap:10px;align-items:flex-start;flex:1 1 280px;cursor:pointer}
+.bkchoice label>span{display:flex;flex-direction:column;gap:2px}
+.bkwarn{border:1px solid var(--warn);border-left-width:4px;padding:12px 14px;margin-top:14px;font-size:14px}
+@media(max-width:1180px){.bk{grid-template-columns:minmax(0,1fr)}.bkside{order:-1}}
+.bk>*{min-width:0}
+
+/* the player with the converted file by itself: nothing to compare, so no divider and no names of the two sides */
+.compare.single .cmpdivider,.compare.single .cmptag.tl,.compare.single .cmptag.tr,.compare.single .cmptag.br{display:none}

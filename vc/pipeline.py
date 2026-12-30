@@ -7,6 +7,7 @@ import os
 import re
 import shutil
 import sqlite3
+import subprocess   # only for the name of its timeout; every process is started through vc.tools
 import time
 from contextlib import contextmanager
 from dataclasses import replace
@@ -17,9 +18,9 @@ from .db import ACTIVE
 from .encoders import SPECS, Candidate, candidates, fmt_q, frames_on_gpu, rate_limit, video_args
 from .log import log
 from .redact import quote
-from .probe import TAG_MARKER, MediaInfo, disposition_args, probe, unlabelled_wide_colour
+from .probe import TAG_MARKER, MediaInfo, disposition_args, probe, unlabelled_wide_colour, use_picture_colours
 from .quality import whole
-from .tools import Cancelled, ErrorLines, Stalled, ToolError, Work, encoding, run_ffmpeg, working
+from .tools import FFPROBE, Cancelled, ErrorLines, Stalled, ToolError, Work, encoding, run, run_ffmpeg, working
 
 CODEC_NAMES = {"hevc": "hevc", "av1": "av1"}
 
@@ -268,6 +269,27 @@ def frame_times(output: list[float] | None, source: list[float] | None) -> dict:
     return found
 
 
+def outside_presentation(path: str, v_index: int, expect: int | None) -> list[int] | None:
+    """Which of the source's video packets, by their place in the order stored, the file itself leaves out of what it presents.
+
+    An MP4 or MOV can store pictures before or after the part its edit list presents: a clip trimmed on a
+    phone keeps every picture from the keyframe before the cut, and its edit list starts the film later. The
+    file's own reader marks those packets "discard", every decoder drops their pictures and no player shows
+    them, so they are not pictures a conversion can lose. The packet listing of the encode holds them all
+    the same. Returns None when the packets cannot be listed or are not the `expect` the listing holds,
+    so a count is never corrected by a listing of something else (`expect` None: nothing to hold it against).
+    """
+    try:
+        out = run([FFPROBE, "-v", "error", "-select_streams", str(v_index), "-show_entries", "packet=flags",
+                   "-of", "csv=p=0", path], timeout=600).stdout
+    except (ToolError, subprocess.TimeoutExpired, OSError):
+        return None
+    flags = [line for line in out.splitlines() if line.strip()]
+    if expect is not None and len(flags) != expect:
+        return None
+    return [i for i, flag in enumerate(flags) if "D" in flag]
+
+
 def missing_pictures(output: list[float] | None, source: list[float] | None) -> dict | None:
     """Which of the source's pictures have no picture in the output, found by their times. None without both listings.
 
@@ -367,6 +389,25 @@ def purge_leftovers(db) -> int:
     if removed:
         log.info("Startup: removed %d leftover temp item(s) from an interrupted run", removed)
     return removed
+
+
+# What ffmpeg prints last when a run ends early. None of it says why: the line before does.
+CLOSING_LINES = ("Nothing was written into output file", "Conversion failed", "Error while filtering", "Terminating thread",
+                 "Task finished with error code", "Error sending frames to consumers", "Could not open encoder before EOF")
+
+
+def named_reason(stderr: str | None, otherwise: str, paths: tuple = ()) -> str:
+    """The last line of a failed ffmpeg run that names the reason, without the lines such a run always closes with.
+
+    `paths` are taken out of the text: a line can name the file, and this goes into the log.
+    """
+    lines = [re.sub(r"^\[[^\]]*\]\s*", "", line.strip()) for line in (stderr or "").strip().splitlines() if line.strip()]
+    telling = [line for line in lines if not any(mark in line for mark in CLOSING_LINES)]
+    said = (telling or lines or [otherwise])[-1]
+    for path in paths:
+        if path:
+            said = said.replace(str(path), "the file")
+    return said[:300]
 
 
 def source_facts(info: MediaInfo) -> dict:
@@ -471,6 +512,17 @@ class Pipeline:
         self.detail["sampling_fallback"] = reason
         self.warn("sampling_fallback", "The one-process sample method was given up for this file and each sample was encoded "
                   f"and scored on its own instead: {reason}", {"reason": reason})
+
+    def _note_moved_samples(self, samples: list) -> None:
+        """Keep, and log, the samples that were cut at another place because the source stores no picture where they
+        were asked (it holds one picture there), and those left out because no place nearby has pictures."""
+        moved = getattr(samples, "moved", None)
+        if not moved:
+            return
+        self.detail["samples_moved"] = sorted([*self.detail.get("samples_moved", []), *moved], key=lambda e: e["at"])
+        log.info("Job %d: the source stores no picture at %d sample place(s), so they were cut at the nearest place with pictures: %s",
+                 self.job["id"], len(moved), "; ".join(f"{health.clock(e['at'])} " + (f"moved to {health.clock(e['to'])}" if e["to"] is not None else "left out")
+                                                       for e in moved[:30]))
 
     def _note_short_samples(self) -> None:
         """Keep, and log once, which samples gave fewer pictures than they have packets, and where in the file they are."""
@@ -630,6 +682,12 @@ class Pipeline:
             problem = testprofile.folder_problem(s["output_dir"])
             if problem:
                 raise Failed(problem + " The output of this test was to be kept there.")
+        # After the checks above, which judge the file by its header as before: only what the encode asks for changes.
+        relabelled = use_picture_colours(info)
+        if relabelled:
+            self.detail["colour_labels"] = {name: {"header": header, "pictures": pictures} for name, (header, pictures) in relabelled.items()}
+            log.info("Job %d: the header and the pictures state different colour labels (%s); the encode asks for the pictures', so nothing is converted",
+                     self.job["id"], ", ".join(f"{name}: header {header}, pictures {pictures}" for name, (header, pictures) in relabelled.items()))
         # decoding on the GPU is decided by its self-test alone (the switch was removed in 0.14.0)
         tested = hardware.gpu_decode()
         info.gpu_decode, info.gpu_measure = tested["available"], tested["measure"]
@@ -687,6 +745,7 @@ class Pipeline:
         samples = quality.extract_samples(
             info, self.workdir, config.SEARCH_SAMPLES.get(s["search_depth"], 6), float(s["sample_seconds"]), cancel=self.cancel,
             on_sample=lambda done, count: self.report(progress=EXTRACT_SHARE * done / count, message=f"Extracting sample {done + 1} of {count}"))
+        self._note_moved_samples(samples)
         sample_bytes = sum(x.bytes for x in samples)  # the source bytes of the spans that are scored
 
         encoders = hardware.pick_encoders(codec, s["hardware"])
@@ -1595,6 +1654,7 @@ class Pipeline:
             self.report("sampling", 0, f"A long file at risk ({why}): cutting {EXTRA_SAMPLES} more samples before the encode")
             more = quality.extract_samples(info, self.workdir, EXTRA_SAMPLES, float(s["sample_seconds"]), cancel=self.cancel, prefix="extra",
                                            on_sample=lambda done, count: self.report(progress=0.2 * done / count, force=False))
+            self._note_moved_samples(more)
             record["samples"] = len(more)
             spent = {"encode": 0.0, "score": 0.0}
             try:
@@ -1867,6 +1927,17 @@ class Pipeline:
         the stream differently, a time ffmpeg moved while copying), False is returned, the copy is thrown
         away and the file is encoded as before.
         """
+        # A file that stores pictures outside what it presents (an edit list hides them: a trimmed MP4 or MOV) is
+        # not copied. The output has no edit list, so a copy would show pictures the source does not, and both
+        # packet listings would still agree. Only those two containers can hide pictures this way.
+        if any(name in info.container for name in ("mov", "mp4")):
+            hidden = outside_presentation(info.path, info.v_index, None)
+            if hidden is None or hidden:
+                why = ("the source's packets could not be listed, so it is not known whether it stores pictures it does not present" if hidden is None else
+                       f"the source stores {len(hidden):,} picture{'' if len(hidden) == 1 else 's'} outside what it presents (its edit list leaves them out), and a copy would show them")
+                log.info("Job %d: the video is not copied: %s; encoding the video instead", self.job["id"], why)
+                self.detail["video_copy"] = {"used": False, "tried": False, "why": why, "checks": []}
+                return False
         dest = self._destination()
         self.temp_out = self._temp_path(dest)
         predicted = ("no setting that meets the quality target makes the video small enough" if grown is None else
@@ -2001,8 +2072,10 @@ class Pipeline:
         short = health.pictures_short(packets, pictures, info)
         if packets - pictures <= PICTURES_ALLOWED:
             check("pictures", True, f"{pictures:,} in the output for the source's {packets:,}" + (
-                f" ({found['empty']:,} more entries of the source hold no picture: \"show the last picture again\")" if found.get("empty") else ""))
-            if found.get("empty"):
+                f" ({found['empty']:,} more entries of the source hold no picture: \"show the last picture again\")" if found.get("empty") else "") + (
+                f" ({found['unshown']:,} more are stored in the source outside what it presents: its edit list leaves them out, so no player shows them)"
+                if found.get("unshown") else ""))
+            if found.get("empty") or found.get("unshown"):
                 self.detail["pictures"] = found
             return
         self.detail["pictures"] = found
@@ -2147,7 +2220,7 @@ class Pipeline:
                 raise
             # Frames kept on the GPU: a source this card cannot decode, or one that changes on the way, fails
             # there. The path through memory handles those, and hands the encoder the same pictures.
-            why = ((exc.stderr or "").strip().splitlines() or [str(exc)])[-1][:200]
+            why = named_reason(exc.stderr, str(exc), (info.path,))
             log.warning("Job %d: the encode with its frames kept on the GPU failed (%s); encoding again with the frames passed through memory",
                         self.job["id"], why)
             info.gpu_frames = False
@@ -2198,11 +2271,25 @@ class Pipeline:
                     source_packets = sum(held)
                     log.info("Job %d: %d of the source's %d video entries hold no picture (\"show the last picture again\"); "
                              "it holds %d pictures", self.job["id"], empty, len(held), source_packets)
+            unshown = 0
+            if not empty and source_packets - len(rows) > PICTURES_ALLOWED:
+                # Packets the file itself leaves out of what it presents (an edit list that starts after stored
+                # pictures) are no pictures to lose: they are taken out of the count and of the times.
+                outside = outside_presentation(info.path, info.v_index, source_packets)
+                if outside:
+                    unshown, gone = len(outside), set(outside)
+                    if src_seconds and len(src_seconds) == source_packets:
+                        src_seconds = [t for i, t in enumerate(src_seconds) if i not in gone]
+                    source_packets -= unshown
+                    log.info("Job %d: %d of the source's %d video packets lie outside what the file presents (its edit list leaves "
+                             "them out); it presents %d pictures", self.job["id"], unshown, source_packets + unshown, source_packets)
             self._frame_times = frame_times(out_times, src_seconds)
             if source_packets:
                 self._pictures = {"source": source_packets, "output": len(rows)}
                 if empty:
                     self._pictures["empty"] = empty
+                if unshown:
+                    self._pictures["unshown"] = unshown
                 if source_packets - len(rows) > PICTURES_ALLOWED:
                     self._pictures.update(missing_pictures(out_times, src_seconds) or {})
         except OSError:

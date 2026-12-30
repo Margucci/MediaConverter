@@ -20,11 +20,12 @@ jobs:
           python-version: "3.12"
       - name: Install the two ffmpeg builds, as in the image
         run: |
-          # Encoding and probing: the Jellyfin build, the one the image installs. Its releases are kept.
+          # Encoding and probing: the Jellyfin build, in the version the image installs. Its releases are kept.
           # Scoring and the audio check: a static build with libvmaf. Upstream deletes its daily builds after
           # about two weeks and keeps the last build of each month, so this is an end-of-month build.
           # Both are fixed by a checksum, so the tools under the tests change only when this file does
-          # (docs/testing.md, "The ffmpeg builds the checks use").
+          # (docs/testing.md, "The ffmpeg builds the checks use"). The Dockerfile names the same two builds,
+          # and a test fails when the two files differ.
           curl -fsSL https://github.com/jellyfin/jellyfin-ffmpeg/releases/download/v8.1.3-2/jellyfin-ffmpeg_8.1.3-2_portable_linux64-gpl.tar.xz -o jf.tar.xz
           echo "1df84d04c4322902dba81c290508cdf3d89524d210b9fe03154bea6c4e3bfbb6  jf.tar.xz" | sha256sum -c -
           mkdir jf && tar -xJf jf.tar.xz -C jf
@@ -42,12 +43,25 @@ jobs:
       - run: pip install --require-hashes -r requirements.txt -r requirements-dev.txt
       - run: pytest -q
 
+  # A pull request builds the image without publishing it, so a fault in the Dockerfile shows before the merge.
+  image-builds:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          push: false
+          cache-from: type=gha
+
   image:
     needs: test
     if: github.event_name == 'push'
     runs-on: ubuntu-latest
     permissions:
-      contents: read
+      contents: write   # for the version tag below; nothing else is written to the repository
       packages: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -74,3 +88,16 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+      - name: Mark the version as published
+        # The app's update notice announces a version only once this tag exists (vc/update.py), so only
+        # after its image can be downloaded. A tag pushed with this token starts no workflow run.
+        if: github.ref == 'refs/heads/main'
+        run: |
+          tag="v$(tr -d '[:space:]' < VERSION)"
+          echo "$tag" | grep -Eq '^v[0-9]+(\.[0-9]+){1,3}$'
+          if git ls-remote --exit-code --tags origin "refs/tags/$tag" > /dev/null; then
+            echo "$tag exists already"
+          else
+            git tag "$tag"
+            git push origin "$tag"
+          fi

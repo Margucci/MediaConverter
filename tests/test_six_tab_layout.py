@@ -38,22 +38,27 @@ def test_addresses_of_pages_that_moved_lead_to_their_new_place():
 def test_merged_settings_pages_answer_to_their_old_addresses():
     pages = PAGE[PAGE.index("const SETTINGS_PAGES = ["):PAGE.index("const SETTINGS_ALIAS")]
     assert re.findall(r'\{ id: "(\w+)", title: "([^"]+)"', pages) == [
-        ("common", "General"), ("quality", "Quality and files"), ("hardware", "Hardware and storage"), ("users", "Users"), ("system", "System"), ("about", "About")]
+        ("common", "General"), ("quality", "Quality and files"), ("hardware", "Hardware and storage"), ("users", "Users"),
+        ("backup", "App backup"), ("system", "System"), ("about", "About")]   # "App backup" is new in 0.16.0
     assert 'const SETTINGS_ALIAS = { general: "common", files: "quality", storage: "hardware" };' in PAGE
     assert 'state.settingsPage = SETTINGS_ALIAS[page] || page || "common"' in PAGE
     assert '["Savings and audio", ["min_savings_pct", "audio_mode"]]' in pages and '["Speed", ["cpu_limit_pct", "concurrency", "queue_order"]]' in pages
     # Every link inside the page points at a page that exists.
     for target in set(re.findall(r'#settings/(\w+)', PAGE)) - {"$"}:
-        assert target in ("common", "quality", "hardware", "users", "system", "about"), target
+        assert target in ("common", "quality", "hardware", "users", "backup", "system", "about"), target
 
 
 def test_about_is_inside_settings_and_the_exports_are_under_system():
     assert "function viewAbout" not in PAGE and "function aboutPanels() {" in PAGE
     system = PAGE[PAGE.index('else if (page.id === "system") {'):PAGE.index('else if (page.id === "hardware")')]
     assert "exportPanel()" in system and "updatePanel(" in system and "resetPanel()" in system
-    exports = PAGE[PAGE.index("function exportPanel() {"):PAGE.index("// ---------- settings import ----------")]
-    for label in ("Export settings", "Import settings", "Export logs", "Export redacted logs"):
+    exports = PAGE[PAGE.index("function exportPanel() {"):PAGE.index("// ---------- app backup ----------")]
+    for label in ("Export logs", "Export redacted logs"):
         assert f'"{label}"' in exports
+    # Since 0.16.0 the settings are exported and imported on the page "App backup", as "Export data" and "Import data".
+    assert '"Export settings"' not in PAGE and '"Import settings"' not in PAGE and 'href: "#settings/backup"' in exports
+    backup = PAGE[PAGE.index("// ---------- app backup ----------"):PAGE.index("// ---------- settings import ----------")]
+    assert '"Export data…"' in backup and '"Import data…"' in backup
     assert "logPanel()" in exports
     about = PAGE[PAGE.index("function aboutPanels() {"):PAGE.index("function exportPanel() {")]
     assert '"Included software"' in about and '"Changelog"' in about and "Export" not in about
