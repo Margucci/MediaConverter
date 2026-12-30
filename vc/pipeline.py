@@ -161,6 +161,7 @@ FRAME_TIME_LIMIT = 0.003   # seconds a picture's time in the output may differ f
 # not in the file, so no player shows them either).
 PICTURES_ALLOWED, LEADING_ALLOWED = 2, 16
 MISSING_LISTED = 20        # times of missing pictures kept in a job's details
+STEPS_LISTED = 5           # places where a source's picture times step back that a reason names
 SOURCE_LISTING_ORDER = "setts=pts=PTS:dts=N-1000000000000"
 
 
@@ -288,6 +289,45 @@ def outside_presentation(path: str, v_index: int, expect: int | None) -> list[in
     if expect is not None and len(flags) != expect:
         return None
     return [i for i, flag in enumerate(flags) if "D" in flag]
+
+
+def backward_steps(path: str, v_index: int) -> list[float] | None:
+    """Where the source's own picture times step back at a keyframe, in seconds from its first picture. None when unreadable.
+
+    Every picture stored before a keyframe is shown before it, so a keyframe timed earlier than a picture
+    stored before it is a place where the file's times run backwards: what a recording joined from two
+    takes can hold. ffmpeg's decoder stops trusting a file's picture times at the first such place and
+    takes the decode times from there on, which moves the pictures of a variable frame rate file. No
+    conversion can keep times that run backwards. Pictures the file hides itself (`outside_presentation`)
+    are left out. The packets are listed without decoding; a Matroska file is read whole for it, so this
+    is asked only once a file's frame times have failed, never for every file.
+    """
+    try:
+        out = run([FFPROBE, "-v", "error", "-select_streams", str(v_index), "-show_entries", "packet=pts_time,flags",
+                   "-of", "csv=p=0", path], timeout=600).stdout
+    except (ToolError, subprocess.TimeoutExpired, OSError):
+        return None
+    top, first, found = None, None, []
+    for line in out.splitlines():
+        stamp, _, flags = line.strip().partition(",")
+        if "D" in flags:
+            continue
+        try:
+            at = float(stamp)
+        except ValueError:
+            continue   # a packet without a time
+        if "K" in flags and top is not None and at < top - 1e-6:
+            found.append(at)
+        top = at if top is None else max(top, at)
+        first = at if first is None else min(first, at)
+    return [round(at - first, 3) for at in found]
+
+
+def stepped_back(steps: list[float]) -> str:
+    """The reason a file whose own picture times step back is kept, with the places."""
+    places = ", ".join(health.clock(at) for at in steps[:STEPS_LISTED]) + (" and more" if len(steps) > STEPS_LISTED else "")
+    return (f"The source's own picture times step back at {len(steps)} place{'s' if len(steps) != 1 else ''} ({places}), as where a recording "
+            "was joined. A conversion cannot keep every picture at its time in such a file, so the original is kept")
 
 
 def missing_pictures(output: list[float] | None, source: list[float] | None) -> dict | None:
@@ -1487,6 +1527,14 @@ class Pipeline:
             self.detail["checks"] = checks
             failed = [c for c in checks if not c["ok"]]
             structural = [c for c in failed if c["name"] != "quality"]
+            if [c["name"] for c in structural] == ["frame times"]:
+                # A fault of the file, not of the encode: its own times run backwards, and nothing can be converted to match them.
+                steps = backward_steps(info.path, info.v_index)
+                if steps:
+                    self.detail["time_steps"] = {"places": len(steps), "at": steps[:STEPS_LISTED]}
+                    log.info("Job %d: the source's picture times step back at %d place(s), first at %s; the encode's frame times "
+                             "could not match them", self.job["id"], len(steps), health.clock(steps[0]))
+                    raise Skip(stepped_back(steps))
             if structural:
                 raise Failed("Verification failed: " + "; ".join(f"{c['name']} ({c['detail']})" for c in structural),
                              issue="verification", data={"checks": structural})

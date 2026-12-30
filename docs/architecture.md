@@ -61,7 +61,9 @@ step. One process. Port 7645. Everything the program keeps is under the data fol
    rate, every track, attachments, chapters, flags) and whole-file VMAF. Frame count and rate are held
    against the frames the source decoded to during the encode; a header that disagrees is a warning,
    and a source labelled with one rate and averaging another (variable frame rate) is held to frame
-   count and duration. `_confirm_audio` compares each re-encoded track's packet listing with the
+   count and duration. When "frame times" alone fails and the source's own picture times step back at
+   a keyframe (`pipeline.backward_steps`), the file is kept with that reason instead of failing
+   (0.17.1). `_confirm_audio` compares each re-encoded track's packet listing with the
    fingerprint from step 4 and measures the track on the output only when they differ. `_coverage`
    picks the frames to score: every frame for a file under ten minutes or when the setting says so,
    otherwise the widest spacing of `quality.SPACINGS` (12, 6, 3) that still scores `MIN_SCORED`

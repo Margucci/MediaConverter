@@ -17,6 +17,13 @@ The version number lives in the `VERSION` file and is shown in the web UI under 
   in Statistics, the Library and the Test bench (720x1280 is 720p, not 1080p), the similar files a
   search starts from, the rule that leaves a probably-HDR file alone, and the colours the player assumes
   for a file without a label.
+- **A file whose own picture times step backwards is kept, with the reason.** A recording joined from
+  two takes can store a keyframe, and the pictures after it, with times that lie before pictures already
+  shown. ffmpeg stops trusting such a file's picture times at the first such place and uses its decode
+  times from there on, which moves the pictures of a variable frame rate file; the check "frame times"
+  refused that output, rightly, and the file failed as something the program should change. No
+  conversion can keep times that run backwards. Such a file now ends as "Kept original" with the number
+  of places and where they are, and is not listed under Issues.
 
 ### Upgrade notes
 - **Portrait files converted by earlier versions.** A portrait file whose longer side has 1,800 to 3,199
@@ -41,9 +48,15 @@ The version number lives in the `VERSION` file and is shown in the web UI under 
 - Finished jobs record which model scored them (`outcomes.scored_4k`); `learn.scored_as_now` leaves out
   a result scored with the other model than the one its picture gets now.
 - The player reads a file without a colour label as BT.709 when its shorter side has 720 lines or more.
+- When "frame times" is the only check that failed, `pipeline.backward_steps` lists the source's packets
+  (no decoding) and looks for keyframes timed before a picture stored ahead of them. With such a place
+  the job ends kept (`detail.time_steps`, reason "Picture times step back in the source", shown as a
+  warning); without one the failure stands as before.
 
 ### Fixed
 - A portrait video of 1080p or 1440p size was scored with the 4K quality model.
+- A file whose own picture times step backwards failed with "Verification failed: frame times" and was
+  listed under Issues, although no change to the program can convert it.
 - A portrait video was filed one or two size classes too high (720x1280 as 1080p, 480x854 as 720p).
 
 ## [0.17.0] - 2026-12-30

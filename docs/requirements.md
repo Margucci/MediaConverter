@@ -243,6 +243,9 @@ Decided after a run in which the encoder was idle for a third of the time while 
 - A portrait video is treated as the landscape video of the same size wherever the app decides by
   picture size, at every size and not only at 1080p (0.17.1, the owner's decision after portrait clips
   were found to be scored with the 4K model).
+- A file whose own picture times step backwards is kept with the reason and is not listed under Issues;
+  the app does not try to repair its times (0.17.1, the owner's choice between keeping, repairing and
+  leaving the failure as it was).
 - The player has a volume control (0.17.0, the owner's wish).
 - A kept original can be played from its details, like a converted file (0.17.0, the owner's wish).
 - The warning "Frame count or rate mismatch" is left out where the pictures a file hides itself explain

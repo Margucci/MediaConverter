@@ -15,6 +15,8 @@ From 0.17.1, on the owner's server:
   because the saving is below the minimum.
 - Whether the first portrait files search from the fixed start, and from a learned one after three.
 - The "Resolution" ring of Statistics after the first start.
+- The one file whose picture times step back: that a Retry ends as "Kept original" with two places
+  named, and how many more such files the library holds.
 
 From 0.17.0, on the owner's server:
 - A turned clip (a phone video held sideways) converted on the GPU: that its details name the turn, that

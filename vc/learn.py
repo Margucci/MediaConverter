@@ -34,6 +34,7 @@ CATEGORIES = (  # first match wins
     ("skipped", "bits per pixel", "Below the bitrate floor (by setting)"),
     ("skipped", "Source is already", "Already the target codec (by setting)"),
     ("skipped", "Source is damaged", "Damaged source"),
+    ("skipped", "picture times step back", "Picture times step back in the source"),
     ("skipped", "Shorter than", "Too short"),
     ("skipped", "Predicted saving", "Saving below the minimum"),
     ("skipped", "No setting that meets", "Saving below the minimum"),

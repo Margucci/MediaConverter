@@ -40,11 +40,13 @@ WARNING = {
     "12-bit video is not supported": "Unsupported bit depth",
     "File has more than one video stream; original kept so none is dropped": "More than one video stream",
     "Cannot be written to a Matroska file as it is: track 3. Original kept.": "Cannot be written to Matroska",
+    "The source's own picture times step back at 2 places (0:00:41, 0:01:37), as where a recording was joined. A conversion cannot keep "
+    "every picture at its time in such a file, so the original is kept": "Picture times step back in the source",
     "The picture size could not be read from the file (it states 0x0), so it cannot be converted; original kept": "Other",
 }
 # Decided as warnings: a new kept reason must be added to one of the two lists, here and in learn.
 WARNING_LABELS = {"Possibly HDR without a label", "Interlaced video", "Unsupported bit depth", "More than one video stream",
-                  "Damaged source", "Cannot be written to Matroska"}
+                  "Damaged source", "Cannot be written to Matroska", "Picture times step back in the source"}
 
 
 @pytest.fixture()
