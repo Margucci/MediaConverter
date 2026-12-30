@@ -149,3 +149,16 @@ def convert(src, out, **settings):
     job_id = db.add_job(str(src), root=os.path.dirname(os.path.dirname(str(src))), force=True)
     pipeline.Pipeline(db, db.claim_next(), db.settings(), threading.Event()).run()
     return db.get_job(job_id)
+
+
+def held_picture(path, seconds=150, hold=(40, 102)):
+    """A variable frame rate MP4 that shows one picture from `hold[0]` to `hold[1]` and stores nothing meanwhile.
+
+    MP4 stores how long each picture is shown, so the held picture's packet carries the whole hold; a sample
+    cut inside the hold has no picture of its own. Returns the seconds the hold lasts.
+    """
+    begin, end = hold
+    subprocess.run([FFMPEG, "-v", "error", "-y", "-f", "lavfi", "-i", f"testsrc2=s=320x180:r=24:d={seconds}",
+                    "-vf", f"select='lt(t,{begin})+gte(t,{end})'", "-fps_mode", "vfr", "-pix_fmt", "yuv420p", "-c:v", "libx264",
+                    "-preset", "veryfast", "-g", "48", str(path)], check=True)
+    return end - begin

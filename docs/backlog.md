@@ -33,7 +33,11 @@ From 0.14.0, on the owner's server:
   "bitrate mismatch" note still appears.
 - A file whose video was copied: that History says "video copied" and the saving is the audio's.
 - Start, Move to top and Move to bottom on the real queue; "Prepare for update" before the next install.
-- That the update notice appears when the next version is published.
+- That the update notice appears when the next version is published, and since 0.15.3 only once its
+  image is out (the release after 0.15.3 is the first that shows it).
+- Retry of the file that failed with "exited with code 187": its samples should now be moved; whether its
+  full encode then passes the duration check on the GPU encoder (see "Open questions").
+- Settings right after a start of the container: "GPU checks running" for some twenty seconds, then the results.
 - The new layout in the owner's browsers and on a phone.
 
 From 0.13.2, on the owner's server:
@@ -127,12 +131,24 @@ The owner runs the Test bench on their server and exports the results (tests and
 
 ## The ffmpeg builds under the checks
 
-- Since 0.11.0 the checks use the image's layout with two fixed builds (docs/testing.md). The image
-  itself still takes the newest Jellyfin package and the newest static build when it is built. Pinning
-  the image to the same two builds would make checks and image identical; it is not asked for, and it
-  would need a way to learn of new versions (the weekly CI job under "Ideas", below).
+- Since 0.11.0 the checks use the image's layout with two fixed builds, and since 0.15.3 the image
+  installs the same two (docs/testing.md). Nothing tells anyone of a newer build yet: see the weekly CI
+  job under "Ideas", below. Until then a newer ffmpeg arrives only when someone changes the workflow and
+  the Dockerfile together.
 - x265 4.4 changes sizes at the same quality level and makes single samples disagree with a joined
   run. Look at the CPU encoder's sample method before the image's build moves to it.
+
+## Open questions
+
+- A file that holds one picture for long (variable frame rate, stored with each picture's own length, as
+  MP4 does): since 0.15.3 its samples are moved off the hold. Its full encode with the CPU encoder of the
+  checks then writes the hold's length on another packet, a few pictures later, so the output states a
+  longer duration than the source and the duration check refuses it; the original is kept. Seen on a
+  generated file only. Whether a hardware encoder does the same is not known. If it does, the fix belongs
+  in the full encode (state each packet's length from the picture times), not in the check.
+- Samples moved off a hold keep clear of every other sample's place, also of one that will itself be
+  moved. In a short file with many samples in one hold most are left out for that reason. Fine for long
+  files, where samples are minutes apart; a smarter choice of the next free place is possible.
 
 ## Open questions from the 0.5.0 run
 
@@ -181,8 +197,8 @@ The owner runs the Test bench on their server and exports the results (tests and
 - An opt-in CPU x265 retry when the GPU encoder cannot save space.
 - A weekly CI job that opens a pull request when ffmpeg or libvmaf publish a new
   version, so updates are tested and chosen rather than automatic. Python packages, the base image and
-  the CI actions already arrive that way; the two ffmpeg builds still follow their publishers' current
-  release. Advised against updating components inside a running container. The owner wants to revisit this.
+  the CI actions already arrive that way; the two ffmpeg builds are fixed since 0.15.3 and nothing
+  proposes a newer one. Advised against updating components inside a running container. The owner wants to revisit this.
 - Choosing the Test bench set by library size (three files for each of the ten largest combinations, one
   for each of the next twenty). Declined for now: a run over every type is planned instead.
 - Faster search options that were measured or estimated and not adopted: running two configurations at

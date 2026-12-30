@@ -51,6 +51,8 @@ def detect(force: bool = False) -> dict[str, dict]:
 
 
 _decode: dict | None = None
+_decode_run = threading.Lock()
+_checks = 0   # self-test runs under way (start_checks); the pages say "GPU checks running" meanwhile
 
 
 def _picture_hash(binary: str, pre: list[str], clip: str) -> str:
@@ -86,12 +88,20 @@ def gpu_decode(force: bool = False) -> dict:
                 way must run. Sample trials always take the present path, so this has to be exact
                 or the search would have tuned for other pictures than the encode gets.
     """
-    global _decode
     import os
     import tempfile
     with _lock:
         if _decode is not None and not force:
             return _decode
+    with _decode_run:   # one test at a time: a caller that arrives while it runs waits for its answer
+        with _lock:
+            if _decode is not None and not force:
+                return _decode
+        return _test_gpu_decode(os, tempfile)
+
+
+def _test_gpu_decode(os, tempfile) -> dict:
+    global _decode
     nvidia = [n for n, d in detect().items() if d["available"] and SPECS[n].vendor == "nvidia"]
     # "applicable" is False on a system without an NVIDIA encoder, where the setting simply does nothing.
     result = {"applicable": bool(nvidia), "available": False, "measure": False, "select": False, "frames": {8: False, 10: False}, "detail": ""}
@@ -234,6 +244,38 @@ def half_step_report(force: bool = False) -> dict[str, dict]:
             half_steps(name, force)
     with _lock:
         return dict(_half)
+
+
+def run_checks(force: bool = False) -> None:
+    """The GPU self-tests (decoding, half steps of the quality level), one after the other. They take some
+    twenty seconds on a GPU, so they run on a thread of their own after a start (`start_checks`) and no page waits."""
+    global _checks
+    try:
+        gpu_decode(force)
+        half_step_report(force)
+    except Exception as exc:   # each test reports its own failure; this is only what nobody expected
+        _log.warning("GPU checks: stopped by %s: %s", type(exc).__name__, exc)
+    finally:
+        with _lock:
+            _checks -= 1
+
+
+def start_checks(force: bool = False) -> bool:
+    """Start the self-tests in the background unless a run is under way. True when a run was started."""
+    global _checks
+    with _lock:
+        if _checks:
+            return False
+        _checks += 1
+    threading.Thread(target=run_checks, args=(force,), name="vc-gpu-checks", daemon=True).start()
+    return True
+
+
+def checks_known() -> dict:
+    """What the self-tests have found so far, without running any, for a page that must answer at once.
+    "checking" is true while a run is under way or the decoding test has no result yet."""
+    with _lock:
+        return {"gpu_decode": _decode, "half_steps": dict(_half), "checking": bool(_checks) or _decode is None}
 
 
 def pick_encoders(codec: str, preference: str = "auto") -> list[str]:

@@ -217,6 +217,13 @@ Decided after a run in which the encoder was idle for a third of the time while 
   encoded file's size is checked right after the encode, and the original is kept when it saves less.
   The encode time of such a file is spent; its verification is not. A file in work shows the real
   saving as soon as it is known.
+- A sample that lands where the source holds one picture is cut at another place, the nearest that has
+  pictures, and is left out only when there is none (0.15.3, the owner's wish after one file failed there).
+- A newer version is announced only once its image can be downloaded (0.15.3, the owner's yes after a
+  check named a version that was still being built).
+- Pages answer at once after a start; the GPU self-tests run in the background (0.15.3, the owner's yes).
+- The image carries the ffmpeg builds the checks ran on; GPU support for NVIDIA, Intel and AMD stays as
+  it was (0.15.3, the owner's yes). Newer builds arrive only with a release that names them.
 - Old MPEG-4 files: an entry that holds no picture is not a missing picture (0.15.0, the owner's yes).
 - A waiting file can be started on its own while the queue is paused, and moved to the top or the
   bottom of the queue (0.14.0, the owner's requests), for conversions and health checks.

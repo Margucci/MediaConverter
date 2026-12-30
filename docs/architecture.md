@@ -25,7 +25,10 @@ step. One process. Port 7645. Everything the program keeps is under the data fol
    track alone into the work folder, measures it against the source, and either sets the track back to
    copy or replaces the estimated saving by the real one. It keeps a fingerprint of the track's packet
    listing (count and hash of every packet's time and size). The stand-alone file is deleted.
-5. **Quality search** (`quality.py`): short samples are stream-copied from across the file. For each
+5. **Quality search** (`quality.py`): short samples are stream-copied from across the file. A sample
+   whose span stores no picture (the source holds one picture there) is cut again at the nearest place
+   that has pictures, clear of the other samples, or left out (`quality.nearest_pictures`; noted in
+   `detail.samples_moved`). For each
    candidate encoder configuration (`encoders.py`, how many depends on the search depth) the search
    encodes the samples at a quality level, scores them with VMAF, predicts the level that should just
    pass, and repeats until the lowest passing whole level is found; then half a step further is tried
@@ -130,7 +133,7 @@ the handles (`Manager.pause`, `resume`, `paused_ids`); the routes are `POST /api
 | `pipeline.py` | One job from probe to finalize; health checks |
 | `probe.py` | ffprobe into `MediaInfo` |
 | `encoders.py` | Encoder definitions, the candidate configurations per encoder and content type, the NVENC level and maximum bitrate (`rate_limit`), which encoders take half steps |
-| `hardware.py` | Which encoders work on this machine, GPU readings, the GPU self-tests (decode, picking frames, encode frames kept on the GPU), the half-step self-test |
+| `hardware.py` | Which encoders work on this machine, GPU readings, the GPU self-tests (decode, picking frames, encode frames kept on the GPU), the half-step self-test. The self-tests run on a thread of their own from the start of the app (`start_checks`); pages read `checks_known()` and never wait |
 | `quality.py` | Sample cutting, trial encodes (combined or separate), VMAF measurement at every frame or at a spacing, the search, bitrate profile of an encode |
 | `issues.py` | The Issues list: the kinds, recording, listing, the redacted export |
 | `classify.py` | Animation or live action |
@@ -138,7 +141,7 @@ the handles (`Manager.pause`, `resume`, `paused_ids`); the routes are `POST /api
 | `cpu.py` | The CPU limit: which CPUs video work may use, the smaller set for scoring, the container quota |
 | `compare.py` | The side-by-side player: which two files a finished job can be played from, the paired stream and the exact stills, the one player and its processes |
 | `health.py` | Detects damaged sources, classifies the fault, repairs container faults by a verified remux |
-| `update.py` | The update notice (reads the published `VERSION` and `CHANGELOG.md`, sends nothing about the installation, installs nothing) and the state "Prepare for update" |
+| `update.py` | The update notice (reads the published `VERSION` and `CHANGELOG.md` and, for a newer version, `VERSION` at that version's tag, which the release job makes once the image is pushed; sends nothing about the installation, installs nothing) and the state "Prepare for update" |
 | `mpeg4.py` | Reads the picture headers of an MPEG-4 Part 2 stream: which entries hold a picture of their own, for the check "pictures" and the Thorough health check |
 | `logexport.py` | The log export: the whole stored log, every finished file, files in work and the waiting line, written to disk and split into parts with a manifest |
 | `recheck.py` | One-time pass at start-up: conversions an earlier version kept as damaged or failed on frame times for a fault of the program are queued again |
@@ -159,7 +162,8 @@ the handles (`Manager.pause`, `resume`, `paused_ids`); the routes are `POST /api
 ## Two ffmpeg builds
 
 The image carries jellyfin-ffmpeg (encoding and probing; it bundles the GPU driver stacks) and a static
-BtbN build (VMAF and audio checks; `VC_FFMPEG_VMAF`), because jellyfin-ffmpeg has no libvmaf. Neither has
+BtbN build (VMAF and audio checks; `VC_FFMPEG_VMAF`), because jellyfin-ffmpeg has no libvmaf. Both are
+fixed by version and checksum in the Dockerfile and are the builds the checks run on (docs/testing.md). Neither has
 the CUDA version of VMAF, so measurement runs on the CPU. Decoding for audio checks must use the BtbN build.
 
 ## Access control

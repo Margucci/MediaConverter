@@ -47,10 +47,10 @@ async def lifespan(app: FastAPI):
                         "This value will not reset it again.", auth.DEFAULT_USER)
     log.log.info("Media Converter %s started. Encoders available: %s", __version__,
                  ", ".join(name for name, e in hardware.detect().items() if e["available"]) or "none")
-    # Whether each hardware encoder acts on half a step of its quality level: tested now, so the answer is
-    # in the log from the start. (CPU encoders are tested when one is first used.)
-    threading.Thread(target=lambda: [hardware.half_steps(n) for n, e in hardware.detect().items()
-                                     if e["available"] and e["vendor"] != "cpu"], name="vc-half-steps", daemon=True).start()
+    # The GPU self-tests (decoding, and whether each hardware encoder acts on half a step of its quality
+    # level) run now on a thread of their own, so the answers are in the log from the start and no page
+    # waits for them. (CPU encoders are tested when one is first used.)
+    hardware.start_checks()
     locations.apply(db)   # the media folders an Admin chose join the ones named in VC_MEDIA_ROOTS
     manager = Manager(db)
     manager.player_files = compare.player.files
@@ -383,10 +383,17 @@ def _depths(encoders: dict) -> dict:
 
 @app.get("/api/system")
 def system(refresh: bool = False):
+    """What this system can do. It never waits for the GPU self-tests: while they run (some twenty seconds
+    after a start, or after "Re-test encoders") the answer says `checking` and carries what is known so
+    far, and the page asks again. Only the encoder tests of a re-test are waited for."""
     encoders = hardware.detect(force=refresh)
+    if refresh:
+        hardware.start_checks(force=True)
+    known = hardware.checks_known()
+    if known["checking"]:
+        hardware.start_checks()   # no run under way and no result: start one (does nothing while one runs)
     return {"version": __version__, "encoders": encoders, "search_depths": _depths(encoders), "libvmaf": hardware.has_libvmaf(), "audio_metric": audiocheck.available(),
-            "gpu_decode": hardware.gpu_decode(force=refresh),
-            "half_steps": hardware.half_step_report(force=refresh),
+            "gpu_decode": known["gpu_decode"], "half_steps": known["half_steps"], "checking": known["checking"],
             "cpu": tools.configure(db.settings()).public(), "defaults": dict(config.DEFAULTS),
             "gpus": hardware.gpu_stats(), "media_roots": config.MEDIA_ROOTS, "running": manager.running_ids()}
 
@@ -410,7 +417,7 @@ def _update_state() -> dict:
     if preparing:
         in_work = len(manager.running_ids())
         preparing = {**preparing, "in_work": in_work, "ready": in_work == 0}
-    return {"notice": update.notice(db, settings), "preparing": preparing, "image": update.IMAGE}
+    return {"notice": update.notice(db, settings), "building": update.building(db, settings), "preparing": preparing, "image": update.IMAGE}
 
 
 @app.get("/api/system/history")
@@ -646,7 +653,8 @@ def update_check_now():
         raise HTTPException(409, "The update check is turned off in Settings.")
     found = update.check(db)
     # "running" is read by the page's message: without it the message said "Running: undefined".
-    return {"running": __version__, "latest": found["latest"], "error": found["error"], "notice": update.notice(db, db.settings())}
+    return {"running": __version__, "latest": found["latest"], "building": found["building"], "error": found["error"],
+            "notice": update.notice(db, db.settings())}
 
 
 @app.post("/api/jobs/{job_id}/retry")

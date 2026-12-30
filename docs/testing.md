@@ -37,10 +37,16 @@ What the move showed, because the suite had never run on the image's own encoder
   tone (compression level 0, so it is clearly above the 120 kb/s rule of the audio plan under both),
   and colour labels given through the encoder's own options. No expectation was loosened.
 
-To move either build, change address and checksum in the workflow and run the whole suite. The image
-itself still installs the newest `jellyfin-ffmpeg8` package and the newest static build at build time
-(Dockerfile), so the image can be ahead of the checks: compare the version line in the image job's log
-with the workflow when a check and the server disagree. Before x265 4.4 reaches the image, the CPU
+Since 0.15.3 the image installs these same two builds: the Dockerfile names the Jellyfin version and the
+static build's address, each with a checksum, and `tests/test_image_installs_the_ffmpeg_builds_the_checks_use.py`
+fails when the Dockerfile and the workflow differ. The encoder build is the same version in two packagings:
+the checks use the portable archive, the image the Debian package (bookworm), because that package brings
+the NVIDIA, Intel and AMD driver stacks. Up to 0.15.2 the image took the newest of both on the day it was
+built, so it could be ahead of the checks.
+
+To move either build, change address or version and the checksum in the workflow and in the Dockerfile in
+one commit and run the whole suite. A pull request builds the image without publishing it (job
+`image-builds`), so a wrong address or checksum shows there. Before x265 4.4 reaches the image, the CPU
 encoder's sample predictions need a look (the test above).
 
 | File | Covers | Time |
@@ -109,6 +115,10 @@ encoder's sample predictions need a look (the test above).
 | `tests/test_track_marks_stay_as_the_source_has_them.py` | No track is marked default unless the source marked it, in every command that writes a kept file; the subtitle check names what differs | under a minute |
 | `tests/test_film_packet_lists_do_not_hold_up_the_pages.py` | A listing of 200,000 packets is read within a time limit, in both readings; what they return; no list is copied per item anywhere in the program; a slow answer is logged once a minute by its route | seconds |
 | `tests/test_clicks_answer_at_once_on_a_slow_line.py` | The refresh asks for everything together and runs one at a time; no redraw under a pressed pointer; chart, pause and resume drawn at once; the busy look (page source) | seconds |
+| `tests/test_update_notice_waits_for_the_image.py` | A version that is merged and not published is not announced; it is announced once its tag exists; the check repeats every ten minutes meanwhile; the tag's address and what a missing tag or a failure means; the release job's tag step | seconds |
+| `tests/test_system_details_do_not_wait_for_the_gpu_checks.py` | The system details answer while the GPU self-tests run, the result follows, one run at a time, a job waits for the run under way; the page's "GPU checks running" (no GPU needed: the test is replaced by one that waits) | seconds |
+| `tests/test_a_sample_without_pictures_moves_to_the_nearest_place_that_has_some.py` | A made-up file that holds one picture for a minute: samples in the hold are moved forward or back, clear of each other, or left out; both sample methods; uncounted samples are counted; the search of a whole job and the further samples of a long file | 1 min |
+| `tests/test_image_installs_the_ffmpeg_builds_the_checks_use.py` | Dockerfile and workflow name the same two ffmpeg builds with checksums; nothing "latest"; a pull request builds the image without publishing | seconds |
 | `tests/test_update_notice_folds_stay_open.py` | The update notice's folds keep their open state across redraws (page source) | seconds |
 | `tests/test_queue_page_panels_fold_and_count_in_queue.py` | Recently finished across the page above the Rundown; both fold; the count tag; remembered on a wide screen, closed at every load on a phone (page source) | seconds |
 | `tests/test_chart_stage_names_keep_apart.py` | The rule that places the stage names above the chart, worked through for every spacing; the page's copy of the rule | seconds |
@@ -201,6 +211,10 @@ These have only been exercised on the owner's server or not at all. State them i
 | Track marks as the source has them (0.15.0) | Whole conversions with CPU encoders of generated files with two audio and two subtitle tracks. The two real files that failed on it have not been run again |
 | Pages while a film is finished (0.15.1) | The freeze was found on a real server. Reproduced here with made-up data: while a listing of a film's packets was read the old way, the Statistics request over a library of tens of thousands of made-up files took as long as the reading (about a minute) instead of a quarter of a second, and a single setting asked a second later waited behind it. With the readings corrected: a fifth of a second for 200,000 packets. Not run on a real server; the log line for slow answers is there to show whether anything else holds up the pages |
 | Click response, folds, Queue panels, chart names, reasons lists, slow and failed loads (0.15.1) | Browser checks in headless Chromium with made-up data, with 150 and 400 ms added to every request: showing the chart took 6 to 16 ms (before: about half a second and more), 90 of 90 presses held for 110 ms arrived (before: 81), a page was filled after one round trip. Folds stayed open over three refreshes. The Queue panels were checked at 1600 wide and as an emulated phone: order, widths, the stored choice, closed at every load on the phone, no sideways scrolling. Every bar's number equalled its list. Not checked: Safari, Firefox, a real phone, a real tunnel |
+| Samples moved off a held picture (0.15.3) | A generated MP4 that shows one picture for 62 seconds, with the CPU encoder: the cut, both sample methods, the search of a whole job and the 25 further samples. The fault was seen on one real file; that file has not been run again. The full encode of such a file is not covered: with the CPU encoder of the checks the output states a wrong length and the duration check refuses it (docs/backlog.md). Whether NVENC does the same is not known |
+| Update notice that waits for the image (0.15.3) | Automated tests with the answers supplied by the test; the tag's address was tried by hand against the public host (an existing tag answers, a missing one says "not found"). The real window between a merge and its image shows only at the next release, and only for an installation that already runs 0.15.3 |
+| System details without waiting (0.15.3) | Automated tests in which the GPU test is replaced by one that waits, and a browser check. The real self-tests need a GPU: their duration and the page during them are not tested |
+| Image pinned to the checks' ffmpeg builds (0.15.3) | The pull request built the image from the new Dockerfile. The image was not started on a GPU: that the pinned Debian package drives NVIDIA, Intel and AMD as the repository's package did rests on it being the same package of the same project |
 | Minimum saving held against the encoded file (0.15.2) | Whole conversions with a CPU encoder of generated clips. A file whose samples are easier than the rest cannot be generated reliably, so the encode's output is made larger after the real encode. The miss was seen on one real file on the owner's server; no real run of the new check yet. The card's "real saving" was checked in a browser with made-up data |
 | Video copy under 5% (0.15.0) | Generated files with CPU encoders. The 5% rests on two real files; no real run yet |
 | Samples counted and cut again (0.15.0) | A generated x265 file with keyframe marks set on ordinary pictures and its seek index hidden. That a real file's short sample has this cause is inferred, not read from the file |

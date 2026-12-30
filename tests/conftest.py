@@ -10,12 +10,18 @@ ADMIN_PASSWORD = "correct horse battery"
 
 @pytest.fixture(autouse=True)
 def no_update_check(monkeypatch):
-    """No test reaches out to the published version: the check finds the address unreachable unless a test supplies an answer."""
+    """No test reaches out to the published version: the check finds the address unreachable unless a test supplies an answer.
+
+    A version a test supplies counts as published (its image can be downloaded) unless the test says otherwise;
+    `update.read`, the one function that makes a request, is closed for every test.
+    """
     from vc import update
 
     def unreachable(name):
         raise OSError("tests do not use the network")
+    monkeypatch.setattr(update, "read", unreachable)
     monkeypatch.setattr(update, "fetch", unreachable)
+    monkeypatch.setattr(update, "published", lambda version: True)
     monkeypatch.setattr(update, "FIRST_AFTER", 10 ** 9)
 
 

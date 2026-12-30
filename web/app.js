@@ -1130,6 +1130,7 @@ const showJob = guard(async (id) => {
           h("td", { class: "mono", style: "font-size:12px" }, x.error ? (Array.isArray(x.error) ? x.error.join("\n") : String(x.error)) : (x.trials || []).map((t) => `${t.q}: ${t.vmaf}/${t.p1}${t.peak_mbps ? ` (peak ${t.peak_mbps} Mb/s)` : ""}`).join("   ")),
           h("td", {}, x.error ? "encoder error" : x.no_saving ? "stopped: too large to save space" : x.ceiling && !x.reached_target ? "stopped: encoder at its bitrate ceiling" : x.reached_target ? `q ${x.q}, ${bytes(x.sample_bytes)}${x.ceiling ? " (search ended at a bitrate ceiling)" : ""}` : "target not reached")))))) : null,
       method ? h("div", { class: "msg" }, method === "combined" ? "Samples were encoded as one stream and scored while it was produced (one process per trial)." : `Each sample was encoded and scored on its own (one process per sample)${d.sampling_fallback ? `: ${d.sampling_fallback}` : ""}.`) : null,
+      d.samples_moved && d.samples_moved.length ? h("div", { class: "msg", id: "samples-moved" }, `The source stores no picture at ${d.samples_moved.length} sample place${d.samples_moved.length === 1 ? "" : "s"} (it holds one picture there), so each was cut at the nearest place with pictures: ${d.samples_moved.map((x) => `${clock(x.at)} ${x.to === null ? "left out, no place nearby" : `moved to ${clock(x.to)}`}`).join(", ")}.`) : null,
       d.samples_short && d.samples_short.length ? h("div", { class: "msg", id: "samples-short" }, `Samples that gave fewer pictures than they have packets, by their place in the file: ${d.samples_short.map((x) => `${clock(x.at)} (${x.scored} of ${x.packets})`).join(", ")}.`) : null,
       d.margin_missed ? h("div", { class: "msg" }, `No setting reached the target plus the sample margin of ${d.margin_missed.margin}. ${d.margin_missed.config} at q ${d.margin_missed.q} reached the target itself on the samples (VMAF ${d.margin_missed.sample_vmaf}, 1% low ${d.margin_missed.sample_p1}), so the file was encoded and the whole-file check decided.`) : null,
       d.extra_samples ? h("div", { class: "msg" }, `More samples before the encode: a long file and a close call (${d.extra_samples.reason}), so ${d.extra_samples.samples} more samples were scored first.`) : null,
@@ -1839,7 +1840,7 @@ function systemPanel(st, sys) {
   const s = st.settings;
   return h("section", { class: "panel block" },
     h("div", { class: "between" }, h("span", { class: "label" }, sys ? `System · version ${sys.version}` : "System"),
-      h("button", { class: "quiet", onclick: guard(async () => { state.system = await api("/system?refresh=true"); render(); toast("Encoders re-tested."); }) }, "Re-test encoders")),
+      h("button", { class: "quiet", onclick: guard(async () => { state.system = await api("/system?refresh=true"); render(); followChecks(); toast(state.system.checking ? "Encoders re-tested. The GPU checks are running." : "Encoders re-tested."); }) }, "Re-test encoders")),
     sys ? h("div", { class: "scroll" }, h("table", { style: "min-width:520px" },
       h("thead", {}, h("tr", {}, ["Encoder", "Hardware", "Status"].map((t) => h("th", { scope: "col" }, t)))),
       h("tbody", {}, Object.entries(sys.encoders).map(([name, e]) => h("tr", {}, h("td", { class: "name" }, name), h("td", {}, e.label),
@@ -1853,6 +1854,7 @@ function systemPanel(st, sys) {
         h("button", { need: "admin", class: "quiet small", onclick: guard(async () => { if (!confirm("Forget every file already processed? The app then looks at all files again when they are added or watched. Converted files are still recognized by their tag and are not converted twice.")) return; const r = await api("/ledger/clear", "POST"); toast(`${r.deleted} processed files forgotten.`); refresh(); }) }, "Forget all"))),
     sys && sys.half_steps && Object.keys(sys.half_steps).length ? h("div", { style: "padding:10px 12px" }, h("div", { class: "label" }, "Half steps of the quality level"),
       h("div", { class: "checks one", style: "margin-top:6px" }, Object.entries(sys.half_steps).map(([name, t]) => h("div", { class: t.usable ? "ok" : "no" }, `${name}: ${t.detail}`)))) : null,
+    sys && sys.checking ? h("div", { class: "msg", id: "gpu-checks-running", role: "status", style: "padding:10px 12px" }, "GPU checks running. They take about 20 seconds after a start; the results appear here by themselves.") : null,
     sys && sys.gpu_decode && sys.gpu_decode.applicable ? h("div", { style: "padding:10px 12px" }, h("div", { class: "label" }, "GPU decoding self-test"),
       h("div", { class: "checks one", style: "margin-top:6px" }, [
         ["Decoding for encodes", sys.gpu_decode.available], ["Decoding for quality measurement", sys.gpu_decode.measure],
@@ -2001,7 +2003,9 @@ function updatePanel(st, switchGroup) {
   const checkNow = guard(async () => {
     const r = await api("/update/check", "POST");
     await refresh();
-    toast(r.error ? `The published version could not be read: ${r.error}` : r.latest === r.running ? `Version ${r.running} is the newest.` : `Published version: ${r.latest}. Running: ${r.running}.`);
+    toast(r.error ? `The published version could not be read: ${r.error}`
+      : r.building ? `Version ${r.building} is being built. It is announced once its image can be downloaded, usually within the hour. Running: ${r.running}.`
+      : r.latest === r.running ? `Version ${r.running} is the newest.` : `Published version: ${r.latest}. Running: ${r.running}.`);
     if (state.view === "settings") redrawSettings();
   });
   const sys = state.system;
@@ -2011,7 +2015,8 @@ function updatePanel(st, switchGroup) {
       h("h2", { class: "label", style: "margin:0" }, `Update · running version ${sys ? sys.version : ""}`),
       h("div", { class: "export-row", style: "padding-top:12px" },
         h("span", { class: "msg" }, n ? h("b", {}, `Version ${n.latest} is available. `) : null,
-          n ? null : st.settings.update_check ? "No newer version was found at the last check. " : "The check for newer versions is switched off. ",
+          u.building ? h("span", { id: "update-building" }, `Version ${u.building} is being built and is announced once its image can be downloaded. `) : null,
+          n || u.building ? null : st.settings.update_check ? "No newer version was found at the last check. " : "The check for newer versions is switched off. ",
           st.settings.update_check ? "Check now reads the published version once." : "Switch it on above to use Check now."),
         h("button", { need: "admin", type: "button", class: "quiet", id: "update-check-now", disabled: st.settings.update_check ? null : "", onclick: checkNow }, "Check now")),
       n && (n.entries || []).length ? h("div", { class: "export-row" }, h("details", { class: "more" }, h("summary", {}, "What changed"), whatChanged(n))) : null,
@@ -2022,10 +2027,26 @@ function updatePanel(st, switchGroup) {
       h("div", { class: "export-row" }, h("details", { class: "more", open: p && p.ready ? "" : null }, h("summary", {}, "Install steps"), installSteps(u.image))))];
 }
 
+// The system details never wait for the GPU self-tests (some twenty seconds after a start). While the
+// answer says `checking` the page shows "GPU checks running" and asks again every two seconds, one
+// request at a time, until the results are in.
+function loadSystem() {
+  if (state.systemLoading) return;
+  state.systemLoading = true;
+  clearTimeout(state.systemTimer);
+  api("/system").then((s) => { state.system = s; if (state.view === "settings") redrawSettings(); })
+    .catch((e) => toast(e.message))
+    .finally(() => { state.systemLoading = false; followChecks(); });
+}
+function followChecks() {
+  clearTimeout(state.systemTimer);
+  if (state.system && state.system.checking) state.systemTimer = setTimeout(loadSystem, 2000);
+}
+
 function viewSettings() {
   const st = state.status;
   if (!st) return [h("div", { class: "panel empty" }, "Connecting…")];
-  if (!state.system) api("/system").then((s) => { state.system = s; if (state.view === "settings") redrawSettings(); }).catch((e) => toast(e.message));
+  if (!state.system) loadSystem();
   const s = st.settings, sys = state.system;
   const defaults = sys ? sys.defaults : null;
   const locked = !can("admin");

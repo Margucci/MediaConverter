@@ -3,6 +3,63 @@
 All notable changes are recorded here. Versions follow [Semantic Versioning](https://semver.org/).
 The version number lives in the `VERSION` file and is shown in the web UI under About and Settings.
 
+## [0.15.3] - 2026-12-29
+
+### Highlights
+- **A sample cut where the source holds one picture no longer fails the job.** A file with a variable
+  frame rate can show one picture for a minute and store nothing meanwhile. A sample cut inside such a
+  hold had no picture, and the job failed with "ffmpeg exited with code 187"; Retry failed the same way.
+  The sample is now cut at the nearest place that has pictures, and is left out only when there is none.
+- **The update notice waits for the image.** A new version was announced from the moment it was merged,
+  about half an hour before its image could be downloaded. It is now announced once the image is published.
+- **Settings opens at once after a start.** The system details waited up to 20 seconds for the GPU
+  self-tests. They now run in the background and the page says "GPU checks running" until they are done.
+- **The image carries the ffmpeg builds the checks ran on.** Both builds are fixed by version and
+  checksum in the image as they are in the checks, so a release no longer picks up whatever was newest
+  that day.
+
+### Upgrade notes
+- An installation that runs 0.15.2 or older still announces this version about half an hour early, one
+  last time: the wait is part of the version that looks. Fetch the image once the release is published.
+- The image's two ffmpeg builds no longer move by themselves. A newer build arrives only with a release
+  that names it, after the checks ran on it. This release keeps the builds the checks have used since
+  0.11.0 (Jellyfin 8.1.3-2 and the static build of the end of November 2026); the image of 0.15.2 may
+  have carried newer ones.
+- A job's details can hold a new entry `samples_moved`: each sample that was cut at another place, with
+  where it was asked and where it went, or that it was left out. A log export carries it.
+- "Re-test encoders" answers once the encoders are tested; the GPU checks follow in the background and
+  their results appear by themselves.
+- The repository gets a tag for each published version (`v0.15.3`). The app reads the version file at
+  that tag, from the same address as before; see "Outbound requests" in the README.
+
+### Added
+- Details of a file: a line that names the samples that were moved, each with its place and where it
+  went, or that it was left out because no place nearby was free.
+- Settings > System and "Check now" say when a newer version is merged and its image is still being
+  built. The check is repeated every ten minutes until the image is published.
+- The System panel says "GPU checks running" while the self-tests of GPU decoding and of half quality
+  steps run.
+- A pull request builds the image without publishing it, so a fault in the Dockerfile shows before a merge.
+
+### Changed
+- A sample whose span stores no picture is cut again where the source's pictures go on, or a second
+  before the picture that is held when that place would overlap another sample. Samples never overlap.
+- The GPU self-tests start with the app on a thread of their own. A file that needs their answer waits
+  for the run under way instead of starting a second one.
+- The image installs the Jellyfin build as its Debian package of a fixed version from the project's
+  releases, with a checksum, in place of the newest package of its repository. The package still brings
+  the NVIDIA, Intel and AMD driver stacks. The static build for quality measurement is fetched by a
+  fixed address with a checksum. A test fails when the Dockerfile and the checks name different builds.
+- The release job marks a published version with a tag after the image is pushed.
+
+### Fixed
+- "ffmpeg exited with code 187" in the step "More samples" (and in the search) for a file that holds one
+  picture longer than a sample lasts.
+- A sample whose pictures could not be counted from its packets is now counted by decoding before a
+  trial is given up, and one that gives no picture is left out instead of failing the job.
+- The update notice named a version whose image was not published yet, so an update in that window
+  fetched the old image again.
+
 ## [0.15.2] - 2026-12-28
 
 ### Highlights

@@ -77,6 +77,7 @@ before it is kept.
 | Locked roles explained, settings of the attempt that made the output, dismissable warning, Library redraw (0.13.1) | Covered by automated tests and a browser check in headless Chromium with made-up files; the Library fault was reproduced there on 0.13.0 with a selector that holds the cursor and is gone in 0.13.1. Not yet seen on the owner's server |
 | False "Damaged" verdicts and false "frame times" failures corrected, wrongly judged files queued again, Retry in the details window, History filters (0.13.2) | Both faults were found on a real library (22 of 37 checked files kept as damaged, two right encodes failed) and reproduced on made-up files that fail on 0.13.1 and pass on 0.13.2, with CPU encoders. Not yet run on the real files, on a GPU, or on an installation with a real History |
 | Check "pictures", TrueHD and subtitle bitrates, video copy, Start and Move, update notice and Prepare for update, six-tab layout (0.14.0) | Covered by automated tests on made-up files and browser checks in headless Chromium, with one real conversion started from the page on a CPU encoder. Not yet run on a GPU, on real files, or against a real published update |
+| Samples moved off a held picture, update notice that waits for the image, system details that do not wait for the GPU checks, image pinned to the checks' ffmpeg builds (0.15.3) | The sample fault was seen on a real server (one file) and reproduced on a made-up file that holds one picture for a minute; covered by automated tests with a CPU encoder and by a browser check. The full encode of such a file, the GPU, the real window between a merge and its image, and the GPU checks' real duration are not tested |
 | Minimum saving held against the encoded file's real size before verification, real saving shown on the card (0.15.2) | Covered by automated tests: whole conversions with a CPU encoder of generated clips whose output is made larger after the encode. The miss it answers was seen on a real server; the new check has not yet run there or on a GPU |
 | Pages that stay responsive while a film is finished, clicks answered at once on a slow line, slow or failed loads that say so, collapsible Queue panels, reasons panel counted from files (0.15.1) | The freeze was found on a real server and reproduced with made-up data: a listing of 200,000 packets and a library of tens of thousands of made-up files. Covered by automated tests and browser checks in headless Chromium with a delay added to every request. Not yet run on a real server, behind a real tunnel or on a real phone |
 | Track marks as the source has them, video copy under 5%, samples counted and cut again, source file gone, empty entries in old MPEG-4 files, Queue page and System panel, History sub-status and filtered clear, Status ring and watch-folder ring, log export in parts (0.15.0) | Covered by automated tests on made-up files and browser checks in headless Chromium with made-up data; the export was written for 30,000 made-up finished files and the pages timed with 16,000 waiting. Not yet run on a GPU or a real library: the mark fix and the clearing on real files, a real "packed" DivX file, a real file with a falsely marked keyframe, an export of a real library, Safari, Firefox and a real phone |
@@ -217,9 +218,12 @@ user name and password right after installing.
 
 The app makes one kind of outbound request: the update check. A few times a day it reads two public
 files of this repository, `VERSION` and `CHANGELOG.md`, from raw.githubusercontent.com, and tells Admins
-when the version there is newer. Nothing about your installation is sent: no identifier, no settings, no
-file names. It installs nothing. Turn it off under Settings > System with
-"Tell me when a newer version is available"; the app then makes no outbound request at all.
+when the version there is newer. A newer version is announced only once its image can be downloaded: for
+that the app reads `VERSION` once more, at the tag the release job gives a published version, from the
+same address. While a version is merged and not published yet, the check is repeated every ten minutes.
+Nothing about your installation is sent: no identifier, no settings, no file names. It installs nothing.
+Turn it off under Settings > System with "Tell me when a newer version is available"; the app then makes
+no outbound request at all.
 
 The app is meant for a trusted network. Do not expose port 7645 to the internet; use a VPN, or a reverse
 proxy that adds HTTPS, if you need to reach it from outside. The API refuses any path outside `VC_MEDIA_ROOTS`.
@@ -237,7 +241,9 @@ with `pip-compile --generate-hashes --strip-extras --allow-unsafe` on Python 3.1
 as pull requests.
 
 The image carries two ffmpeg builds: jellyfin-ffmpeg for encoding (it bundles the GPU driver stacks) and a
-static BtbN build for VMAF measurement, because jellyfin-ffmpeg is built without libvmaf.
+static BtbN build for VMAF measurement, because jellyfin-ffmpeg is built without libvmaf. Both are fixed by
+version and checksum in the `Dockerfile`, and they are the two builds the checks run on; a test fails when
+the `Dockerfile` and the workflow name different ones. To move to newer builds, change both files together.
 
 Notes for whoever continues development, human or AI coding agent, are in [AGENTS.md](AGENTS.md) and [docs/](docs/).
 

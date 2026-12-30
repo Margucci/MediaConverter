@@ -472,6 +472,17 @@ class Pipeline:
         self.warn("sampling_fallback", "The one-process sample method was given up for this file and each sample was encoded "
                   f"and scored on its own instead: {reason}", {"reason": reason})
 
+    def _note_moved_samples(self, samples: list) -> None:
+        """Keep, and log, the samples that were cut at another place because the source stores no picture where they
+        were asked (it holds one picture there), and those left out because no place nearby has pictures."""
+        moved = getattr(samples, "moved", None)
+        if not moved:
+            return
+        self.detail["samples_moved"] = sorted([*self.detail.get("samples_moved", []), *moved], key=lambda e: e["at"])
+        log.info("Job %d: the source stores no picture at %d sample place(s), so they were cut at the nearest place with pictures: %s",
+                 self.job["id"], len(moved), "; ".join(f"{health.clock(e['at'])} " + (f"moved to {health.clock(e['to'])}" if e["to"] is not None else "left out")
+                                                       for e in moved[:30]))
+
     def _note_short_samples(self) -> None:
         """Keep, and log once, which samples gave fewer pictures than they have packets, and where in the file they are."""
         short = sorted((self._trial_state.get("short") or {}).values(), key=lambda e: e["at"])
@@ -687,6 +698,7 @@ class Pipeline:
         samples = quality.extract_samples(
             info, self.workdir, config.SEARCH_SAMPLES.get(s["search_depth"], 6), float(s["sample_seconds"]), cancel=self.cancel,
             on_sample=lambda done, count: self.report(progress=EXTRACT_SHARE * done / count, message=f"Extracting sample {done + 1} of {count}"))
+        self._note_moved_samples(samples)
         sample_bytes = sum(x.bytes for x in samples)  # the source bytes of the spans that are scored
 
         encoders = hardware.pick_encoders(codec, s["hardware"])
@@ -1595,6 +1607,7 @@ class Pipeline:
             self.report("sampling", 0, f"A long file at risk ({why}): cutting {EXTRA_SAMPLES} more samples before the encode")
             more = quality.extract_samples(info, self.workdir, EXTRA_SAMPLES, float(s["sample_seconds"]), cancel=self.cancel, prefix="extra",
                                            on_sample=lambda done, count: self.report(progress=0.2 * done / count, force=False))
+            self._note_moved_samples(more)
             record["samples"] = len(more)
             spent = {"encode": 0.0, "score": 0.0}
             try:

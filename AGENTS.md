@@ -74,7 +74,10 @@ updates weekly as pull requests; `tests/test_dependencies.py` checks the files s
 - `main` is released code; the image tag `latest` is built from it. `develop` builds the tag `develop`.
 - Work is merged into `main` by pull request from `develop` after CI passes.
 - CI (`.github/workflows/build.yml`) runs the tests and builds the image on pushes to `main` and
-  `develop`, on version tags and on pull requests. Other branches build nothing.
+  `develop`, on version tags and on pull requests. Other branches build nothing. A pull request builds
+  the image without publishing it. After the image of `main` is pushed, the job tags the commit with the
+  version (`v0.15.3`); the app's update notice announces a version only once that tag exists, so never
+  make such a tag by hand before the image is out.
 
 Release checklist:
 
@@ -86,7 +89,9 @@ Release checklist:
 4. Update this file and `docs/`: move shipped items out of the backlog, record new findings and new gaps.
 5. Run the full test suite. Check changed pages in a browser.
 6. Push to `develop`, open the pull request, wait for CI (it runs the whole suite on Python 3.12), merge.
-7. Review the GitHub "About" description and topics against what the program now does.
+7. After the image job on `main`: the tag `v<version>` exists (the last step of the job makes it).
+   Without it no installation is told about the release.
+8. Review the GitHub "About" description and topics against what the program now does.
 
 ## Conventions
 
@@ -251,8 +256,9 @@ Release checklist:
   by the worker (`db.claim_next`). Change the order there and nowhere else, or the Rundown stops
   showing what runs next. `place` holds a move to the top or bottom, `start_now` a press on Start.
 - Nothing in the app installs anything or changes its own files. `vc/update.py` reads two public files
-  and stores what it read; it is the only code that makes an outbound request, it sends nothing about
-  the installation, and `update_check` turns it off. Keep it that way: a new outbound request needs the
+  (and, for a newer version, the version file at that version's tag, to learn whether its image is
+  published) and stores what it read; it is the only code that makes an outbound request, every request
+  goes through `update.read`, it sends nothing about the installation, and `update_check` turns it off. Keep it that way: a new outbound request needs the
   owner's word, a setting, and a line in the README's "Outbound requests".
 - "Prepare for update" is a state of its own beside the queue's pause (`update.preparing`). While it is
   on, the worker claims no file and the Start route answers 409. Any new way to start work must check it.
@@ -318,6 +324,15 @@ Release checklist:
   the library, through the same filters as the list a bar opens. `learn.statistics` still returns
   `reasons` counted from finished jobs; the statistics route replaces it. Do not show the job count
   beside a list of files again.
+- A sample is where the source has pictures. `quality.extract_samples` moves a sample whose span stores
+  none (`nearest_pictures`) and names it in the list's `moved`; the pipeline keeps that in
+  `detail.samples_moved`. A count of 0 on a `Sample` means "not counted", never "no picture": such a
+  sample is counted by decoding (`recount_samples`) before anything is concluded from it.
+- No request waits for the GPU self-tests. They run from `hardware.start_checks()`; a page reads
+  `hardware.checks_known()` and shows "GPU checks running" while `checking` is true. Job threads may call
+  `hardware.gpu_decode()`, which waits for a run under way.
+- The Dockerfile and the workflow name the same two ffmpeg builds, each with a checksum. Change them in
+  one commit; `tests/test_image_installs_the_ffmpeg_builds_the_checks_use.py` holds them together.
 - Stand-in media that several tests need is built in `tests/standins.py`, with ffmpeg alone.
 - No figure, title or path from a real library goes into code, tests, docs or commit messages. Use
   made-up ones ("Night Train", "Harbour Lights") or general wording; measured results that the owner

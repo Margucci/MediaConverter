@@ -263,8 +263,13 @@ def trim_filter(start: float) -> str:
     return f"trim=start={start:.6f}"
 
 
-def _span(path: str, length: float) -> tuple[float, int, int]:
-    """Where the last `length` seconds of an excerpt begin, the source bytes from there and the pictures in it."""
+def _span(path: str, length: float, held: bool = False) -> tuple[float, int, int]:
+    """Where the last `length` seconds of an excerpt begin, the source bytes from there and the pictures in it.
+
+    `held`: the excerpt may end in a picture that the source holds for long (a sample moved to the edge of a
+    hold). The time it is held then does not count: the span ends one picture's time after that picture
+    appears, so it reaches back over the pictures before it.
+    """
     out = run([FFPROBE, "-v", "error", "-select_streams", "v:0", "-show_entries", "packet=pts_time,duration_time,size,flags",
                "-of", "csv=p=0", path], timeout=120).stdout
     packets = []
@@ -282,7 +287,7 @@ def _span(path: str, length: float) -> tuple[float, int, int]:
     if not packets:
         return 0.0, os.path.getsize(path), 0
     packets.sort()
-    end = packets[-1][0] + packets[-1][1]
+    end = packets[-1][0] + (min([p[1] for p in packets if p[1] > 0] or [0.0]) if held else packets[-1][1])
     start = max(0.0, end - length)
     if start <= packets[0][0] + 0.001:
         return 0.0, sum(p[2] for p in packets), len(packets)
@@ -291,27 +296,142 @@ def _span(path: str, length: float) -> tuple[float, int, int]:
     return start, sum(p[2] for p in span) + key, len(span)
 
 
+BEFORE_HOLD = 1.0               # seconds between the end of a sample moved to before a hold and the picture that is held
+PICTURE_SEARCH_PACKETS = 2000   # packets read at first when looking for the next stored picture; eight times more twice over if needed
+
+
+def _picture_times(info: MediaInfo, interval: str) -> list[float]:
+    """The times of the source's stored video pictures in one read interval of ffprobe, in the order stored."""
+    out = run([FFPROBE, "-v", "error", "-select_streams", str(info.v_index), "-read_intervals", interval,
+               "-show_entries", "packet=pts_time,dts_time", "-of", "csv=p=0", info.path], timeout=120).stdout
+    times = []
+    for line in out.splitlines():
+        for part in line.split(","):   # the picture time, or the decode time where the file stores no other
+            try:
+                times.append(float(part))
+                break
+            except ValueError:
+                continue
+    return times
+
+
+def nearest_pictures(info: MediaInfo, at: float, length: float, taken: list[float]) -> tuple[float | None, bool]:
+    """Where to cut a sample instead, when the source stores no picture in its span: the nearest place that has some.
+
+    A file with a variable frame rate can hold one picture for a minute and store nothing meanwhile. A sample
+    cut there has nothing to encode or to score. The source is asked for its next stored picture after `at`
+    and the sample starts there; when the file ends first, or that place would overlap another sample
+    (`taken`: the starts of the others), it ends a second before the picture that is held. Returns (place, here):
+    `place` is None when there is no such place; `here` says that pictures are stored inside the asked span
+    itself, so the sample was not in a hold after all.
+    """
+    def free(place: float) -> bool:
+        return place >= 0 and all(abs(place - other) >= length for other in taken)
+
+    times, count = [], PICTURE_SEARCH_PACKETS
+    for _ in range(3):   # the read starts at the keyframe before `at`; a long run of pictures before it needs a longer read
+        times = _picture_times(info, f"{at:.3f}%+#{count}")
+        if len(times) < count or any(t >= at for t in times):
+            break
+        count *= 8
+    after = [t for t in times if t >= at - 0.0005]
+    if any(t < at + length for t in after):
+        return None, True
+    if after and free(min(after)):
+        return min(after), False
+    before = [t for t in times if t < at]
+    back = length * 4
+    while not before:   # the read began after the hold: look back, further each time, for the picture that is held
+        begin = max(0.0, at - back)
+        before = [t for t in _picture_times(info, f"{begin:.3f}%{at:.3f}") if t < at]
+        if begin <= 0:
+            break
+        back *= 4
+    if before:
+        # A second clear of the held picture: a stream copy is cut by decode time, and the first pictures after
+        # the hold are stored with decode times right behind it, so a cut up to the held picture takes them along.
+        place = max(0.0, max(before) - length - BEFORE_HOLD)
+        if free(place):
+            return place, False
+    return None, False
+
+
+class Samples(list):
+    """The samples of one cut, with what was moved: `moved` lists {"at": asked place, "to": new place, or None when left out}."""
+    moved: list
+
+
 def extract_samples(info: MediaInfo, workdir: str, count: int, length: float, cancel=None, on_sample=None,
-                    prefix: str = "sample") -> list[Sample]:
+                    prefix: str = "sample") -> Samples:
     """Cut short stream-copied excerpts of the primary video stream. `on_sample(done, count)` follows the work.
 
     The excerpts are spread evenly, so another `count` gives other places in the file: 25 never
     coincides with the 4, 6, 8 or 10 of the search depths. `prefix` keeps the two sets apart on disk.
+
+    A sample whose span stores no picture (the source holds one picture there) is cut again at the nearest
+    place that has pictures, clear of the other samples, and is left out only when there is none.
+    The list returned names those in `moved`.
     """
     if info.duration <= length * count * 1.5:
         count = max(1, int(info.duration // (length * 2)))
-    samples = []
+    samples = Samples()
+    moved = samples.moved = []
     points = sample_points(info.duration, count, length)
+    places = list(points)   # where each sample is, for keeping a moved one clear of the others
     for i, start in enumerate(points):
         if on_sample:
             on_sample(i, len(points))
         out = os.path.join(workdir, f"{prefix}_{i:02d}.mkv")
         _cut(info, out, start, length, cancel)
-        if os.path.getsize(out) > 0:
-            samples.append(Sample(out, *_span(out, length), at=start, length=length))
+        if os.path.getsize(out) <= 0:
+            continue
+        sample = Sample(out, *_span(out, length), at=start, length=length)
+        if not sample.frames:
+            sample = _moved_to_pictures(sample, info, [p for n, p in enumerate(places) if n != i], cancel, moved)
+            if sample is None:
+                continue
+            places[i] = sample.at
+        samples.append(sample)
     if not samples:
-        raise RuntimeError("could not extract any sample from the source")
+        raise RuntimeError("could not extract any sample from the source" if not moved
+                           else "no sample of the source holds a picture: it stores none where the samples are cut, nor nearby")
     return samples
+
+
+def _moved_to_pictures(sample: Sample, info: MediaInfo, taken: list[float], cancel, moved: list) -> Sample | None:
+    """A sample without a picture in its span, cut again where the source has pictures. None when it is left out.
+
+    When the source cannot be asked, or it does store pictures in the span (so the count is what failed, not
+    the place), the sample is returned as it was: uncounted, and scored on its own as before.
+    """
+    try:
+        place, here = nearest_pictures(info, sample.at, sample.length, taken)
+    except Cancelled:
+        raise
+    except Exception:   # the tool failed or took too long: nothing is known, so nothing is changed
+        return sample
+    if here:
+        return sample
+    note = {"at": round(sample.at, 1), "to": None}
+    if place is not None:
+        other = f"{sample.path}.moved.mkv"
+        try:
+            _cut(info, other, place, sample.length, cancel)
+            begin, size, count = _span(other, sample.length, held=True) if os.path.getsize(other) > 0 else (0.0, 0, 0)
+        except ToolError:
+            count = 0
+        if count > 0:
+            os.replace(other, sample.path)
+            note["to"] = round(place, 1)
+            sample = Sample(sample.path, begin, size, count, at=place, length=sample.length)
+        elif os.path.exists(other):
+            os.remove(other)
+    moved.append(note)
+    if note["to"] is None:
+        if os.path.exists(sample.path):
+            os.remove(sample.path)
+        return None
+    return sample
 
 
 def _cut(info: MediaInfo, out: str, start: float, length: float, cancel=None, lead: float = 0.0) -> None:
@@ -356,16 +476,17 @@ def recount_samples(samples: list[Sample], info: MediaInfo, cancel=None, state: 
     stands as it is. One that is short by more is cut again from an earlier keyframe (a wrong keyframe mark
     where it was cut makes the decoder drop what follows), then from another place nearby; the best cut is
     kept, with the shortfall noted in `state["short"]`. A sample that decodes to nothing wherever it is cut
-    is marked empty and left out of every trial. Files whose storage explains the difference (two packets a
+    is marked empty and left out of every trial. A sample whose pictures were never counted (0) is counted
+    here like the others, so one that gives no picture is found and not handed to an encoder again. Files whose storage explains the difference (two packets a
     picture, entries without a picture) are counted and nothing more.
     """
     changed = False
     for sample in samples:
-        if sample.empty or not sample.frames:
+        if sample.empty:
             continue
         got = _decoded_in_span(sample.path, sample.start)
-        if got is None or got == sample.frames:
-            continue
+        if got is None or (got == sample.frames and got > 0):
+            continue   # (a sample that was never counted and decodes to nothing goes on to be cut again)
         changed = True
         packets, short = sample.frames, sample.frames - got
         explained = info.codec == "mpeg4" or info.interlaced or (got > 0 and abs(packets - 2 * got) <= SHORT_ALLOWED)
