@@ -3,22 +3,64 @@
 All notable changes are recorded here. Versions follow [Semantic Versioning](https://semver.org/).
 The version number lives in the `VERSION` file and is shown in the web UI under About and Settings.
 
-## [0.15.3] - 2026-12-29
+## [0.16.0] - 2026-12-30
 
 ### Highlights
-- **A sample cut where the source holds one picture no longer fails the job.** A file with a variable
-  frame rate can show one picture for a minute and store nothing meanwhile. A sample cut inside such a
-  hold had no picture, and the job failed with "ffmpeg exited with code 187"; Retry failed the same way.
-  The sample is now cut at the nearest place that has pictures, and is left out only when there is none.
-- **The update notice waits for the image.** A new version was announced from the moment it was merged,
-  about half an hour before its image could be downloaded. It is now announced once the image is published.
-- **Settings opens at once after a start.** The system details waited up to 20 seconds for the GPU
-  self-tests. They now run in the background and the page says "GPU checks running" until they are done.
-- **The image carries the ffmpeg builds the checks ran on.** Both builds are fixed by version and
-  checksum in the image as they are in the checks, so a release no longer picks up whatever was newest
-  that day.
+- **The app backs itself up.** Every day at 3:00 the app writes one file with everything needed to set
+  it up again after a reinstall: settings, watch folders, accounts, history with details, the record of
+  checked files, statistics, learned data, logs and the key of redacted exports. Backups are kept 14
+  days. Time, days and folder can be changed and the daily backup switched off, on the new page
+  Settings > App backup, which lists every backup with date, time, kind and size and a download for each.
+  "Back up now" makes one at once. The app also backs up before a restore and at the first start of a
+  new version. "Export settings" became "Export data" with a choice of what to include, and a backup or
+  an export can be restored whole or part by part.
+- **A trimmed clip no longer fails the check "pictures".** A clip trimmed on a phone stores the pictures
+  from before the cut and hides them from every player. They were counted as lost. Pictures a file hides
+  itself are no longer counted; pictures that are really missing fail the check as before.
+- **Settings save when they are changed, and a page never wipes what is being typed.** The log limits no
+  longer need their own Save button, a late answer from the server no longer puts a stored value back
+  over a number half typed, and a click is not lost to a redraw. This holds on every page.
+- **History shows when, Statistics counts by size everywhere, and a converted file can be played without
+  its original.** Every History row carries its finish date and time, and the details open with when the
+  file was added, started and finished. With "Size" chosen on Statistics, the figure in brackets on every
+  ring is a size and "Why files were kept or failed" is drawn by size. Where the original no longer
+  exists, "View side by side" becomes "View video".
+- **Colour labels follow the pictures.** A file can state its colour matrix and range twice, in its
+  header and in its video, and the two can disagree. The encode asked for the header's, which made
+  ffmpeg convert every picture and, most likely, made the encode on the GPU's own frames fail and run
+  again through memory. For such a file the encode now keeps the pictures' labels and converts
+  nothing. Every other file is encoded exactly as before.
+- **Fewer false failures and waits.** A sample cut where the source holds one picture is moved to where
+  pictures are instead of failing with "ffmpeg exited with code 187". The update notice waits until the
+  new image can be downloaded. Settings opens at once after a start. The image carries the same two
+  ffmpeg builds the checks ran on.
 
 ### Upgrade notes
+- **The first start of this version makes a backup** named "Before update" in the app's own folder
+  (`backups` in the data folder, beside the database), before anything is changed. From then on a daily
+  backup is made at 3:00 and kept 14 days. On the same disk as the data a backup guards against a bad
+  update, a damaged database or a reset, not against losing the disk: choose another mounted folder on
+  Settings > App backup for that. A folder that is not mounted yet is added to the compose file first
+  (a `volumes:` line such as `- /mnt/tank/app-backups:/backups`), then `/backups` is chosen.
+- A backup holds the accounts with their password hashes and every file path the app knows. The files
+  are readable by their owner only, and listing, downloading and restoring them is for Admins.
+- "Export settings" and "Import settings" left Settings > System. Both are on Settings > App backup as
+  "Export data…" and "Import data…". A settings file exported by an older version (JSON) still imports there.
+- A restore replaces a part; it never merges. Settings and watch folders, accounts, statistics with the
+  learned data, and the record of checked files are replaced at once. History, queue and issues, and
+  everything in a full restore, are replaced when the container starts next; the page says that a
+  restore waits and offers to cancel it. Restoring the accounts signs everyone out. The present state
+  is backed up first ("Before restore"), and nothing is restored when that backup fails.
+- The log limits save when the field is left or Enter is pressed. There is no "Save log limits" button.
+- A file that stores pictures outside what it presents (a trimmed MP4 or MOV) is no longer taken by the
+  video copy, which would show those pictures; its video is encoded. Its output still begins with the
+  sound stored before the cut, so it can run a fraction of a second longer than the original plays; past
+  half a second the check "duration" fails and the original is kept.
+- A job's details can hold `pictures.unshown` (pictures the source hides itself),
+  `video_copy.tried` (false when a copy was not made) and `colour_labels` (the header's and the
+  pictures' value where they differed). A log export carries them.
+- The colour change is not confirmed on a GPU. Whether the warning "the encode with its frames kept on
+  the GPU failed" stops for such files shows on a real server; the warning now names ffmpeg's reason.
 - An installation that runs 0.15.2 or older still announces this version about half an hour early, one
   last time: the wait is part of the version that looks. Fetch the image once the release is published.
 - The image's two ffmpeg builds no longer move by themselves. A newer build arrives only with a release
@@ -29,10 +71,30 @@ The version number lives in the `VERSION` file and is shown in the web UI under 
   where it was asked and where it went, or that it was left out. A log export carries it.
 - "Re-test encoders" answers once the encoders are tested; the GPU checks follow in the background and
   their results appear by themselves.
-- The repository gets a tag for each published version (`v0.15.3`). The app reads the version file at
+- The repository gets a tag for each published version (`v0.16.0`). The app reads the version file at
   that tag, from the same address as before; see "Outbound requests" in the README.
 
 ### Added
+- **Settings > App backup**: the list of backups (date and time, kind, size, Download, Restore), "Back
+  up now" with the result and size, the daily backup's switch, time, days and folder with a folder
+  browser, and "Export data…" and "Import data…". A failed backup is shown on every settings page with
+  its reason and the last good backup, and the app tries again at the next daily time.
+- Four kinds of backup, marked in the list: Daily, Manual, Before restore, Before update. All of them
+  are deleted after the same number of days; the newest backup is never deleted, and files in the folder
+  that the app did not name are never touched.
+- "Export data": settings and watch folders, accounts, statistics and learned data, record of checked
+  files, history with queue and issues, and logs can each be ticked. Parts that hold file paths or
+  accounts say so. All six make a full backup.
+- Restore from a backup of the list or from an uploaded file (up to 50 MB; a larger file is put into the
+  backup folder and restored from the list). The file is checked first: anything that is not a whole
+  backup of this or an earlier version is refused with the reason.
+- History: a column "Finished" with date and time on every row. Details of a file: a first line with
+  when it was added, started and finished; the steps table shows the date as well when a run crosses midnight.
+- "View video": where a conversion's original cannot be played any more (not kept, deleted from the
+  backup folder, gone), the details offer the converted file by itself in the same player.
+- Statistics, by size: the size of each part in the brackets of every ring, and sizes for the bars, the
+  order and the figures of "Why files were kept or failed", with the file count in brackets. The table
+  behind the fold has a column "Size".
 - Details of a file: a line that names the samples that were moved, each with its place and where it
   went, or that it was left out because no place nearby was free.
 - Settings > System and "Check now" say when a newer version is merged and its image is still being
@@ -42,6 +104,17 @@ The version number lives in the `VERSION` file and is shown in the web UI under 
 - A pull request builds the image without publishing it, so a fault in the Dockerfile shows before a merge.
 
 ### Changed
+- Colour: where the header and the first decoded picture both state a matrix or a range and the two
+  differ, the encode asks for the picture's. Nothing changes when they agree or when either states
+  none; primaries and transfer are never changed. The details name the two values.
+- The warning of the fallback from frames kept on the GPU names the line of ffmpeg's output that says
+  why, not the line every failed run ends with.
+- The check "pictures" leaves out packets that the file's own reader marks as outside what the file
+  presents, and names how many there were. "Frame times" is measured for such a file again.
+- Every redraw of a page carries what was typed and not yet saved to the new field, with the cursor, and
+  a redraw asked for while a button is held down waits for the release.
+- Watch folders: a refused change of the interval or the switch puts the stored value back.
+- Settings > System: the panel that held the exports is called "Logs" and links to the App backup page.
 - A sample whose span stores no picture is cut again where the source's pictures go on, or a second
   before the picture that is held when that place would overlap another sample. Samples never overlap.
 - The GPU self-tests start with the app on a thread of their own. A file that needs their answer waits
@@ -53,6 +126,13 @@ The version number lives in the `VERSION` file and is shown in the web UI under 
 - The release job marks a published version with a tag after the image is pushed.
 
 ### Fixed
+- "Verification failed: pictures (N of the source's pictures are not in the output (N of them before the
+  first picture that can be shown)…)" for a clip whose edit list starts after stored pictures.
+- A number typed into a log limit was put back to the stored value before it could be saved, and a
+  changed limit was lost when the separate Save button was not pressed.
+- With "Size" chosen, the Statistics rings still showed file counts in brackets, and "Why files were kept
+  or failed" ignored the switch.
+- The App backup page and other settings pages no longer lose a click that falls between two redraws.
 - "ffmpeg exited with code 187" in the step "More samples" (and in the search) for a file that holds one
   picture longer than a sample lasts.
 - A sample whose pictures could not be counted from its packets is now counted by decoding before a

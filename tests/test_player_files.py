@@ -2,7 +2,9 @@
 
 What is tested: `compare.pair` takes the two paths from the job's record only, and says
 "ready", "unavailable" with the reason shown beside the greyed-out button, or "none" (no
-button). Every row of the table in docs/architecture.md (Side-by-side player) has a test, and
+button). Since 0.16.0, by the owner's wish, a conversion whose original cannot be played any more
+is "ready" with "single": the converted file is played by itself ("View video") and "why" says
+what became of the original. Every row of the table in docs/architecture.md (Side-by-side player) has a test, and
 so have files that are gone, changed, or outside the folders the app works in. The last tests
 check that a conversion records where the original went. No ffmpeg is needed.
 What each test checks is stated in its first line.
@@ -60,11 +62,37 @@ def test_a_replaced_original_plays_from_the_backup_folder(place):
     assert found == {"state": "ready", "original": os.path.realpath(kept), "optimized": os.path.realpath(made)}
 
 
-def test_a_replaced_original_without_a_backup_is_greyed_out(place):
-    """What it tests: replaced with no backup folder set: the button is greyed out and says the original was not kept."""
+def alone(made, why):
+    """What `pair` answers when only the converted file can be played."""
+    return {"state": "ready", "single": True, "why": why, "original": os.path.realpath(made), "optimized": os.path.realpath(made)}
+
+
+def test_a_replaced_original_without_a_backup_plays_the_converted_file_alone(place):
+    """What it tests: replaced with no backup folder set: the converted file is played by itself, and the reason says the original was not kept."""
     media, _, _, settings = place
     made = written(media / "Night Train" / "e01.mkv", 1200)
-    assert compare.pair(job(made, made, original={"replaced": True, "path": ""}), settings) == {"state": "unavailable", "reason": compare.NOT_KEPT}
+    assert compare.pair(job(made, made, original={"replaced": True, "path": ""}), settings) == alone(made, compare.NOT_KEPT)
+    # A converted file that is gone or no longer the file the job wrote leaves nothing to play.
+    os.remove(made)
+    assert compare.pair(job(made, made, original={"replaced": True, "path": ""}), settings) == {"state": "unavailable", "reason": "The optimized file is no longer where it was."}
+
+
+def test_an_original_deleted_from_the_backup_folder_plays_the_converted_file_alone(place):
+    """What it tests: the record says the original was deleted: "single" with that reason; put back in the library (the converted file removed): still greyed out."""
+    media, _, backup, settings = place
+    made = written(media / "Night Train" / "e01.mkv", 1200)
+    gone = str(backup / "Night Train" / "e01.mkv")
+    assert compare.pair(job(made, made, original={"replaced": True, "path": gone, "deleted": 5.0}), settings) == alone(made, compare.DELETED)
+    assert compare.pair(job(made, made, original={"replaced": True, "path": gone, "restored": 5.0}), settings) == {"state": "unavailable", "reason": compare.RESTORED}
+    assert compare.availability(job(made, made, original={"replaced": True, "path": gone, "deleted": 5.0}), settings) == {"state": "ready", "single": True, "why": compare.DELETED}
+
+
+def test_a_test_never_plays_alone(place):
+    """What it tests: a full test whose source is gone stays greyed out: a test compares, and its source is never the app's to lose."""
+    media, out, _, settings = place
+    made = written(out / "Night Train" / "e01.mkv", 1200)
+    record = job(str(media / "Night Train" / "gone.mkv"), made, kind="test", options={"test_depth": "full"})
+    assert compare.pair(record, settings) == {"state": "unavailable", "reason": "The original is no longer where it was."}
 
 
 def test_a_test_on_samples_only_has_nothing_to_play(place):
@@ -88,12 +116,13 @@ def test_a_full_test_that_deleted_its_output_says_why(place):
     ("original", "changed", "The original has changed since this job ran."),
 ])
 def test_a_file_that_is_gone_or_changed_is_named(place, which, change, said):
-    """What it tests: the reason names which of the two files is missing or no longer the size the job recorded."""
+    """What it tests: the reason names which of the two files is missing or no longer the size the job recorded; without the original the converted file plays alone."""
     media, out, _, settings = place
     src, made = written(media / "Night Train" / "e01.mkv", 3000), written(out / "Night Train" / "e01.mkv", 1200)
     target = made if which == "optimized" else src
     os.remove(target) if change == "gone" else open(target, "ab").write(b"more")
-    assert compare.pair(job(src, made, original={"replaced": False, "path": src}), settings) == {"state": "unavailable", "reason": said}
+    found = compare.pair(job(src, made, original={"replaced": False, "path": src}), settings)
+    assert found == ({"state": "unavailable", "reason": said} if which == "optimized" else alone(made, said))
 
 
 @pytest.mark.parametrize("status, kind, detail", [
@@ -110,13 +139,13 @@ def test_jobs_that_converted_nothing_get_no_button(place, status, kind, detail):
 
 
 def test_a_job_from_an_earlier_version_plays_only_when_the_source_is_where_it_was(place):
-    """What it tests: without a record of where the original went, an untouched source plays; a replaced one is greyed out with the reason."""
+    """What it tests: without a record of where the original went, an untouched source plays side by side; for a replaced one the converted file plays alone, with the reason."""
     media, out, _, settings = place
     src, made = written(media / "Night Train" / "e01.mkv", 3000), written(out / "Night Train" / "e01.mkv", 1200)
     assert compare.pair(job(src, made), settings)["state"] == "ready"
     replaced = written(media / "Night Train" / "e02.mkv", 1200)
-    assert compare.pair(job(replaced, replaced), settings) == {"state": "unavailable", "reason": compare.OLDER}
-    assert compare.pair(job(str(media / "Night Train" / "was e03.avi"), replaced), settings) == {"state": "unavailable", "reason": compare.OLDER}
+    assert compare.pair(job(replaced, replaced), settings) == alone(replaced, compare.OLDER)
+    assert compare.pair(job(str(media / "Night Train" / "was e03.avi"), replaced), settings) == alone(replaced, compare.OLDER)
 
 
 def test_files_outside_the_apps_folders_are_refused(place, tmp_path):
@@ -127,8 +156,9 @@ def test_files_outside_the_apps_folders_are_refused(place, tmp_path):
     outside_out = "The optimized file is outside the folders this app works in."
     outside_src = "The original is outside the folders this app works in."
     assert compare.pair(job(src, elsewhere_small, original={"replaced": False, "path": src}), settings)["reason"] == outside_out
-    assert compare.pair(job(elsewhere_big, made, original={"replaced": False, "path": elsewhere_big}), settings)["reason"] == outside_src
-    assert compare.pair(job(src, made, original={"replaced": True, "path": elsewhere_big}), settings)["reason"] == outside_src
+    # An original outside is never played: the converted file plays alone, and the answer names no path outside.
+    assert compare.pair(job(elsewhere_big, made, original={"replaced": False, "path": elsewhere_big}), settings) == alone(made, outside_src)
+    assert compare.pair(job(src, made, original={"replaced": True, "path": elsewhere_big}), settings) == alone(made, outside_src)
     link = out / "Night Train" / "link.mkv"   # a link inside the output folder to a file outside it
     os.symlink(elsewhere_small, link)
     assert compare.pair(job(src, str(link), original={"replaced": False, "path": src}), settings)["reason"] == outside_out
@@ -137,16 +167,16 @@ def test_files_outside_the_apps_folders_are_refused(place, tmp_path):
     assert compare.pair(job(src, str(folder), original={"replaced": False, "path": src}), settings)["state"] == "unavailable", "a folder is not a file"
     # a backup is accepted only inside the backup folder that is set now, and nothing is accepted from an unset folder
     kept = written(backup / "Night Train" / "e01.mkv", 3000)
-    assert compare.pair(job(made, made, original={"replaced": True, "path": kept}), {**settings, "backup_dir": ""})["reason"] == outside_src
+    assert compare.pair(job(made, made, original={"replaced": True, "path": kept}), {**settings, "backup_dir": ""}) == alone(made, outside_src)
     assert compare.pair(job(src, made, original={"replaced": False, "path": src}), {**settings, "output_dir": ""})["reason"] == outside_out
 
 
 def test_one_file_is_never_played_against_itself(place):
-    """What it tests: a record whose two paths are the same file has no original left to show."""
+    """What it tests: a record whose two paths are the same file has no original left to show, so it is never offered as a comparison: the file plays alone."""
     media, _, _, settings = place
     made = written(media / "Night Train" / "e01.mkv", 1200)
     record = {**job(made, made, original={"replaced": False, "path": made}), "source_size": 1200}
-    assert compare.pair(record, settings) == {"state": "unavailable", "reason": compare.NOT_KEPT}
+    assert compare.pair(record, settings) == alone(made, compare.NOT_KEPT)
 
 
 @pytest.mark.parametrize("mode, backup_set, replaced", [("directory", False, False), ("replace", True, True), ("replace", False, True)])

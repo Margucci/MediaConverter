@@ -155,7 +155,8 @@ the handles (`Manager.pause`, `resume`, `paused_ids`); the routes are `POST /api
 | `telemetry.py` | System utilization history, CPU temperature from the host's sensors, job stage marks for the dashboard timeline |
 | `testbench.py` | Header scan kept in the database, trait combinations, the representative test set |
 | `testprofile.py` | Test profiles and import lists: parsing and checking the pasted text, resolving its media, the preview and the tests to queue; `keep`, the folder names of kept outputs and the check of the output folder |
-| `about.py`, `redact.py` | About data, settings export and import; redaction of exports (the log is redacted file by file with a carried state) |
+| `appbackup.py` | The app's own backup: the daily, manual, before-restore and before-update backups, the list, clean-up by age, "Export data" by part, the check of a backup file, restore by part at once or at the next start |
+| `about.py`, `redact.py` | About data; the plain settings file (its route stays, and its list of changes is what a restore of the settings part shows and applies); redaction of exports (the log is redacted file by file with a carried state) |
 | `log.py` | Log files limited by size and age, usage figure, purge |
 | `tools.py` | Running ffmpeg and the other tools, with progress, cancellation and the stall guard; the encode-into-score pipe; a job's `Work` handle (CPU pinning, pause) |
 
@@ -197,15 +198,17 @@ addresses and marked to be rechecked every time, so a new version never runs wit
 |---|---|
 | Conversion into the output folder, both files unchanged | Ready: `detail.original.path` (the source) against `output_path` |
 | Conversion that replaced the original, backup folder set | Ready: the backup copy recorded in `detail.original.path` against `output_path` |
-| Conversion that replaced the original, no backup | Greyed out: "The original was not kept when this file was converted." |
+| Conversion whose original cannot be played (not kept, deleted, gone, changed) while the converted file can | Ready with `single`: the converted file by itself, button "View video" (0.16.0) |
+| Original restored, or neither file left | Greyed out with the reason |
 | Replaced by a version before 0.10.0 (no `detail.original`) | Greyed out: where a backup went was not recorded |
 | Full test that kept its output (import list) | Ready: the source against `output_path` |
 | Test on samples only; full test that deleted its output | Greyed out, each with its reason |
-| A file gone, changed in size, or outside the library, output and backup folders | Greyed out, naming which file |
+| The converted file gone, changed in size, or outside the library, output and backup folders | Greyed out, naming which file (an original in that state gives `single` for a conversion) |
 | Skipped, failed, cancelled, unfinished, health check, done without an output | No button |
 
 `_place` writes `detail.original` (`{"replaced": bool, "path": str}`, path `""` when the original was not
-kept). `GET /api/jobs/<id>` adds `compare: {state, reason}` for the details window, without paths.
+kept). `GET /api/jobs/<id>` adds `compare: {state, reason}` for the details window, without paths, and
+`single` with `why` when the converted file plays by itself.
 
 Routes: `POST open` (reads both files once, returns length, frame rate, sizes, sound, the moments and a
 session token; takes the player from any other page), `GET start` (the picture at or before a time,
@@ -294,6 +297,31 @@ the backup.
 The queue manager asks `storage.low_space` before it claims a file and keeps the answer in
 `Manager.low_space` for the status the page reads. It runs `storage.clean_up` once an hour when
 `backup_days` is above 0.
+
+## App backup
+
+`vc/appbackup.py`. A backup is one zip in the backup folder (`app_backup_dir`, default `backups` in the
+data folder), named `mediaconverter-backup-<date>-<time>-<kind>.zip` in the server's local time:
+
+| Entry | Holds |
+|---|---|
+| `manifest.json` | App name, format, app version, the database's data version, when it was made, kind, the parts it holds, whether it is full, row counts per part, the database's size and SHA-256 |
+| `data.db` | A consistent copy of the database made with SQLite's online backup. In an export it holds only the tables of the chosen parts and is compacted. Sessions and sign-in failures are emptied |
+| `logs/…`, `redaction.key` | Full backups only |
+
+Kinds: `daily` (the worker asks `appbackup.due` on its tick; a missed day is made up for), `manual`,
+`restore` (before every restore), `update` (at the first start of another version, before the database
+is changed). `Runner` starts one child process at a time and keeps the result for the page (`state`).
+
+Parts (`appbackup.PARTS`, each a set of tables in `TABLES` and stored notes in `NOTES`): settings and
+watch folders; accounts; statistics and learned data; record of checked files; history, queue and
+issues; logs. The first four are replaced at once inside one transaction. History, and "everything",
+are noted in `restore/` in the data folder and applied by `apply_pending` at the next start, since job
+numbers are referred to from other tables and from files in work. Logs come back only with everything.
+
+Routes: `GET /api/backup` (state, list, settings, what waits), `POST now`, `GET file/<name>`,
+`GET parts`, `POST export` and `GET export/<token>`, `POST upload`, `POST inspect`, `POST restore`,
+`DELETE pending`. All Admin. The page is Settings > App backup (`backupPage` in `web/app.js`).
 
 ## Web UI (`web/`)
 

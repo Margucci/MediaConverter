@@ -264,7 +264,8 @@ class Database:
         storage locations. With `keep_learned` the results that steer the learned quality
         settings stay, without their file names and counted in no statistic.
         """
-        keep = ["_outcomes_backfilled", "_reset_admin_applied", "_backups_backfilled"]
+        keep = ["_outcomes_backfilled", "_reset_admin_applied", "_backups_backfilled",
+                "_app_version", "_app_backup_last", "_app_backup_good", "_app_backup_daily_try"]   # app backups are not touched by a reset
         with self._lock:
             counts = {t: self._conn.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0]
                       for t in ("jobs", "ledger", "savings", "issues", "catalog", "watch", "backups", "outcomes")}

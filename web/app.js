@@ -152,6 +152,7 @@ function clock(sec) {
 const STAGES = ["analyzing", "sampling", "encoding", "verifying", "finalizing"];
 const STAGE_LABEL = ["Analyze", "Sample", "Encode", "Verify", "Finalize"];
 const CODEC = { hevc: "HEVC", av1: "AV1", h264: "H.264", mpeg2video: "MPEG-2", vc1: "VC-1", mpeg4: "MPEG-4" };
+const COLOUR_LABEL = { color_space: "matrix", color_range: "range" };
 const codecName = (c) => CODEC[c] || (c || "").toUpperCase();
 
 function statusCell(job) {
@@ -529,12 +530,18 @@ function jobTable(jobs, settings) {
     h("td", { class: "mono", style: "font-size:13px" }, qualityText(job)),
     h("td", { class: "mono", style: "font-size:13px;white-space:nowrap" }, job.status === "done" && job.output_size ? `${bytes(job.source_size)} → ${bytes(job.output_size)}` : bytes(job.source_size)),
     h("td", {}, statusCell(job), warningLine(job), job.status !== "done" || job.kind === "check" ? h("div", { class: "msg", style: "max-width:340px" }, job.message) : null),
+    h("td", { class: "mono finished", style: "font-size:13px;white-space:nowrap", title: job.finished ? `Finished ${new Date(job.finished * 1000).toLocaleString()}` : null }, finishedAt(job)),
     h("td", {}, h("div", { class: "actions" },
       h("button", { need: "operator", class: "quiet small", onclick: guard((e) => { e.stopPropagation(); return api(`/jobs/${job.id}/retry`, "POST").then(refresh); }) }, "Retry"),
       h("button", { need: "operator", class: "quiet small", "aria-label": "Remove from history", onclick: guard((e) => { e.stopPropagation(); return api(`/jobs/${job.id}`, "DELETE").then(refresh); }) }, "Remove")))));
   return h("div", { class: "scroll" }, h("table", {},
-    h("thead", {}, h("tr", {}, ["#", "File", "Conversion", "Quality", "Size", "Status", ""].map((t) => h("th", { scope: "col" }, t)))),
+    h("thead", {}, h("tr", {}, ["#", "File", "Conversion", "Quality", "Size", "Status", "Finished", ""].map((t) => h("th", { scope: "col" }, t)))),
     h("tbody", {}, rows)));
+}
+// When a History entry ended, on the row itself: the date and the time of day, so no entry has to be opened for it.
+// An entry that never ran (cancelled while it waited) has no such time.
+function finishedAt(job) {
+  return job.finished ? new Date(job.finished * 1000).toLocaleString([], { dateStyle: "medium", timeStyle: "short" }) : "";
 }
 
 const icon = (d) => svg("svg", { "aria-hidden": "true", width: 16, height: 16, viewBox: "0 0 16 16", fill: "none", stroke: "currentColor", "stroke-width": 2 }, svg("path", { d }));
@@ -1004,8 +1011,10 @@ const showJob = guard(async (id) => {
   const src = d.source || {};
   // Top right: the side-by-side player. Greyed out with the reason where the two files cannot both be played; left out where nothing was converted.
   const pairing = job.compare || { state: "none" };
+  // When the original cannot be played any more and the converted file can, the button plays that file by itself.
   const sideBySide = pairing.state === "none" ? null :
-    h("button", { need: "operator", class: "small", disabled: pairing.state !== "ready", onclick: () => { $("#dialog").close(); location.hash = `#compare/${job.id}`; } }, "View side by side");
+    h("button", { need: "operator", class: "small", id: "view-video", disabled: pairing.state !== "ready", title: pairing.single ? `Plays the converted file. ${pairing.why}` : null,
+      onclick: () => { $("#dialog").close(); location.hash = `#compare/${job.id}`; } }, pairing.single ? "View video" : "View side by side");
   // Beside it: the original in the backup folder can be downloaded, put back or deleted. Offered only while it is there.
   const orig = job.original || { state: "none" };
   const again = () => showJob(job.id);
@@ -1026,7 +1035,7 @@ const showJob = guard(async (id) => {
     h("button", { need: "admin", class: "small quiet danger", onclick: deleteOriginal }, "Delete original")];
   const origNote = orig.restore_error ? orig.restore_error
     : orig.state === "restoring" ? `The original is being copied back: ${bytes(orig.done)} of ${bytes(orig.size)}. The backup and the converted file stay until the copy is complete.`
-    : orig.state === "deleted" ? `The original was deleted from the backup folder on ${day(orig.when)}. Side by side is off.`
+    : orig.state === "deleted" ? `The original was deleted from the backup folder on ${day(orig.when)}. Side by side is off; the converted file can still be played by itself.`
     : orig.state === "restored" ? `The original was put back in the library on ${day(orig.when)} and the converted file removed.` : null;
   if (orig.state === "restoring") setTimeout(() => { if ($("#dialog").open && $("#dialog-body").dataset.job === String(job.id)) again(); }, 2000);
   const pairNote = pairing.state === "unavailable" && can("operator") && !["deleted", "restored"].includes(orig.state) ? pairing.reason : null;
@@ -1044,7 +1053,10 @@ const showJob = guard(async (id) => {
   const secs = (n) => (n >= 90 ? `${(n / 60).toFixed(1)} min` : `${Math.round(n)} s`);
   const mins = (n) => (n / 60 >= 10 ? Math.round(n / 60) : (n / 60).toFixed(1));
   const finishedBadly = ["failed", "skipped", "cancelled"].includes(job.status);
+  // When the entry was added, started and finished, with the date: on top, so the record's time is seen without opening a fold.
+  const times = [["Added", job.created], ["Started", job.started], ["Finished", job.finished]].filter(([, at]) => at);
   const parts = [head, h("div", { class: "msg" }, job.path),
+    times.length ? h("div", { class: "msg mono", id: "job-times", style: "margin-top:4px;font-size:13px" }, times.map(([name, at]) => `${name} ${day(at)}`).join(" · ")) : null,
     h("div", { style: "margin-top:8px" }, statusCell(job), " ", finishedBadly ? null : h("span", { class: "msg" }, job.message)), warningBox(d)].filter(Boolean);
   const tm = d.timing || {}, res = d.result;
   if (res) {
@@ -1109,7 +1121,10 @@ const showJob = guard(async (id) => {
     fold("Verification", failed.length ? `failed: ${failed.map((c) => c.name).join(", ")}` : `${d.checks.length} of ${d.checks.length} checks passed`,
       [h("div", { class: "checks" }, d.checks.map((c) => h("div", { class: c.ok ? "ok" : "no" }, `${c.name}: ${c.detail}`)))], failed.length > 0);
   }
-  if (d.video_copy && !d.video_copy.used) fold("Video copy", "tried and set aside; the file was encoded instead",
+  // A copy that was never made (the source hides pictures a copy would show) has no checks to list.
+  if (d.video_copy && !d.video_copy.used && d.video_copy.tried === false) fold("Video copy", "not made; the file was encoded instead",
+    [h("div", { class: "msg" }, `Only the audio was predicted to save space, but the video was not copied: ${d.video_copy.why}. The file was encoded in the normal way.`)]);
+  else if (d.video_copy && !d.video_copy.used) fold("Video copy", "tried and set aside; the file was encoded instead",
     [h("div", { class: "msg" }, `Only the audio was predicted to save space, so the video was copied first. The copy did not pass its checks (${d.video_copy.why || "see below"}), so it was removed and the file encoded in the normal way.`),
       h("div", { class: "checks" }, (d.video_copy.checks || []).map((c) => h("div", { class: c.ok ? "ok" : "no" }, `${c.name}: ${c.detail}`)))]);
   if (d.lowest_moments && d.lowest_moments.moments && d.lowest_moments.moments.length) {
@@ -1130,6 +1145,7 @@ const showJob = guard(async (id) => {
           h("td", { class: "mono", style: "font-size:12px" }, x.error ? (Array.isArray(x.error) ? x.error.join("\n") : String(x.error)) : (x.trials || []).map((t) => `${t.q}: ${t.vmaf}/${t.p1}${t.peak_mbps ? ` (peak ${t.peak_mbps} Mb/s)` : ""}`).join("   ")),
           h("td", {}, x.error ? "encoder error" : x.no_saving ? "stopped: too large to save space" : x.ceiling && !x.reached_target ? "stopped: encoder at its bitrate ceiling" : x.reached_target ? `q ${x.q}, ${bytes(x.sample_bytes)}${x.ceiling ? " (search ended at a bitrate ceiling)" : ""}` : "target not reached")))))) : null,
       method ? h("div", { class: "msg" }, method === "combined" ? "Samples were encoded as one stream and scored while it was produced (one process per trial)." : `Each sample was encoded and scored on its own (one process per sample)${d.sampling_fallback ? `: ${d.sampling_fallback}` : ""}.`) : null,
+      d.colour_labels ? h("div", { class: "msg", id: "colour-labels" }, `The file's header and its pictures state different colour labels (${Object.entries(d.colour_labels).map(([name, x]) => `${COLOUR_LABEL[name] || name}: header ${x.header}, pictures ${x.pictures}`).join("; ")}). The encode kept the pictures' labels, so no picture data was converted.`) : null,
       d.samples_moved && d.samples_moved.length ? h("div", { class: "msg", id: "samples-moved" }, `The source stores no picture at ${d.samples_moved.length} sample place${d.samples_moved.length === 1 ? "" : "s"} (it holds one picture there), so each was cut at the nearest place with pictures: ${d.samples_moved.map((x) => `${clock(x.at)} ${x.to === null ? "left out, no place nearby" : `moved to ${clock(x.to)}`}`).join(", ")}.`) : null,
       d.samples_short && d.samples_short.length ? h("div", { class: "msg", id: "samples-short" }, `Samples that gave fewer pictures than they have packets, by their place in the file: ${d.samples_short.map((x) => `${clock(x.at)} (${x.scored} of ${x.packets})`).join(", ")}.`) : null,
       d.margin_missed ? h("div", { class: "msg" }, `No setting reached the target plus the sample margin of ${d.margin_missed.margin}. ${d.margin_missed.config} at q ${d.margin_missed.q} reached the target itself on the samples (VMAF ${d.margin_missed.sample_vmaf}, 1% low ${d.margin_missed.sample_p1}), so the file was encoded and the whole-file check decided.`) : null,
@@ -1167,13 +1183,17 @@ const showJob = guard(async (id) => {
     // Every step with when it ran and how busy the whole machine was meanwhile (steps of other files overlap).
     const steps = tm.steps || [], stepName = { search: "Quality search", audio_check: "Audio check", extra_samples: "More samples", encode: "Encode", score: "Quality scoring" };
     const pct = (v) => (v === null || v === undefined ? "" : `${Math.round(v)}%`);
+    // A step's start is a time of day; when the steps do not all lie on one day, each carries its date as well.
+    const dayOf = (t) => new Date(t * 1000).toDateString();
+    const days = steps.some((x) => dayOf(x.start) !== dayOf(steps[0].start));
+    const stepStart = (t) => (days ? new Date(t * 1000).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit", second: "2-digit" }) : timeOfDay(t, true));
     if (rows.length || steps.length) fold("Time, steps and machine load", `${steps.length} step${steps.length === 1 ? "" : "s"}`, [
       rows.length ? kv(rows) : null,
       steps.length ? h("div", { class: "scroll", style: "margin-top:8px" }, h("table", { style: "min-width:560px" },
         h("thead", {}, h("tr", {}, ["Step", "Started", "Took", "CPU", "GPU encoder", "GPU decoder"].map((x) => h("th", { scope: "col" }, x)))),
         h("tbody", {}, steps.map((x) => h("tr", {},
           h("td", {}, (stepName[x.step] || x.step) + (x.attempt > 1 ? `, attempt ${x.attempt}` : "") + (x.frames ? `, ${x.frames}` : "") + (x.when ? `, ${x.when}` : "")),
-          h("td", { class: "mono" }, timeOfDay(x.start, true)), h("td", { class: "mono" }, secs(x.seconds)),
+          h("td", { class: "mono", style: "white-space:nowrap" }, stepStart(x.start)), h("td", { class: "mono" }, secs(x.seconds)),
           h("td", { class: "mono" }, pct(x.cpu_pct)), h("td", { class: "mono" }, pct(x.gpu_encoder_pct)), h("td", { class: "mono" }, pct(x.gpu_decoder_pct))))))) : null,
       steps.length ? h("div", { class: "msg" }, "Load is the whole machine's average while the step ran, including other files being worked on at the same time.") : null]);
   }
@@ -1268,10 +1288,12 @@ async function loadBrowse(path) {
 }
 // Draw the Library page again and put the cursor back where it was (the selector, the name filter, a tick box).
 function redrawLibrary() {
-  const id = document.activeElement && document.activeElement.id;
-  main.replaceChildren(...viewLibrary().filter(Boolean));
-  const again = id && document.getElementById(id);
-  if (again) again.focus();
+  redrawKeeping(() => {
+    const id = document.activeElement && document.activeElement.id;
+    main.replaceChildren(...viewLibrary().filter(Boolean));
+    const again = id && document.getElementById(id);
+    if (again) again.focus();
+  });
 }
 // The open folder is read again every few seconds while the Library page is on screen, so a file that was converted,
 // renamed or deleted elsewhere shows as it is. Ticks, the name filter and the scroll position stay; a ticked file that is gone is unticked.
@@ -1526,9 +1548,18 @@ function viewWatch() {
   const reload = async () => { state.watches = await api("/watch"); render(); };
   const rows = state.watches.map((w) => h("tr", {},
     h("td", { class: "name" }, w.path),
-    h("td", {}, h("input", { type: "number", min: 1, value: w.interval_minutes, style: "width:90px", "aria-label": "Scan interval in minutes", disabled: !can("admin"),
-      onchange: guard((e) => api(`/watch/${w.id}`, "PUT", { interval_minutes: Number(e.target.value) || 60 })) }), " min"),
-    h("td", {}, h("input", { type: "checkbox", checked: w.enabled, "aria-label": "Enabled", disabled: !can("admin"), onchange: guard((e) => api(`/watch/${w.id}`, "PUT", { enabled: e.target.checked })) })),
+    // Saved when the field is left or Enter is pressed; a save that is refused says why and the field shows what is stored.
+    h("td", {}, h("input", { id: `watch-min-${w.id}`, type: "number", min: 1, value: w.interval_minutes, style: "width:90px", "aria-label": "Scan interval in minutes", disabled: !can("admin"),
+      onchange: guard(async (e) => {
+        const field = e.target, wanted = Number(field.value) || 60;
+        try { await api(`/watch/${w.id}`, "PUT", { interval_minutes: wanted }); } catch (err) { field.value = w.interval_minutes; throw err; }
+        w.interval_minutes = wanted; field.value = wanted; toast("Saved.");
+      }) }), " min"),
+    h("td", {}, h("input", { id: `watch-on-${w.id}`, type: "checkbox", checked: w.enabled, "aria-label": "Enabled", disabled: !can("admin"), onchange: guard(async (e) => {
+      const field = e.target, wanted = field.checked;
+      try { await api(`/watch/${w.id}`, "PUT", { enabled: wanted }); } catch (err) { field.checked = !wanted; throw err; }
+      w.enabled = wanted;
+    }) })),
     h("td", { class: "mono", style: "font-size:13px" }, w.last_scan ? new Date(w.last_scan * 1000).toLocaleString() : "never"),
     h("td", {}, h("div", { class: "actions" },
       h("button", { need: "operator", class: "quiet small", onclick: guard(async () => { const r = await api(`/watch/${w.id}/scan`, "POST"); toast(`${r.added} of ${r.found} video files added.`); reload(); }) }, "Scan now"),
@@ -1713,6 +1744,12 @@ const SETTING_FIELDS = [
     ["theme", "Theme", "select", [["system", "Follow system"], ["dark", "Dark"], ["light", "Light"]], ""],
   ]],
 ];
+SETTING_FIELDS.push(["Daily backup", [
+  ["app_backup_enabled", "Back up every day", "checkbox", null, "Off: only Back up now, a restore and a new version make a backup. Existing backups stay."],
+  ["app_backup_time", "Time", "time", null, "The daily backup runs while files are converted. A day that was missed because the container was off is made up for at the next start."],
+  ["app_backup_days", "Keep backups for (days)", "number", null, "Backups of every kind are deleted this many days after they were made, each time a new one has been written. The newest backup is always kept. 0 keeps every backup."],
+  ["app_backup_dir", "App backup folder", "text", null, "Empty means the folder \"backups\" in the app's own folder, on the same disk as its data: that covers a bad update or a damaged database, not the loss of the disk. Any other folder that is mounted into the container can be chosen. It must exist."],
+]]);
 const FIELD = Object.fromEntries(SETTING_FIELDS.flatMap(([, fields]) => fields).map((f) => [f[0], f]));
 // Settings without a field on the page (a test profile can still set them).
 const UNLISTED = { cpu_scoring_reserve: "CPU threads kept free of scoring", sample_margin: "Sample margin (VMAF)", sample_seconds: "Sample length (seconds)" };
@@ -1756,6 +1793,10 @@ const SHORT = {
   cpu_fallback: ["Used when the GPU cannot reach the target.", "Fall back to the CPU encoder"],
   dev_mode: ["Shows the Test bench tab and the Library's Import list button."],
   update_check: ["Reads the published version number from GitHub. Nothing about this installation is sent, and nothing is installed."],
+  app_backup_enabled: ["Off: only Back up now, a restore and a new version make a backup. Existing backups stay."],
+  app_backup_time: ["Runs while files are converted."],
+  app_backup_days: ["Every kind alike. 0 keeps all. The newest backup is always kept."],
+  app_backup_dir: ["Empty: the app's own folder, on the same disk as its data. Any other mounted folder can be chosen."],
 };
 
 // The pages of the side menu. A setting is on one page only. `when` hides a field that does nothing under the current settings.
@@ -1776,6 +1817,7 @@ const SETTINGS_PAGES = [
     ["Hardware", ["hardware", "nvenc_preset", "cpu_fallback"]],
     ["Backups and free space", ["backup_days", "min_free_gb"]]] },
   { id: "users", title: "Users", rule: true, admin: true },
+  { id: "backup", title: "App backup", admin: true, groups: [["Daily backup", ["app_backup_enabled", "app_backup_time", "app_backup_days", "app_backup_dir"]]] },
   { id: "system", title: "System", groups: [["Updates", ["update_check"]], ["Development", ["dev_mode"]]] },
   { id: "about", title: "About" },
 ];
@@ -1793,12 +1835,23 @@ function logPanel() {
   if (!state.logUsage) { api("/logs").then((u) => { state.logUsage = u; redraw(); }).catch(() => {}); return null; }
   const u = state.logUsage, s = state.status.settings;
   const reload = async () => { state.logUsage = await api("/logs"); redraw(); };
-  const saveLimits = guard(async (e) => {
-    e.preventDefault();
-    await api("/settings", "PUT", { log_max_mb: Number($("#log-mb").value), log_max_days: Number($("#log-days").value) });
-    document.activeElement.blur();
-    await refresh(); await reload(); toast("Log limits saved.");
-  });
+  // Each limit is saved like every other setting: when the field is left or Enter is pressed, never while a number is
+  // still being typed (the limits delete log files). The arrows of a number field report every step, so a value is
+  // saved once it has stood still for a moment. A save the server refuses says why and the field shows what is stored.
+  const saveLimit = (key) => (e) => {
+    const field = e.target, wanted = Number(field.value);
+    clearTimeout(state.logSave && state.logSave[key]);
+    const valid = field.value.trim() !== "" && Number.isFinite(wanted);
+    // Until the answer is in, a redraw shows the committed value, not the stored one.
+    state.logPending = { ...(state.logPending || {}), [key]: valid ? wanted : undefined };
+    const settle = () => { state.logPending = { ...(state.logPending || {}), [key]: undefined }; };
+    state.logSave = { ...(state.logSave || {}), [key]: setTimeout(guard(async () => {
+      if (!valid || wanted === state.status.settings[key]) { settle(); redraw(); return; }
+      try { await api("/settings", "PUT", { [key]: wanted }); }
+      catch (err) { settle(); redraw(); throw err; }   // the field goes back to what is stored
+      await refresh(); settle(); await reload(); toast("Saved.");
+    }), CPU_SAVE_AFTER) };
+  };
   return [
     h("div", { class: "export-row" },
       h("span", { class: "msg" }, `Log on disk: ${bytes(u.bytes)} in ${u.files} file${u.files === 1 ? "" : "s"}`
@@ -1809,15 +1862,14 @@ function logPanel() {
           if (!confirm(`Purge the log? ${u.files === 1 ? "The log file" : `All ${u.files} log files`} (${bytes(u.bytes)}) will be deleted. This cannot be undone. Export the logs first if you may need them.`)) return;
           const r = await api("/logs/purge", "POST"); toast(`Log purged: ${bytes(r.bytes)} removed.`); await reload();
         }) }, "Purge log"))),
-    // Labels above, boxes and the button on one line, help below: the button is level with the boxes and as tall.
-    h("form", { class: "loglimits", onsubmit: saveLimits },
+    // Labels above, boxes on one line, help below. No button: each box saves when it is left or Enter is pressed.
+    h("div", { class: "loglimits" },
       h("label", { for: "log-mb", class: "label", style: "grid-area:l1" }, "Largest log size (MB)"),
-      h("input", { id: "log-mb", type: "number", min: 0, max: 100000, step: 1, required: "", value: s.log_max_mb, style: "grid-area:i1" }),
-      h("span", { class: "help", style: "grid-area:h1" }, "The oldest log files are deleted once the log passes this size. 0 means no size limit."),
+      h("input", { id: "log-mb", type: "number", min: 0, max: 100000, step: 1, value: (state.logPending || {}).log_max_mb ?? s.log_max_mb, style: "grid-area:i1", onchange: saveLimit("log_max_mb") }),
+      h("span", { class: "help", style: "grid-area:h1" }, "The oldest log files are deleted once the log passes this size. 0 means no size limit. Saved when you leave the field."),
       h("label", { for: "log-days", class: "label", style: "grid-area:l2" }, "Keep log entries for (days)"),
-      h("input", { id: "log-days", type: "number", min: 0, max: 3650, step: 1, required: "", value: s.log_max_days, style: "grid-area:i2" }),
-      h("span", { class: "help", style: "grid-area:h2" }, "Older log files are deleted. 0 means no age limit. Whichever limit is reached first applies."),
-      h("button", { type: "submit", class: "quiet", style: "grid-area:b" }, "Save log limits"))];
+      h("input", { id: "log-days", type: "number", min: 0, max: 3650, step: 1, value: (state.logPending || {}).log_max_days ?? s.log_max_days, style: "grid-area:i2", onchange: saveLimit("log_max_days") }),
+      h("span", { class: "help", style: "grid-area:h2" }, "Older log files are deleted. 0 means no age limit. Whichever limit is reached first applies. Saved when you leave the field."))];
 }
 
 const systemNotices = (s, sys) => [
@@ -1828,10 +1880,7 @@ const systemNotices = (s, sys) => [
 
 // Draw the settings page again although a field of it has the cursor, and put the cursor back.
 function redrawSettings() {
-  const id = document.activeElement && document.activeElement.id;
-  main.replaceChildren(...viewSettings().filter(Boolean));
-  const again = id && document.getElementById(id);
-  if (again) again.focus();
+  redrawKeeping(() => main.replaceChildren(...viewSettings().filter(Boolean)));
 }
 
 function cpuThreads(pct, total) { return pct > 0 && pct < 100 ? Math.max(1, Math.round(total * pct / 100)) : total; }
@@ -1956,7 +2005,7 @@ function resetPanel() {
       h("p", { class: "msg" }, "Afterwards output handling is \"Write to output folder\" again and no backup folder is set: set both up before you convert. The library scan reads every file again."),
       h("div", { class: "field check" }, accounts, h("label", { for: "fr-accounts" }, "Keep user accounts (unticked: every account is removed, everyone is signed out and the built-in account comes back with its default password)")),
       h("div", { class: "field check" }, learned, h("label", { for: "fr-learned" }, "Keep learned quality settings (where the quality search starts for similar files; unticked: learning starts from scratch)")),
-      h("p", { class: "msg" }, h("a", { href: "/api/export/settings", download: "" }, "Download a settings export first"), " if you may want the present settings and watch folders back: it can be imported on the About page."),
+      h("p", { class: "msg" }, h("a", { href: "#settings/backup", onclick: () => $("#dialog").close() }, "Make an app backup first"), " (App backup, Back up now) if you may want anything of the present state back. App backups are not touched by a reset and can be restored afterwards, in whole or in parts."),
       h("div", { class: "field" }, h("label", { for: "fr-word", class: "label" }, "Type RESET to confirm"), word));
   };
   return h("section", { class: "panel block" },
@@ -1968,7 +2017,7 @@ function resetPanel() {
 
 // The folder picker beside the two settings that take a folder. It lists folder names on the storage mounted into
 // the container (GET /api/folders, Admins only), and "Use this folder" is offered only for a folder the save would accept.
-const FOLDER_SETTINGS = { output_dir: ["output", "output folder"], backup_dir: ["backup", "backup folder"] };
+const FOLDER_SETTINGS = { output_dir: ["output", "output folder"], backup_dir: ["backup", "backup folder"], app_backup_dir: ["appbackup", "app backup folder"] };
 async function pickFolder(key, current, choose) {
   const [use, what] = FOLDER_SETTINGS[key];
   const show = async (path) => {
@@ -1990,7 +2039,9 @@ async function pickFolder(key, current, choose) {
       found.path && found.problem ? h("p", { class: "msg", role: "status", style: "margin:8px 0 0" }, found.problem) : null,
       h("ul", { class: "picklist" }, rows),
       found.entries.length ? null : h("p", { class: "msg", style: "margin:10px 0 0" }, found.path ? "No folders inside this one." : "No storage is mounted into the container."),
-      h("p", { class: "msg", style: "margin:12px 0 0" }, use === "backup"
+      h("p", { class: "msg", style: "margin:12px 0 0" }, use === "appbackup"
+        ? "Only folders that are mounted into the container are listed. For another folder of the server, see \"Use a folder that is not listed\" on the App backup page."
+        : use === "backup"
         ? "The backup folder has to exist already. Create it on your storage first if it is not listed."
         : "A folder that does not exist yet can be typed into the field instead; it is created with the first output."));
   };
@@ -2071,8 +2122,14 @@ function viewSettings() {
       if (!confirm(`Delete backed-up originals ${value} day${value === 1 ? "" : "s"} after their backup?${now}\n\nOnly originals this app backed up itself are deleted, and only while the converted file is still in its place. A deleted original cannot be brought back by the app.`)) { redrawSettings(); return; }
       body.confirm_cleanup = true;
     }
+    // Keeping app backups for fewer days deletes the older ones once the next backup is written: asked first, with how many.
+    if (key === "app_backup_days" && value > 0 && (!(s.app_backup_days > 0) || value < s.app_backup_days)) {
+      const old = ((state.backup && state.backup.files) || []).filter((f) => f.made * 1000 < Date.now() - value * 86400000).length;
+      if (old && !confirm(`Keep app backups for ${value} day${value === 1 ? "" : "s"}?\n\n${old.toLocaleString()} of the present backups ${old === 1 ? "is" : "are"} older than that and ${old === 1 ? "is" : "are"} deleted when the next backup has been written. The newest backup is always kept.`)) { redrawSettings(); return; }
+    }
     try { await api("/settings", "PUT", body); } catch (e) { redrawSettings(); throw e; }   // the field goes back to what is stored
     if (key === "cpu_limit_pct") state.system = await api("/system");   // the thread counts follow the limit
+    if (key.startsWith("app_backup_")) state.backup = await api("/backup");   // the folder's list and the next time follow
     await refresh(); toast("Saved.");
     if (state.view === "settings") redrawSettings();   // fields that depend on another, the Changed marks and the menu's counts
   });
@@ -2120,7 +2177,9 @@ function viewSettings() {
       input = h("select", { id, disabled: locked, onchange: (e) => save(key, numeric ? Number(e.target.value) : e.target.value) },
         opts.map(([v, t]) => h("option", { value: v, selected: String(s[key]) === String(v) }, t)));
     }
-    else input = h("input", { id, type, value: s[key], disabled: locked, step: type === "number" ? "any" : null, onchange: (e) => save(key, type === "number" ? Number(e.target.value) : e.target.value) });
+    else input = h("input", { id, type, value: s[key], disabled: locked, step: type === "number" ? "any" : null,
+      placeholder: key === "app_backup_dir" && state.backup ? state.backup.default_folder : null,   // empty means the app's own folder: show which one
+      onchange: (e) => save(key, type === "number" ? Number(e.target.value) : e.target.value) });
     if (FOLDER_SETTINGS[key] && !locked) input = h("div", { class: "withbrowse" }, input,
       h("button", { type: "button", class: "quiet", "aria-label": `Browse for the ${FOLDER_SETTINGS[key][1]}`, onclick: () => pickFolder(key, s[key], (path) => save(key, path)) }, "Browse…"));
     return h("div", { class: "field" }, h("div", { class: "lab" }, h("label", { for: id, class: "label" }, label), mark), input, helpFor(key, full));
@@ -2133,8 +2192,10 @@ function viewSettings() {
         differ ? h("span", { class: "end" }, h("span", { class: "mk" }, `${differ} changed`)) : null)];
   }));
   const group = ([title, keys]) => h("section", { class: "panel block" }, h("h2", { class: "label", style: "margin:0" }, title), h("div", { class: "form" }, keys.map(field)));
+  if (can("admin") && !state.backup) loadBackup();   // a failed backup is shown above every settings page
   let body;
   if (page.id === "users") body = [usersPanel()];
+  else if (page.id === "backup") body = [backupPage(group(page.groups[0]))];
   else if (page.id === "about") body = aboutPanels();
   else if (page.id === "system") {
     // The figures move slowly: fetched when the page is opened and again after 15 seconds away from it.
@@ -2151,7 +2212,7 @@ function viewSettings() {
   }
   return [
     locked ? h("div", { class: "panel st skip", style: "padding:12px 16px" }, "Settings can be read here. Only an admin can change them.") : null,
-    h("div", { class: "split" }, menu, h("div", { class: "setbody" }, h("div", { id: "sysnotices" }, systemNotices(s, sys)), body))];
+    h("div", { class: "split" }, menu, h("div", { class: "setbody" }, h("div", { id: "sysnotices" }, systemNotices(s, sys), page.id === "backup" ? null : backupNotice()), body))];
 }
 
 // ---------- statistics ----------
@@ -2251,9 +2312,13 @@ const HEALTH_LOOK = { healthy: ["Healthy", "var(--ok)"], repaired: ["Repaired", 
   damaged: ["Damaged", "var(--bad)"], unreadable: ["Unreadable", "var(--bad)"] };
 
 // One card of the wall: a ring on the left and its legend on the right. parts: [{ name, files, bytes, color }];
-// parts without bytes (health checks) are always counted in files.
-function ringCard(title, parts, bySize, extra) {
+// parts without bytes (health checks) are always counted in files. The figure in brackets beside each share follows
+// the page's switch: the part's size when the page counts by size, its files otherwise. `inBrackets` ("size" or
+// "files") says so for a ring that is always drawn by size (space saved by folder).
+function ringCard(title, parts, bySize, extra, inBrackets) {
   const sized = bySize && parts.every((p) => p.bytes !== undefined);
+  const sizeInBrackets = (inBrackets ? inBrackets === "size" : sized) && parts.every((p) => p.bytes !== undefined);
+  const bracket = (p) => (sizeInBrackets ? bytes(p.bytes) : p.files.toLocaleString());
   const value = (p) => (sized ? p.bytes : p.files);
   const total = parts.reduce((a, p) => a + value(p), 0), files = parts.reduce((a, p) => a + p.files, 0);
   const say = (p) => `${p.name}: ${p.files.toLocaleString()} file${p.files === 1 ? "" : "s"}${p.bytes !== undefined ? `, ${bytes(p.bytes)}` : ""}, ${share(value(p), total)}`;
@@ -2262,7 +2327,7 @@ function ringCard(title, parts, bySize, extra) {
     h("div", { class: "cb" },
       ring(title, parts.map((p) => ({ ...p, value: value(p) })), big, say),
       h("div", { class: "legend" }, parts.filter((p) => p.files > 0 || parts.length <= 5).map((p) => {
-        const inside = [h("i", { style: `background:${p.color}` }), h("span", {}, p.name), h("span", { class: "mono" }, `${share(value(p), total)} (${p.files.toLocaleString()})`)];
+        const inside = [h("i", { style: `background:${p.color}` }), h("span", {}, p.name), h("span", { class: "mono" }, `${share(value(p), total)} (${bracket(p)})`)];
         // The legend row is the real control: a slice under 1% is hard to hit, and a slice cannot be reached by keyboard.
         return p.open && p.files > 0 ? h("button", { type: "button", class: "lrow", title: `${say(p)}. Show these files.`, onclick: () => openFiles(p.open) }, inside) : h("div", { title: say(p) }, inside);
       }))),
@@ -2371,8 +2436,13 @@ function viewStats() {
     : ringCard(title, lib.rings[key].map((p) => ({ ...p, open: { [key]: p.name }, color: key === "resolution" && p.slot !== "other" ? `var(--r${p.slot + 1})` : SLOT_COLOR(p.slot) })), bySize));
   // Every reason has its own bar, and each bar opens its files. The server counts the bars from the same reading of the
   // library, by the same filters, as the list a bar opens (files.reasons), so a bar and its list show one number.
-  const reasons = st.reasons.map((r) => ({ name: r.status === "failed" ? `Failed: ${r.category}` : r.category, value: r.files, text: r.files.toLocaleString(), color: r.status === "failed" ? "var(--bad)" : "",
+  // By size the bar's length, the order and the figure are the size of the reason's files, with their count in brackets.
+  const reasonSize = (r) => r.bytes || 0;
+  const reasons = st.reasons.map((r) => ({ name: r.status === "failed" ? `Failed: ${r.category}` : r.category, value: bySize ? reasonSize(r) : r.files,
+    text: bySize ? `${bytes(reasonSize(r))} (${r.files.toLocaleString()})` : r.files.toLocaleString(), color: r.status === "failed" ? "var(--bad)" : "",
+    title: `${r.status === "failed" ? `Failed: ${r.category}` : r.category}: ${r.files.toLocaleString()} file${r.files === 1 ? "" : "s"}, ${bytes(reasonSize(r))}`,
     open: { status: r.status === "failed" ? "failed" : "kept", reason: r.category, since: st.since || "" } }));
+  if (bySize) reasons.sort((a, b) => b.value - a.value);   // the server lists most files first; a sort keeps that order among equals
   // Space saved, one part for each watch folder (the outermost, with everything below it) and one for files outside them all.
   const watched = (st.by_watch || []).map((w, i) => ({ name: w.watched ? short(w.name) : "Unwatched", files: w.files, bytes: Math.max(0, w.saved_bytes),
     color: w.watched ? WATCH_COLOR(i) : "var(--s-other)", open: w.watched && w.files ? { folder: w.name, status: "converted" } : null }));
@@ -2395,7 +2465,7 @@ function viewStats() {
           h("span", { class: "msg" }, `Counted ${since(st.since)}`))),
       libraryRing("Codecs", "codec"), libraryRing("Containers", "container"), libraryRing("Resolutions", "resolution"),
       libraryRing("Dynamic range", "range"), libraryRing("Audio", "audio"),
-      watched.some((w) => w.files) ? ringCard("Space saved by folder", watched, true, h("div", { class: "msg" }, "One part for each watch folder with everything below it. Files converted outside every watch folder are \"Unwatched\"."))
+      watched.some((w) => w.files) ? ringCard("Space saved by folder", watched, true, h("div", { class: "msg" }, "One part for each watch folder with everything below it. Files converted outside every watch folder are \"Unwatched\"."), bySize ? "size" : "files")
         : h("section", { class: "panel card" }, h("span", { class: "label" }, "Space saved by folder"), h("div", { class: "empty" }, "Nothing converted yet."))),
     h("div", { class: "row" },
       h("section", { class: "panel block", style: "flex:2 1 520px;min-width:0" },
@@ -2416,8 +2486,8 @@ function viewStats() {
         breakdown("By queued folder", "Folder", st.by_root, (v) => (v === "unknown" ? "(single files)" : v)),
         h("div", { class: "behind" }, h("div", { class: "label" }, "Why files were kept or failed"),
           st.reasons.length ? h("div", { class: "scroll" }, h("table", { style: "min-width:520px" },
-            h("thead", {}, h("tr", {}, ["Outcome", "Reason", "Files"].map((x) => h("th", { scope: "col" }, x)))),
-            h("tbody", {}, st.reasons.map((r) => h("tr", {}, h("td", {}, r.status === "failed" ? h("span", { class: "st bad" }, "Failed") : "Kept"), h("td", {}, r.category), h("td", { class: "mono" }, r.files.toLocaleString())))))) : h("div", { class: "empty" }, "Nothing yet.")),
+            h("thead", {}, h("tr", {}, ["Outcome", "Reason", "Files", "Size"].map((x) => h("th", { scope: "col" }, x)))),
+            h("tbody", {}, st.reasons.map((r) => h("tr", {}, h("td", {}, r.status === "failed" ? h("span", { class: "st bad" }, "Failed") : "Kept"), h("td", {}, r.category), h("td", { class: "mono" }, r.files.toLocaleString()), h("td", { class: "mono" }, bytes(r.bytes || 0))))))) : h("div", { class: "empty" }, "Nothing yet.")),
         h("div", { class: "behind" }, h("div", { class: "label" }, "File health"),
           st.health.checked || st.health.damaged_in_conversion ? h("div", { class: "scroll" }, h("table", { style: "min-width:420px" },
             h("thead", {}, h("tr", {}, ["Finding", "Files"].map((x) => h("th", { scope: "col" }, x)))),
@@ -2615,6 +2685,7 @@ function viewCompare(id = state.compareId, from = state.compareFrom) {
     h("span", { class: "cmptag tl" }, "Original"), h("span", { class: "cmptag tr" }, "Optimized"),
     h("span", { class: "cmptag bl ex" }, "Exact frame"), h("span", { class: "cmptag br ex" }, "Exact frame"), E.divider, E.wait);
   E.trouble = h("div", { class: "cmptrouble st skip", hidden: true, role: "alert" });
+  E.single = h("div", { class: "msg", id: "cmp-single", hidden: true, style: "margin:8px 2px 0" });
   E.apart = h("div", { class: "cmptrouble st skip", hidden: true }, "Frames may be one apart in this file: it was converted before version 0.10.0 from a source with a variable frame rate, so its picture times are rounded.");
   E.seek = h("input", { type: "range", class: "cmpseek", min: 0, max: 1, step: 0.001, value: 0, "aria-label": "Position" });
   E.marks = h("div", { class: "cmpmarks" });
@@ -2634,7 +2705,7 @@ function viewCompare(id = state.compareId, from = state.compareFrom) {
   c.root = h("div", { class: "compare" },
     h("div", { class: "cmptop" }, E.backTo, E.title, E.figures),
     h("section", { class: "panel cmpstage" }, E.view),
-    E.trouble, E.apart,
+    E.single, E.trouble, E.apart,
     h("section", { class: "panel cmpcontrols" },
       h("div", { class: "cmptrack" }, E.marks, E.seek),
       h("div", { class: "cmprow" },
@@ -2731,6 +2802,15 @@ function viewCompare(id = state.compareId, from = state.compareFrom) {
       if (!can("operator")) throw new Error("Only operators and admins can open the player.");
       const f = c.facts = await api(`/compare/${id}/open`, "POST");
       if (cmp !== c) return;
+      if (f.single) {
+        // The original cannot be played any more: the converted file by itself. Both halves of the stream are that
+        // file, so the divider, the two names and the second sound choice have nothing to tell apart and are hidden.
+        c.root.classList.add("single");
+        c.canvas.setAttribute("aria-label", "The converted file");
+        E.single.textContent = `This is the converted file by itself. ${f.why}`;
+        E.single.hidden = false;
+        E.sound["0"].textContent = "On"; E.sound["1"].hidden = true;
+      }
       E.view.style.aspectRatio = `${f.original.width} / ${f.original.height}`;
       E.seek.max = f.duration;
       E.total.textContent = `/ ${cmpTime(f.duration)}`;
@@ -2840,14 +2920,9 @@ function aboutPanels() {
 // Settings > System: the settings as a file, and the logs with their limits.
 function exportPanel() {
   return h("section", { class: "panel block exports" },
-    h("div", { class: "between" }, h("span", { class: "label" }, "Settings file and logs")),
-    h("div", { class: "export-row", style: "padding-top:12px" },
-      h("span", { class: "msg" }, "Settings: every setting and watch folder, as one JSON file."),
-      h("a", { class: "btn-link", href: "/api/export/settings", download: "" }, "Export settings")),
-    can("admin") ? h("div", { class: "export-row" },
-      h("span", { class: "msg" }, "Import settings: read a settings file exported here. You see every change before anything is applied. Users and passwords are never part of it."),
-      h("button", { class: "quiet", onclick: () => $("#importFile").click() }, "Import settings"),
-      h("input", { id: "importFile", type: "file", accept: "application/json,.json", hidden: "", onchange: guard(importSettings) })) : null,
+    h("div", { class: "between" }, h("span", { class: "label" }, "Logs")),
+    can("admin") ? h("div", { class: "export-row", style: "padding-top:12px" },
+      h("span", { class: "msg" }, "Settings, statistics, history and the rest of the app's data are exported and imported on the ", h("a", { href: "#settings/backup" }, "App backup"), " page.")) : null,
     h("div", { need: "admin", class: "export-row" },
       h("span", { class: "msg" }, "Logs, full: the whole stored log, every finished file in full, the files in work, system details and the settings. A large export comes in parts of about 20 MB, each a complete zip. It contains file names and folder paths from your library."),
       h("button", { type: "button", class: "quiet", id: "export-logs", disabled: logExport.busy ? "" : null, onclick: () => prepareExport(false) }, logExport.busy === "full" ? "Writing…" : "Export logs")),
@@ -2888,6 +2963,203 @@ function exportParts() {
       many ? "Every part is a complete zip and names its place, so a missing part is noticed. " : "", "Kept for download for one hour."),
     h("div", { class: "partlist" }, made.parts.map((p) => h("a", { class: "btn-link", href: `/api/export/logs/${made.id}/${p.part}`, download: "" },
       many ? `Part ${p.part} of ${p.of} · ${bytes(p.bytes)}` : `Download again · ${bytes(p.bytes)}`))));
+}
+
+// ---------- app backup ----------
+// Settings > App backup (Admins): every backup on the left; Back up now, the daily backup and export/import on the right.
+// The data comes from GET /api/backup, read when a settings page opens and once a second while a backup runs.
+const BACKUP_KIND = { daily: "Daily", manual: "Manual", restore: "Before restore", update: "Before update" };
+const backupDay = (ts) => new Date(ts * 1000).toLocaleDateString([], { weekday: "short", month: "short", day: "numeric" });
+const backupTime = (ts) => new Date(ts * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+const backupWhen = (ts) => {
+  const day = new Date(ts * 1000), now = new Date(), other = new Date(now); other.setDate(now.getDate() + (ts * 1000 > now ? 1 : -1));
+  const name = day.toDateString() === now.toDateString() ? "Today" : day.toDateString() === other.toDateString() ? (ts * 1000 > now ? "Tomorrow" : "Yesterday") : backupDay(ts);
+  return `${name}, ${backupTime(ts)}`;
+};
+function loadBackup() {
+  if (state.backupLoading || !can("admin")) return;
+  state.backupLoading = true;
+  clearTimeout(state.backupTimer);
+  api("/backup").then((b) => {
+    const was = state.backup;
+    if (was && was.running && !b.running && b.last && b.last.ok && b.last.kind === "manual") state.backupMade = b.last;   // "Back up now" has just finished
+    state.backup = b;
+    if (state.view === "settings") redrawSettings();
+  }).catch((e) => { state.backupFailed = e.message; })
+    .finally(() => { state.backupLoading = false; if (state.backup && state.backup.running && state.view === "settings") state.backupTimer = setTimeout(loadBackup, 1000); });
+}
+// The last backup failed and none has succeeded since: shown above every settings page, and on the App backup page itself.
+const backupFailure = (b) => (b && b.last && !b.last.ok && (!b.good || b.good.at < b.last.at) ? b.last : null);
+function backupNotice() {
+  const failed = backupFailure(state.backup);
+  if (!can("admin") || !failed) return null;
+  return h("div", { class: "st bad", id: "backup-failed-notice", style: "padding:10px 12px;white-space:normal" },
+    `The app backup of ${backupWhen(failed.at)} failed: ${failed.error} `, h("a", { href: "#settings/backup" }, "Open App backup"));
+}
+const backUpNow = guard(async () => {
+  state.backupMade = null;
+  state.backup = await api("/backup/now", "POST");
+  redrawSettings();
+  state.backupTimer = setTimeout(loadBackup, 600);
+});
+function backupPage(dailyGroup) {
+  const b = state.backup;
+  if (!b) return loadingPanel("backup-loading", state.backupFailed, Date.now(), () => { state.backupFailed = ""; loadBackup(); });
+  const failed = backupFailure(b), run = b.running, made = state.backupMade, s = state.status.settings;
+  const mb = (n) => `${Math.max(0, Math.round(n / 1048576)).toLocaleString()}`;
+  const kind = (f) => (f.kind === "daily" ? "Daily" : h("span", { class: "tag", style: "margin:0" }, BACKUP_KIND[f.kind] || f.kind));
+  const list = h("section", { class: "panel block", id: "backup-list" },
+    h("div", { class: "between" }, h("h2", { class: "label", style: "margin:0" }, "Backups"),
+      h("span", { class: "msg" }, b.files.length ? `${b.files.length.toLocaleString()} file${b.files.length === 1 ? "" : "s"}, ${bytes(b.bytes)} in total` : "")),
+    b.files.length ? h("div", { class: "scroll" }, h("table", { class: "bklist", style: "min-width:520px" },
+      h("thead", {}, h("tr", {}, ["Made", "Kind", "Size", ""].map((t) => h("th", { scope: "col" }, t)))),
+      h("tbody", {}, b.files.map((f) => h("tr", {},
+        h("td", {}, h("b", {}, backupDay(f.made)), `, ${backupTime(f.made)}`), h("td", {}, kind(f)), h("td", { class: "mono" }, bytes(f.bytes)),
+        h("td", {}, h("div", { class: "actions", style: "justify-content:flex-end;flex-wrap:nowrap" },
+          h("a", { class: "btn-link small", href: `/api/backup/file/${encodeURIComponent(f.name)}`, download: f.name, title: f.name }, "Download"),
+          h("button", { type: "button", class: "quiet small", onclick: () => openRestore({ name: f.name }) }, "Restore…"))))))))
+      : h("div", { class: "empty" }, `No backups in ${b.folder} yet. Back up now makes the first one.`));
+  const waiting = b.pending ? h("div", { class: "st skip", id: "backup-pending", style: "white-space:normal;margin-top:10px" },
+    `A restore waits for the next restart of the container: ${b.pending.everything ? "everything" : (b.pending.parts || []).map((p) => BACKUP_PART[p] || p).join(", ")}, from the backup of ${backupWhen(b.pending.made)}. `,
+    h("button", { type: "button", class: "inlink", onclick: guard(async () => { state.backup = await api("/backup/pending", "DELETE"); redrawSettings(); toast("The waiting restore was cancelled."); }) }, "Cancel it")) : null;
+  const restored = b.restored && b.restored.applied ? h("div", { class: "msg", style: "margin-top:10px" }, b.restored.ok
+    ? `Restored at the start of ${backupWhen(b.restored.at)}, from the backup of ${backupWhen(b.restored.made)}: ${b.restored.everything ? "everything" : b.restored.applied.map((p) => BACKUP_PART[p] || p).join("; ")}.`
+    : `At the start of ${backupWhen(b.restored.at)} the waiting restore failed and nothing was changed: ${b.restored.error}`) : null;
+  const status = run
+    ? [h("div", { class: "bar", style: "margin:12px 0 8px" }, h("i", { style: `width:${run.total ? Math.min(100, (100 * run.done) / run.total).toFixed(0) : 3}%` })),
+      h("div", { class: "msg", role: "status", id: "backup-running" }, `Backing up${run.total ? `: ${mb(run.done)} of ${mb(run.total)} MB copied` : ""}. Files in work carry on.`)]
+    : failed
+      ? [h("div", { class: "st bad", id: "backup-failed", style: "white-space:normal;margin-top:10px" }, `✕ The ${(BACKUP_KIND[failed.kind] || "").toLowerCase()} backup of ${backupWhen(failed.at)} failed`),
+        h("div", { class: "msg", style: "margin-top:6px" }, `${failed.error} ${b.good ? `Last good backup: ${backupWhen(b.good.at)}.` : "There is no good backup yet."}${b.next ? ` The app tries again ${backupWhen(b.next).replace(/^T/, "t")}.` : ""}`)]
+      : [made ? h("div", { class: "st ok", id: "backup-made", style: "white-space:normal;margin-top:10px" }, `✓ Backup made ${backupWhen(made.at).replace(/^T/, "t")}: ${bytes(made.bytes)}`) : null,
+        h("div", { class: "label", style: "margin-top:12px" }, "Last good backup"),
+        h("div", { class: "bkbig mono" }, b.good ? backupWhen(b.good.at) : "None yet"),
+        h("div", { class: "msg" }, s.app_backup_enabled ? (b.next ? `Next: ${backupWhen(b.next).replace(/^T/, "t")}` : "") : h("span", { class: "st skip" }, "The daily backup is off. "), s.app_backup_enabled ? null : "Existing backups stay; Back up now still works.")];
+  const now = h("section", { class: "panel block", id: "backup-now" },
+    h("h2", { class: "label", style: "margin:0" }, "App backup"),
+    status, waiting, restored,
+    h("button", { type: "button", class: "solid", id: "backup-now-button", style: "width:100%;margin-top:14px", disabled: run ? "" : null, onclick: backUpNow }, run ? "Backing up…" : failed ? "Try again now" : "Back up now"));
+  const other = h("details", { class: "more", style: "padding:0 12px 12px" }, h("summary", {}, "Use a folder that is not listed"),
+    h("p", {}, "The container only sees folders that are mounted into it. To keep backups in another folder of the server, such as /mnt/tank/app-backups:"),
+    h("ol", { style: "margin:6px 0 0 18px;padding:0" },
+      h("li", {}, "Add this line under ", h("span", { class: "mono" }, "volumes:"), " in the container's configuration, with your own path on the left, and redeploy.",
+        h("div", { class: "mono pickpath", style: "margin:6px 0" }, "- /mnt/tank/app-backups:/backups")),
+      h("li", {}, "Come back here, press Browse and choose ", h("span", { class: "mono" }, "/backups"), ".")));
+  dailyGroup.append(other);
+  const exchange = h("section", { class: "panel block", id: "backup-exchange" },
+    h("h2", { class: "label", style: "margin:0" }, "Export and import"),
+    h("div", { class: "msg", style: "padding:10px 0 12px" }, "One file with the parts you choose. An import shows what is replaced before anything changes."),
+    h("div", { class: "actions pair" },
+      h("button", { type: "button", id: "export-data", onclick: guard(openExport) }, "Export data…"),
+      h("button", { type: "button", class: "quiet", id: "import-data", onclick: () => $("#importData").click() }, "Import data…"),
+      h("input", { id: "importData", type: "file", accept: ".zip,.json,application/zip,application/json", hidden: "", onchange: guard(importData) })));
+  return h("div", { class: "bk" }, list, h("div", { class: "bkside" }, now, dailyGroup, exchange));
+}
+
+const BACKUP_PART = { settings: "Settings and watch folders", accounts: "Accounts", statistics: "Statistics and learned data", ledger: "Record of checked files", history: "History, queue and issues", logs: "Logs" };
+// Export data: tick boxes for the parts, each with what it holds now and about how large it is. Only the settings are ticked at first.
+async function openExport() {
+  const found = await api("/backup/parts"), c = found.counts;
+  const n = (count, one, many) => `${(count || 0).toLocaleString()} ${count === 1 ? one : many || one + "s"}`;
+  const says = {
+    settings: `Every setting, ${n(c.watch_folders, "watch folder")} and the roles of the storage locations.`,
+    accounts: `${n(c.users, "user")} with their roles and protected passwords. Keep the file private.`,
+    statistics: `Results of ${n(c.results, "finished file")}, and what quality searches learned from them. Holds file paths.`,
+    ledger: `${n(c.checked, "file")} already looked at, so they are not analyzed again. Holds file paths.`,
+    history: `${n(c.finished, "finished file")} with details, ${(c.waiting || 0).toLocaleString()} waiting, ${n(c.issues, "issue")}. Holds file paths.`,
+    logs: `${n(c.log_files, "log file")}. Only a full restore puts them back. Holds file paths.`,
+  };
+  const ticked = new Set(["settings"]);
+  const draw = () => {
+    const chosen = found.parts.filter((p) => ticked.has(p.id)), size = chosen.reduce((a, p) => a + p.bytes, 0);
+    const pick = (ids) => () => { ticked.clear(); ids.forEach((i) => ticked.add(i)); draw(); };
+    const go = h("button", { type: "button", class: "solid", id: "export-go", disabled: chosen.length ? null : "", onclick: guard(async () => {
+      go.disabled = true; go.textContent = "Writing…";
+      const made = await api("/backup/export", "POST", { parts: [...ticked] });
+      $("#dialog").close();
+      const link = h("a", { href: `/api/backup/export/${made.token}`, download: made.name });
+      document.body.append(link); link.click(); link.remove();
+      toast(`Export written: ${bytes(made.bytes)}.`);
+    }) }, `Export ${chosen.length} part${chosen.length === 1 ? "" : "s"}`);
+    openDialog({ title: "Export data", actions: [] },
+      h("div", { class: "between", style: "margin-bottom:6px" }, h("span", { class: "msg" }, "Choose what goes into the file."),
+        h("div", { class: "actions" }, h("button", { type: "button", class: "quiet small", onclick: pick(found.parts.map((p) => p.id)) }, "Select everything"),
+          h("button", { type: "button", class: "quiet small", onclick: pick(["settings"]) }, "Settings only"))),
+      found.parts.map((p) => h("label", { class: "bkpart", for: `exp-${p.id}` },
+        h("input", { id: `exp-${p.id}`, type: "checkbox", checked: ticked.has(p.id), onchange: (e) => { if (e.target.checked) ticked.add(p.id); else ticked.delete(p.id); draw(); } }),
+        h("span", {}, h("b", {}, p.title), h("span", { class: "msg" }, says[p.id])),
+        h("span", { class: "mono" }, bytes(p.bytes)))),
+      h("div", { class: "between", style: "margin-top:16px" },
+        h("span", { class: "msg" }, `${chosen.length} part${chosen.length === 1 ? "" : "s"}, about ${bytes(size)} before compression${ticked.size === found.parts.length ? ". With everything ticked the file is a full backup." : ""}`),
+        h("div", { class: "actions" }, h("button", { type: "button", class: "quiet", onclick: () => $("#dialog").close() }, "Cancel"), go)));
+  };
+  draw();
+}
+
+// Import data: a file exported or backed up here (zip), or a settings file of an earlier version (JSON).
+async function importData(e) {
+  const file = e.target.files[0];
+  if (!file) return;
+  if (/\.json$/i.test(file.name)) return importSettings(e);
+  e.target.value = "";   // the same file can be chosen again
+  const limit = (state.backup && state.backup.upload_bytes) || 50 * 1048576;
+  if (file.size > limit) throw new Error(`That file is larger than the page may send (${bytes(limit)}). Put it into the app backup folder (${state.backup ? state.backup.folder : "see the App backup page"}) and restore it from the list.`);
+  toast("Sending the file…");
+  const res = await fetch("/api/backup/upload", { method: "POST", headers: { "Content-Type": "application/zip" }, body: file });
+  if (!res.ok) { let detail = res.statusText; try { detail = (await res.json()).detail || detail; } catch (err) { /* not JSON */ } throw new Error(detail); }
+  await openRestore({ upload: (await res.json()).upload });
+}
+
+// The restore window, for a backup of the list and for an imported file: what the file holds beside what is there now,
+// everything or chosen parts, and what is replaced when. Nothing changes before the last button.
+async function openRestore(source) {
+  toast("Checking the file…");
+  const r = await api("/backup/inspect", "POST", source);
+  let everything = false;
+  const ticked = new Set();
+  const draw = () => {
+    const parts = r.parts.filter((p) => !p.full_only && !p.problem);
+    const chosen = everything ? r.parts : parts.filter((p) => ticked.has(p.id));
+    const now = chosen.filter((p) => !p.at_restart && !everything), later = everything ? chosen : chosen.filter((p) => p.at_restart);
+    const names = (list) => list.map((p) => p.title).join(", ");
+    const go = h("button", { type: "button", class: "solid", id: "restore-go", disabled: chosen.length ? null : "", onclick: guard(async () => {
+      go.disabled = true; go.textContent = "Backing up the present state…";
+      let done;
+      try { done = await api("/backup/restore", "POST", { id: r.id, everything, parts: everything ? [] : [...ticked] }); } catch (err) { draw(); throw err; }
+      $("#dialog").close();
+      if (done.signed_out) { state.me = null; state.status = null; state.users = null; state.backup = null; toast("Restored. The accounts were replaced: sign in again."); render(); return; }
+      state.stats = null; state.backup = null; state.system = null;
+      await refresh();
+      toast(done.at_restart.length ? `${done.now.length ? "Restored. " : ""}${done.at_restart.length === r.parts.length ? "Everything" : names(r.parts.filter((p) => done.at_restart.includes(p.id)))} will be replaced when the container restarts.` : "Restored.");
+      if (state.view === "settings") redrawSettings();
+    }) }, everything ? "Restore everything" : `Restore ${chosen.length} part${chosen.length === 1 ? "" : "s"}`);
+    const row = (p) => h("tr", {},
+      h("td", {}, p.full_only || p.problem ? null : h("input", { type: "checkbox", id: `res-${p.id}`, "aria-label": p.title, checked: everything || ticked.has(p.id), disabled: everything ? "" : null,
+        onchange: (e) => { if (e.target.checked) ticked.add(p.id); else ticked.delete(p.id); draw(); } })),
+      h("td", {}, h("label", { for: `res-${p.id}` }, h("b", {}, p.title)), p.at_restart ? h("div", { class: "msg" }, "At the next restart") : null),
+      h("td", {}, p.backup), h("td", {}, p.problem ? h("span", { class: "st bad", style: "white-space:normal" }, p.problem) : p.full_only && !everything ? "Only with everything" : p.present));
+    const notes = [
+      chosen.length ? h("b", {}, `${everything ? "Everything is" : chosen.length === 1 ? "One part is" : `${chosen.length} parts are`} replaced, not merged.`) : null,
+      now.length ? ` ${names(now)} ${now.length === 1 ? "is" : "are"} replaced at once.` : null,
+      later.length ? ` ${everything ? "Everything, the logs included, is" : names(later) + (later.length === 1 ? " is" : " are")} replaced at the next restart of the container; what was finished since this backup then leaves the history, and the files themselves are not touched.` : null,
+      (everything || ticked.has("accounts")) && r.parts.some((p) => p.id === "accounts") ? " The accounts of the backup take the place of the present ones and everyone is signed out." : null,
+      r.deletes_originals && (everything || ticked.has("settings")) ? h("div", { class: "st bad", style: "white-space:normal;margin-top:6px" }, "The settings in this backup delete every original once its new file has passed all checks (Replace original with no backup folder).") : null,
+      r.cleans_backups && (everything || ticked.has("settings")) ? h("div", { class: "st bad", style: "white-space:normal;margin-top:6px" }, "The settings in this backup turn the clean-up of backed-up originals on, or make it delete earlier.") : null,
+      h("div", { style: "margin-top:6px" }, "The present state is backed up first (\"Before restore\" in the list), so a restore can be undone.")];
+    openDialog({ title: r.name || r.made ? `Restore the backup of ${new Date(r.made * 1000).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })}` : "Restore", actions: [] },
+      h("div", { style: "margin-bottom:10px" }, h("span", { class: "st ok" }, "✓ File checked "), h("span", { class: "msg" }, ` ${r.full ? "Complete" : "Chosen parts"}, made by version ${r.version}, ${bytes(r.bytes)}.`)),
+      h("div", { class: "bkchoice" },
+        r.full ? h("label", { for: "res-all" }, h("input", { type: "radio", name: "res-scope", id: "res-all", checked: everything, onchange: () => { everything = true; draw(); } }),
+          h("span", {}, h("b", {}, "Everything"), h("span", { class: "msg" }, "For a reinstall. Includes the logs. Applied when the container restarts."))) : null,
+        h("label", { for: "res-some" }, h("input", { type: "radio", name: "res-scope", id: "res-some", checked: !everything, onchange: () => { everything = false; draw(); } }),
+          h("span", {}, h("b", {}, "Only the parts chosen below"), h("span", { class: "msg" }, "Everything else stays as it is now.")))),
+      h("div", { class: "scroll" }, h("table", { style: "min-width:620px" },
+        h("thead", {}, h("tr", {}, ["", "Part", "In the backup", "Replaced by it"].map((t) => h("th", { scope: "col" }, t)))),
+        h("tbody", {}, r.parts.map(row)))),
+      h("div", { class: "bkwarn", id: "restore-notes" }, notes),
+      h("div", { class: "actions", style: "margin-top:16px;justify-content:flex-end" }, h("button", { type: "button", class: "quiet", onclick: () => $("#dialog").close() }, "Cancel"), go));
+  };
+  draw();
 }
 
 // ---------- settings import ----------
@@ -3250,20 +3522,62 @@ function render() {
   if (!wasGated && active && main.contains(active) && ["INPUT", "SELECT"].includes(active.tagName)) return; // do not redraw under the user's cursor
   if (!wasGated && openMenu && main.contains(openMenu.root)) return;   // nor under an open menu: the list is drawn again once it is closed
   if (!wasGated && pressed()) { drawOnRelease = true; return; }        // nor under a pressed button: see pressed()
-  main.replaceChildren(...VIEWS[state.view]().filter(Boolean));
+  keepTyped(() => main.replaceChildren(...VIEWS[state.view]().filter(Boolean)));
 }
 // A click needs the same element under the pointer when it goes down and when it comes up. A page that is drawn
 // again in between replaces the element, and the click is lost: about one press in ten on the Queue page, which is
 // drawn every two seconds. So the page is left alone while a pointer is down inside it and drawn when it is let go.
 // A press that never ends (let go outside the window on some systems) stops counting after five seconds.
-let pressedAt = 0, drawOnRelease = false;
+let pressedAt = 0, drawOnRelease = false, redrawOnRelease = null;
 const pressed = () => pressedAt && Date.now() - pressedAt < 5000;
 main.addEventListener("pointerdown", () => { pressedAt = Date.now(); }, true);
 for (const name of ["pointerup", "pointercancel"]) {
   window.addEventListener(name, () => {
     pressedAt = 0;
+    // A handler's redraw that waited draws the whole page, so the periodic one need not follow it.
+    if (redrawOnRelease) { const later = redrawOnRelease; redrawOnRelease = null; drawOnRelease = false; setTimeout(later, 0); }
     if (drawOnRelease) { drawOnRelease = false; setTimeout(render, 0); }   // after the click this release belongs to
   }, true);
+}
+
+// What a person has entered belongs to them until it is committed. A field carries the mark `typed` from its first
+// keystroke (or choice) until then: a field that saves by itself commits when it is left or Enter is pressed (the
+// browser's "change"); a field of a form commits when the form is sent.
+main.addEventListener("input", (e) => { const t = e.target; if (t && t.dataset && "value" in t) t.dataset.typed = "1"; }, true);
+main.addEventListener("change", (e) => { const t = e.target; if (t && t.dataset && !t.form) delete t.dataset.typed; }, true);
+main.addEventListener("submit", (e) => { for (const t of (e.target && e.target.elements) || []) if (t.dataset) delete t.dataset.typed; }, true);
+
+// Every redraw of a page goes through keepTyped (`draw` replaces the content): what was entered and not committed
+// moves to the new field of the same id, with the cursor's place and the focus. So a late answer from the server, or
+// the two-second refresh, never puts a stored value back over a number half typed or empties a form half filled.
+// A committed value is not carried: after a save, also one the server refused, the field shows what is stored.
+function keepTyped(draw) {
+  const active = document.activeElement, focus = active && active.id && main.contains(active) ? active.id : "";
+  const kept = [...main.querySelectorAll("[data-typed='1'][id]")].map((el) => {
+    const k = { id: el.id, tag: el.tagName, type: el.type, value: el.value, checked: el.checked };
+    if (el === active) { try { k.start = el.selectionStart; k.end = el.selectionEnd; } catch (e) { /* a field without a text cursor */ } }
+    return k;
+  });
+  draw();
+  for (const k of kept) {
+    const again = document.getElementById(k.id);
+    if (!again || again.tagName !== k.tag || again.type !== k.type) continue;
+    if (k.type === "checkbox" || k.type === "radio") again.checked = k.checked; else again.value = k.value;
+    again.dataset.typed = "1";
+  }
+  const again = focus && document.getElementById(focus);
+  if (!again) return;
+  again.focus();
+  const k = kept.find((x) => x.id === focus);
+  try { if (k && k.start !== null && k.start !== undefined) again.setSelectionRange(k.start, k.end); } catch (e) { /* number and time fields have none */ }
+}
+// A redraw asked for by a handler, which may come while a field has the cursor or a button is held down: it keeps
+// what is typed (keepTyped) and, while a pointer is down inside the page, waits for the release, because replacing
+// the pressed element loses its click. render() is the periodic redraw and has both guards itself.
+function redrawKeeping(draw) {
+  if (pressed()) { redrawOnRelease = () => redrawKeeping(draw); return false; }
+  keepTyped(draw);
+  return true;
 }
 
 // A switch whose new state is certain (pause, resume) is drawn before the server has answered, so the press shows at

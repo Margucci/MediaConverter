@@ -86,12 +86,26 @@ def pair(job: dict, settings: dict) -> dict:
     state "ready" (with "original" and "optimized"), "unavailable" (with "reason": the button is
     shown greyed out) or "none" (no button: nothing was converted). Paths come from the job
     record only, and are checked again on every request.
+
+    When a conversion's original cannot be played any more (it was not kept, was deleted from the
+    backup folder, or is no longer the file the job read) while the converted file can, the answer
+    is "ready" with "single": the converted file is played by itself, through the same player,
+    and "why" says what became of the original. Both paths then name the converted file.
     """
     detail, options = job.get("detail") or {}, job.get("options") or {}
     if job.get("status") != "done" or job.get("kind") not in ("convert", "test") or "result" not in detail:
         return {"state": "none"}
     no = lambda reason: {"state": "unavailable", "reason": reason}  # noqa: E731
     optimized = job.get("output_path") or ""
+    library = list(config.MEDIA_ROOTS)
+
+    def alone(why: str) -> dict:
+        """The converted file by itself, when it is still the file the job wrote; else what is wrong with it."""
+        wrong = _file(optimized, job.get("output_size") or 0, [*library, settings.get("output_dir") or ""], "optimized file")
+        if wrong:
+            return no(wrong)
+        real = os.path.realpath(optimized)
+        return {"state": "ready", "single": True, "why": why, "original": real, "optimized": real}
     if job["kind"] == "test":
         if options.get("test_depth") != "full":
             return no(NO_ENCODE)
@@ -104,21 +118,22 @@ def pair(job: dict, settings: dict) -> dict:
         placed = detail.get("original")
         if placed is None:  # converted before the player existed: the original is found only where it always was
             if os.path.realpath(job["path"]) == os.path.realpath(optimized) or not os.path.exists(job["path"]):
-                return no(OLDER)
+                return alone(OLDER)
             original = job["path"]
         elif placed.get("restored"):
             return no(RESTORED)
         elif placed.get("deleted"):
-            return no(DELETED)
+            return alone(DELETED)
         elif not placed.get("path"):
-            return no(NOT_KEPT)
+            return alone(NOT_KEPT)
         else:
             original = placed["path"]
-    library = list(config.MEDIA_ROOTS)
-    wrong = (_file(original, job.get("source_size") or 0, [*library, settings.get("backup_dir") or ""], "original")
-             or _file(optimized, job.get("output_size") or 0, [*library, settings.get("output_dir") or ""], "optimized file"))
-    if not wrong and os.path.realpath(original) == os.path.realpath(optimized):
-        wrong = NOT_KEPT
+    gone = _file(original, job.get("source_size") or 0, [*library, settings.get("backup_dir") or ""], "original")
+    if not gone and os.path.realpath(original) == os.path.realpath(optimized):
+        gone = NOT_KEPT
+    if gone and job["kind"] == "convert":
+        return alone(gone)
+    wrong = gone or _file(optimized, job.get("output_size") or 0, [*library, settings.get("output_dir") or ""], "optimized file")
     if wrong:
         return no(wrong)
     return {"state": "ready", "original": os.path.realpath(original), "optimized": os.path.realpath(optimized)}
@@ -127,7 +142,8 @@ def pair(job: dict, settings: dict) -> dict:
 def availability(job: dict, settings: dict) -> dict:
     """`pair` without the paths: what the details window needs to show, grey out or leave out the button."""
     found = pair(job, settings)
-    return {"state": found["state"], **({"reason": found["reason"]} if "reason" in found else {})}
+    return {"state": found["state"], **({"reason": found["reason"]} if "reason" in found else {}),
+            **({"single": True, "why": found["why"]} if found.get("single") else {})}
 
 
 # the method: picture times, the cut, the two commands ---------------------------------------------------
@@ -379,8 +395,9 @@ class Player:
             if self._watch is None:
                 self._watch = threading.Thread(target=self._watching, args=(self._closed,), name="vc-player-watch", daemon=True)
                 self._watch.start()
-        log.log.info("Job %d: opened in the side-by-side player", job["id"])
+        log.log.info("Job %d: opened in the %s", job["id"], "player, the converted file by itself" if found.get("single") else "side-by-side player")
         return {
+            "single": bool(found.get("single")), "why": found.get("why", ""),
             "session": session, "name": os.path.basename(job["path"]), "duration": round(duration, 3), "fps": fps, "variable": variable,
             "frames": src_info.frames, "audio": {"original": view["audio"][0], "optimized": view["audio"][1]},
             "original": {"width": src_info.width, "height": src_info.height, "codec": src_info.codec, "size": src_info.size},

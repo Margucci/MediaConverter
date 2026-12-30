@@ -136,7 +136,7 @@ def choices(snap: dict) -> dict:
 
 
 def reasons(snap: dict, folder: str = "", since: float = 0.0) -> list[dict]:
-    """Why files were kept or failed, for the Statistics panel of that name: most files first.
+    """Why files were kept or failed, for the Statistics panel of that name: most files first, each with its files' size.
 
     Counted from the files themselves, through the same filters the list applies when a bar is opened
     (status, reason, folder, decided since the counters were reset). A bar and its list therefore show one
@@ -144,15 +144,18 @@ def reasons(snap: dict, folder: str = "", since: float = 0.0) -> list[dict]:
     waits for another try, was deleted or was replaced is in neither. Counting finished jobs instead (as up
     to 0.15.0) counted a retried file under a reason its list no longer showed.
     """
-    found: dict[tuple[str, str], int] = {}
+    found: dict[tuple[str, str], list[int]] = {}   # (state, reason) -> [files, their size together]
     for state in ("kept", "failed"):
         want = clean({"status": state, "folder": folder, "since": since})
         fits = _matches(snap, want)
         for f in snap["files"]:
             if f["reason"] and fits(f):
-                found[(state, f["reason"])] = found.get((state, f["reason"]), 0) + 1
-    return [{"status": KEPT_STATUS[state], "category": category, "files": n}
-            for (state, category), n in sorted(found.items(), key=lambda kv: (-kv[1], kv[0]))]
+                sums = found.setdefault((state, f["reason"]), [0, 0])
+                sums[0] += 1
+                sums[1] += f["size"]
+    # `bytes` is the size of those files as the library scan read it, for the page's switch between files and size.
+    return [{"status": KEPT_STATUS[state], "category": category, "files": n, "bytes": size}
+            for (state, category), (n, size) in sorted(found.items(), key=lambda kv: (-kv[1][0], kv[0]))]
 
 
 def information(db, path: str) -> dict:

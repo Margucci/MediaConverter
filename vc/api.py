@@ -15,7 +15,7 @@ from pydantic import BaseModel
 
 import threading
 
-from . import (__version__, about, audio, audiocheck, auth, catalog, classify, compare, config, files, folders, hardware, issues, learn, logexport,
+from . import (__version__, about, appbackup, audio, audiocheck, auth, catalog, classify, compare, config, files, folders, hardware, issues, learn, logexport,
                locations, log, scanner, storage, telemetry, testbench, testprofile, tools, update)
 from .db import ACTIVE, FINISHED, NO_BACKUP_ACK, Database
 from .probe import probe
@@ -34,9 +34,16 @@ sampler = telemetry.Sampler()
 async def lifespan(app: FastAPI):
     global db, manager, accounts
     os.makedirs(config.TEMP_DIR, exist_ok=True)
+    # Before the log files are opened and the database is read: a restore that waited for this start is
+    # carried out, and at the first start of another version the data is backed up as the earlier one left it.
+    restored = appbackup.apply_pending()
+    backed_up = appbackup.before_update()
     log.setup()
     logexport.clean(everything=True)   # a prepared log export does not outlive a restart
+    appbackup.clean_temp()
     db = Database()
+    appbackup.note_restored(db, restored)
+    appbackup.note_start(db, backed_up)
     _apply_log_limits()
     _apply_cpu_limit()
     accounts = auth.Accounts(db)
@@ -99,8 +106,10 @@ async def gate(request: Request, call_next):
         length = request.headers.get("content-length", "")
         if "transfer-encoding" in request.headers or (length and not length.isdigit()):
             return _refuse(411, "Request refused: it must state its length.")
-        if length and int(length) > MAX_BODY:
-            return _refuse(413, f"Request refused: larger than {MAX_BODY // 1024} KB.")
+        # One route takes a file: an app backup to restore from. It is written to disk as it arrives (see the route).
+        limit = appbackup.UPLOAD_BYTES if (method, path) == ("POST", "/api/backup/upload") else MAX_BODY
+        if length and int(length) > limit:
+            return _refuse(413, f"Request refused: larger than {limit // 1024 // 1024} MB." if limit > MAX_BODY else f"Request refused: larger than {MAX_BODY // 1024} KB.")
         # A page on another site must not be able to act with this browser's session. The cookie is
         # SameSite=Strict already; this also refuses a request whose stated origin is another host.
         # The origin is held against the Host header only. A forwarding header is not used: whoever sends
@@ -130,7 +139,8 @@ async def gate(request: Request, call_next):
 # it waited for. Named by method and route only: the address itself is the sender's text and can hold a name.
 SLOW_SECONDS = 2.0
 SLOW_REPEAT = 60.0   # seconds before the same route is written again; the answers in between are counted
-SLOW_EXPECTED = {("POST", "/api/export/logs"), ("GET", "/api/export/logs")}   # these write the export while the page waits
+SLOW_EXPECTED = {("POST", "/api/export/logs"), ("GET", "/api/export/logs"),   # these write the export while the page waits
+                 ("POST", "/api/backup/export"), ("POST", "/api/backup/upload"), ("POST", "/api/backup/inspect"), ("POST", "/api/backup/restore")}
 _slow_lock = threading.Lock()
 _slow_seen: dict[tuple[str, str], list[float]] = {}   # route -> [when last written, slow answers since then]
 
@@ -1151,7 +1161,7 @@ def pick_folder(path: str = "", use: str = "output"):
     by clicking. `use` is "output" or "backup": the answer says why the folder shown cannot be
     used for that, with the same check that runs when the setting is saved.
     """
-    if use not in ("output", "backup") or not isinstance(path, str) or "\x00" in path or len(path) > 4096:
+    if use not in ("output", "backup", "appbackup") or not isinstance(path, str) or "\x00" in path or len(path) > 4096:
         raise HTTPException(400, "not a usable request")
     settings = db.settings()
     roots = folders.storage_roots([settings.get("output_dir", ""), settings.get("backup_dir", "")])
@@ -1160,7 +1170,7 @@ def pick_folder(path: str = "", use: str = "output"):
     found = folders.listing(path, roots)
     if found is None:
         raise HTTPException(400, "That folder is not on the storage mounted into the container.")
-    what = "backup folder" if use == "backup" else "output folder"
+    what = {"backup": "backup folder", "appbackup": "app backup folder"}.get(use, "output folder")
     return {**found, "problem": folders.problem(found["path"], what)}
 
 
@@ -1181,6 +1191,10 @@ def _folder_problem(stored: dict, changes: dict) -> str:
     backup, output = str(new.get("backup_dir") or "").strip(), str(new.get("output_dir") or "").strip()
     if backup and (backup != stored.get("backup_dir") or (switched and new.get("output_mode") == "replace")):
         problem = folders.problem(backup, "backup folder")
+        if problem:
+            return problem
+    if "app_backup_dir" in changes and str(changes["app_backup_dir"] or "").strip() != str(stored.get("app_backup_dir") or "").strip():
+        problem = appbackup.folder_problem(str(changes["app_backup_dir"] or ""))
         if problem:
             return problem
     if output != stored.get("output_dir") or (switched and new.get("output_mode") == "directory"):
@@ -1349,6 +1363,138 @@ def import_settings(body: SettingsImport, request: Request):
                  len(report["changes"]), ", ".join(c["key"] for c in report["changes"]) or "none",
                  len(report["watch_folders"]["add"]), len(report["watch_folders"]["update"]))
     return {**report, "applied": True}
+
+
+# App backup: the app's own data in one file (vc/appbackup.py). Every route here is an Admin's, reading included:
+# a backup holds the accounts and every path. A backup is named by its file name from the list, an export or an
+# upload by a token; no route takes a path.
+@app.exception_handler(appbackup.Refused)
+async def backup_refused(request: Request, exc: appbackup.Refused):
+    return _refuse(409, str(exc))
+
+
+@app.get("/api/backup")
+def backup_state():
+    """The backups in the app backup folder, the one that is running, how the last one ended and what waits for a restart."""
+    settings = db.settings()
+    return {**appbackup.state(db, settings), "in_work": len(manager.running_ids())}
+
+
+@app.post("/api/backup/now")
+def backup_now(request: Request):
+    """Back up now: the same full backup as the daily one, also while files are converted and while the daily backup is off."""
+    settings = db.settings()
+    if not appbackup.runner.start(db, settings, "manual", request.state.user["username"]):
+        raise HTTPException(409, "A backup is running. Try again when it has finished.")
+    return appbackup.state(db, settings)
+
+
+@app.get("/api/backup/file/{name}")
+def backup_download(name: str):
+    """Download one backup. The name must be one of the list's; nothing else of the address is read."""
+    return FileResponse(appbackup.named(appbackup.folder(db.settings()), name), media_type="application/zip", headers=_download(name))
+
+
+@app.get("/api/backup/parts")
+def backup_parts():
+    """What each part holds now and about how large it is, for the Export data window."""
+    return appbackup.part_sizes(db)
+
+
+class BackupParts(BaseModel):
+    parts: list[str] = []
+
+
+@app.post("/api/backup/export")
+def backup_export(body: BackupParts, request: Request):
+    """Write an export with the chosen parts. The answer names it by a token for the download that follows."""
+    made = appbackup.export(body.parts[:20])
+    log.log.info("Data exported by %s: %s (%d bytes)", request.state.user["username"], ", ".join(appbackup.TITLES[p] for p in made["parts"]), made["bytes"])
+    return made
+
+
+@app.get("/api/backup/export/{token}")
+def backup_export_file(token: str):
+    path = appbackup.exported(token)
+    if not path:
+        raise HTTPException(404, "This export is no longer kept. Export again.")
+    return FileResponse(path, media_type="application/zip", headers=_download(f"mediaconverter-data-{about.stamp()}.zip"))
+
+
+@app.post("/api/backup/upload")
+async def backup_upload(request: Request):
+    """Take a backup file from the page, to restore from. Written to the temp folder as it arrives, never held in memory.
+
+    The gate has already refused a body without a stated length or one over the limit; the limit
+    is held again here against what really arrives. Nothing in the file is used before it is checked.
+    """
+    token, path = appbackup.upload_place()
+    size = 0
+    try:
+        with open(path, "wb") as fh:
+            async for block in request.stream():
+                size += len(block)
+                if size > appbackup.UPLOAD_BYTES:
+                    raise HTTPException(413, "Request refused: the file is larger than the page may send. Put it into the app backup folder and restore it from the list.")
+                fh.write(block)
+    except BaseException:
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+        raise
+    return {"upload": token, "bytes": size}
+
+
+class BackupSource(BaseModel):
+    name: str = ""      # a backup of the list
+    upload: str = ""    # or the token of an uploaded file
+
+
+@app.post("/api/backup/inspect")
+def backup_inspect(body: BackupSource):
+    """Check a backup and say what it holds beside what is there now. Nothing is changed; the answer's id names it for the restore."""
+    source = appbackup.uploaded(body.upload) if body.upload else appbackup.named(appbackup.folder(db.settings()), body.name)
+    ready = appbackup.prepare(source)
+    found = appbackup.report(db, ready["id"])
+    stored = db.settings()
+    changes = {c["key"]: c["to"] for c in (found["settings_plan"] or {}).get("changes", [])}
+    return {**found, "bytes": os.path.getsize(source), "name": body.name if not body.upload else "",
+            # Shown in the window before anything is restored, so pressing Restore is the confirmation.
+            "deletes_originals": deletes_originals(stored, {**stored, **changes}), "cleans_backups": cleans_sooner(stored, changes),
+            "in_work": len(manager.running_ids())}
+
+
+class BackupRestore(BaseModel):
+    id: str
+    everything: bool = False
+    parts: list[str] = []
+
+
+@app.post("/api/backup/restore")
+def backup_restore(body: BackupRestore, request: Request):
+    """Restore from a checked backup: everything (at the next start of the container) or chosen parts.
+
+    The present state is backed up first. Settings, accounts, statistics and the record of checked
+    files are replaced at once; history, queue and issues at the next start.
+    """
+    who = request.state.user["username"]
+    done = appbackup.restore(db, body.id, body.parts[:20], body.everything, who, db.settings())
+    if "settings" in done["now"]:
+        _apply_log_limits()
+        _apply_cpu_limit()
+    if done["now"]:
+        catalog.forget_cache()
+        storage.forget_sizes()
+    return done
+
+
+@app.delete("/api/backup/pending")
+def backup_pending_cancel(request: Request):
+    """Drop the restore that waits for the next start. What was replaced at once stays replaced."""
+    if appbackup.cancel_pending():
+        log.log.info("%s cancelled the restore that waited for the next start", request.state.user["username"])
+    return appbackup.state(db, db.settings())
 
 
 @app.get("/api/watch")

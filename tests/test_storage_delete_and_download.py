@@ -42,9 +42,10 @@ def test_a_delete_asks_first_and_then_removes_files_and_the_folders_left_empty(s
     assert out.exists() and out2.exists(), "the converted files in the library are not touched"
     text = "\n".join(open(f, errors="replace").read() for f in api.log.files())
     assert text.count("deleted") >= 2 and "Episode 01.mp4" in text, "every deletion is in the log"
-    # The job's details say what happened, and there is nothing left to play side by side.
+    # The job's details say what happened, and there is nothing left to play side by side. Since 0.16.0 the converted
+    # file can still be played by itself ("View video"), with the reason why there is no comparison.
     detail = c.get(f"/api/jobs/{job}").json()
-    assert detail["original"]["state"] == "deleted" and detail["compare"] == {"state": "unavailable", "reason": compare.DELETED}
+    assert detail["original"]["state"] == "deleted" and detail["compare"] == {"state": "ready", "single": True, "why": compare.DELETED}
     assert api.db.backups() == []
 
 
