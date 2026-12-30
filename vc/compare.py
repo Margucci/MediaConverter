@@ -267,8 +267,12 @@ def _tail(said: bytes | None) -> str:
 
 
 def matrix_for(info) -> str:
-    """One rule for both files: the source's label, else BT.709 from 720 lines up, else BT.601."""
-    return MATRICES.get(info.color_space) or ("bt709" if info.height >= 720 else "bt601")
+    """One rule for both files: the source's label, else BT.709 from 720 lines up, else BT.601.
+
+    The lines are counted on the shorter side: a portrait picture of 720x1280 is high definition as 1280x720 is.
+    """
+    lines = min(info.width, info.height) if info.width > 0 else info.height
+    return MATRICES.get(info.color_space) or ("bt709" if lines >= 720 else "bt601")
 
 
 # the one player ---------------------------------------------------------------------------------------

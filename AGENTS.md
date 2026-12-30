@@ -390,6 +390,21 @@ Release checklist:
   states no turn and a copied video stream states the source's.
   `tests/test_rotated_video_is_turned_upright.py` compares the output's pictures with the source as a
   player shows it. Before 0.17.0 a turned file of ten minutes or more could replace its original unturned.
+- **A file whose own picture times step backwards is kept, not failed** (the owner's choice). When "frame
+  times" is the only check that failed, `pipeline.backward_steps` looks for keyframes timed before a
+  picture stored ahead of them; ffmpeg's decoder takes decode times for picture times from the first
+  such place on, so the encode cannot match the file. Keep it that narrow: it is asked only after the
+  check failed (listing the packets reads a Matroska file whole), it excuses nothing when another check
+  failed too, and no answer (None) or no place leaves the failure as it was. Do not widen it to "times
+  differ, so the source must be odd".
+- **A rule that goes by picture size asks `learn.resolution`, which treats a portrait picture as the same
+  picture lying on its side.** Never compare a bare height or width with a size limit: a portrait
+  1080x1920 was scored with the 4K quality model that way until 0.17.0, and compressed harder than the
+  target asks. The model is named once, in `quality.model_arg`. A count of pixels is fine as it is. A
+  finished job records which model scored it (`outcomes.scored_4k`), and `learn.scored_as_now` keeps a
+  result scored with the other model out of the learned start; a change of the model rule must keep
+  that true for the rows already stored. `tests/test_portrait_video_counts_as_its_landscape_size.py`
+  holds landscape pictures to the classes and the model they always had.
 - **Good is green, a warning is yellow, an error is red**, for every status shown as text, on every page
   (the owner's rule). Which kept reasons are good is decided in one place, `learn.KEPT_AS_INTENDED`: a
   new kept reason is a warning until it is named there, and `tests/test_kept_for_a_good_reason_is_green.py`

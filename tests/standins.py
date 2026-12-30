@@ -224,3 +224,30 @@ def turned(path, degrees, seconds=24, size="240x320", crf=10):
     else:
         os.replace(plain, str(path))
     return str(path)
+
+
+def joined_recording(path, seconds=24, join=True):
+    """A .mov whose picture times step back at one keyframe, as a recording joined from two takes can be.
+
+    Variable frame rate H.264 with B-frames: 60 pictures a second for four seconds, then about two in
+    three of them. From a keyframe in the middle on, ten pictures are stored one tick apart and timed
+    0.1 s before the last picture stored ahead of them. The decode times run half a second ahead of the picture
+    times throughout, so a picture timed by its decode time is seen to have moved. With `join` False the
+    same clip has no such place. Returns the seconds, from the first picture, at which the times step back (None without a join).
+    """
+    import os
+    whole = str(path) + ".whole.mov"
+    subprocess.run([FFMPEG, "-v", "error", "-y", "-f", "lavfi", "-i", f"testsrc2=s=320x240:r=60:d={seconds},noise=alls=5:allf=t,select='lt(t,4)+gt(random(1),0.3)'",
+                    "-f", "lavfi", "-i", f"sine=d={seconds}", "-fps_mode", "vfr", "-enc_time_base", "1:15360", "-c:v", "libx264", "-preset", "veryfast",
+                    "-crf", "14", "-g", "120", "-keyint_min", "120", "-sc_threshold", "0", "-bf", "2", "-video_track_timescale", "15360",
+                    "-c:a", "aac", "-shortest", whole], check=True)
+    listed = subprocess.run([FFPROBE, "-v", "error", "-select_streams", "v:0", "-show_entries", "packet=pts,flags", "-of", "csv=p=0", whole],
+                            capture_output=True, text=True, check=True).stdout.split()
+    rows = [(int(line.split(",")[0]), line.split(",")[1]) for line in listed]
+    at = next(n for n, (_, flags) in enumerate(rows) if "K" in flags and n > len(rows) // 3)   # a keyframe in the variable part
+    back_to = max(pts for pts, _ in rows[:at]) - 1536                                          # 0.1 s before the latest picture so far
+    pts = f"if(between(N,{at},{at + 9}),{back_to}+N-{at},PTS)" if join else "PTS"
+    subprocess.run([FFMPEG, "-v", "error", "-y", "-i", whole, "-c", "copy", "-bsf:v", f"setts=pts='{pts}':dts='DTS-8000'",
+                    "-video_track_timescale", "15360", str(path)], check=True)
+    os.remove(whole)
+    return round((back_to - min(pts for pts, _ in rows)) / 15360, 3) if join else None

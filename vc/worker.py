@@ -85,6 +85,13 @@ class Manager:
         except Exception:
             log.exception("Earlier results could not be carried into Statistics")
         try:
+            refiled = self.db.refile_catalog(learn.resolution)
+            if refiled:
+                log.info("Startup: %d scanned file(s) with a portrait picture filed under the size class of the same picture "
+                         "lying on its side", refiled)
+        except Exception:
+            log.exception("The size classes of scanned files could not be brought up to date")
+        try:
             noted = self.db.backfill_backups()
             if noted:
                 log.info("Startup: noted %d original(s) that earlier versions moved to the backup folder", noted)

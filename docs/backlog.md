@@ -9,6 +9,15 @@ Nothing is queued. New requests go here with the date; nothing is built until th
 
 ## Next data to collect
 
+From 0.17.1, on the owner's server:
+- Portrait clips converted with this version: the quality level they end on and the saving, against the
+  portrait clips of earlier versions (which were scored with the 4K model), and how many are now kept
+  because the saving is below the minimum.
+- Whether the first portrait files search from the fixed start, and from a learned one after three.
+- The "Resolution" ring of Statistics after the first start.
+- The one file whose picture times step back: that a Retry ends as "Kept original" with two places
+  named, and how many more such files the library holds.
+
 From 0.17.0, on the owner's server:
 - A turned clip (a phone video held sideways) converted on the GPU: that its details name the turn, that
   the log says it is decoded into memory, that the row "rotation" passes, and that it plays upright. No
