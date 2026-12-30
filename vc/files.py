@@ -38,8 +38,9 @@ def _build(data: dict) -> dict:
              # A waiting file shows no reason: the one on record belongs to an earlier run.
              # The reason of the file's record in a few words; a waiting file shows no old reason.
              "reason": learn.categorize(KEPT_STATUS[entry["outcome"]], entry["reason"]) if state != "waiting" and entry and entry["outcome"] in KEPT_STATUS else "",
-             "checked": entry["checked"] if entry else 0, "health": verdicts.get(path, ("",))[0], "read": bool(traits),
+             "kept_ok": False, "checked": entry["checked"] if entry else 0, "health": verdicts.get(path, ("",))[0], "read": bool(traits),
              "find": path.casefold()}
+        f["kept_ok"] = state == "kept" and learn.kept_as_intended(f["reason"])   # kept for a good reason: shown in green
         for ring, trait in catalog.KINDS.items():
             value = traits.get(trait, "unknown") if traits else ""
             f[ring] = catalog._range(value) if ring == "range" else value
@@ -118,7 +119,7 @@ def listing(snap: dict, want: dict, sort: str = "name", down: bool = False, page
         found.sort(key=main.get(sort, lambda f: f[sort].casefold()), reverse=down)
     pages = max(1, -(-len(found) // size))
     page = max(1, min(int(page), pages))
-    show = ("key", "name", "directory", "size", "status", "reason", "health", "read", *RINGS)
+    show = ("key", "name", "directory", "size", "status", "reason", "kept_ok", "health", "read", *RINGS)
     return {"files": [{k: f[k] for k in show} for f in found[(page - 1) * size:page * size]],
             "count": len(found), "bytes": sum(f["size"] for f in found), "page": page, "pages": pages, "size": size,
             "library": len(snap["files"])}
@@ -154,7 +155,8 @@ def reasons(snap: dict, folder: str = "", since: float = 0.0) -> list[dict]:
                 sums[0] += 1
                 sums[1] += f["size"]
     # `bytes` is the size of those files as the library scan read it, for the page's switch between files and size.
-    return [{"status": KEPT_STATUS[state], "category": category, "files": n, "bytes": size}
+    # `good`: a kept reason that is the right result (learn.KEPT_AS_INTENDED), for the page's colours.
+    return [{"status": KEPT_STATUS[state], "category": category, "files": n, "bytes": size, "good": state == "kept" and learn.kept_as_intended(category)}
             for (state, category), (n, size) in sorted(found.items(), key=lambda kv: (-kv[1][0], kv[0]))]
 
 

@@ -380,9 +380,31 @@ Release checklist:
   transfer are never changed. `tests/test_colour_labels_follow_the_pictures.py` compares picture data
   number for number. The checks do not measure colour, so nothing after the encode would catch a
   mistake here.
+- **A video's display matrix (its turn) is read with the file and never ignored** (`probe.turn`:
+  `rotation`, `display_matrix`, `stored_width`, `stored_height`; `width` and `height` are the size as
+  shown). ffmpeg turns a picture only where frames pass through memory, and the output then carries no
+  mark. Frames that stay on the GPU are never turned. So a file with a display matrix never gets
+  `GPU_FRAMES`: not in the encode (`encoders.frames_on_gpu`), not in a spaced quality pass
+  (`quality.vmaf_frames`), not in the player (`view["turned"]`). Any new path that keeps frames on a GPU
+  needs the same rule and a test. The check "rotation" (`pipeline.shown_alike`) holds that an encode
+  states no turn and a copied video stream states the source's.
+  `tests/test_rotated_video_is_turned_upright.py` compares the output's pictures with the source as a
+  player shows it. Before 0.17.0 a turned file of ten minutes or more could replace its original unturned.
+- **Good is green, a warning is yellow, an error is red**, for every status shown as text, on every page
+  (the owner's rule). Which kept reasons are good is decided in one place, `learn.KEPT_AS_INTENDED`: a
+  new kept reason is a warning until it is named there, and `tests/test_kept_for_a_good_reason_is_green.py`
+  makes every reason of `learn.CATEGORIES` take a side. Jobs carry `kept_ok`, library rows and the file
+  list too, the reasons panel `good`. "Kept original" is a square, never a check mark. The Statistics
+  rings keep their own colours (the owner's choice). Red is also kept for a line that announces a step
+  that deletes for good (`.dangerline`).
+- A class of `web/app.css` states its text colour once: a second rule with the same name recoloured
+  every list's warning line for five versions. `tests/test_a_warning_has_one_colour_everywhere.py` reads
+  the style sheet for it.
 - `compare.pair()` answers `single` when a conversion's original cannot be played and the converted file
   can: the same player then gets the converted file for both halves and the page shows one picture
   ("View video"). A restored original stays unavailable, and a Test bench result never plays alone.
+  A kept original (status "skipped") is `single` with `kept`: the original by itself, while it is still
+  the file the job read; no button once it is not.
 - The reason a GPU-frames encode fell back is taken from ffmpeg's output with `pipeline.named_reason`,
   which skips the lines every failed run closes with and takes file paths out. Use it wherever one line
   of a failed run goes into the log.

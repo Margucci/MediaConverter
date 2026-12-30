@@ -67,6 +67,30 @@ def test_a_trimmed_clip_converts_and_its_hidden_pictures_are_named(place):
     assert job["detail"]["pictures"] == {"source": 1296, "output": 1296, "unshown": HIDDEN}
     assert rows["frame times"]["detail"].startswith("every picture within"), "measured again: both listings now hold the same pictures"
     assert counts(job["output_path"]) == (1296, 1296)
+    assert probe(str(media / "Harbour Lights.mov")).frames == 1320, "the header counts the hidden pictures too"
+    assert not [w for w in job["detail"].get("warnings", []) if w["kind"] == "frame_mismatch"], \
+        "the 24 hidden pictures explain the whole difference between header and decoder, so no warning is shown"
+
+
+@real
+def test_hidden_pictures_that_explain_only_part_of_the_difference_leave_the_warning(place, monkeypatch):
+    """What it tests: a header that counts 30 pictures more than the hidden 24 explain still gets the frame count warning, and the warning names the 24."""
+    media, tmp = place
+    film = trimmed(media)
+    read = pipeline.probe
+
+    def overstated(path):
+        info = read(path)
+        if str(path) == str(film):
+            info.frames += 30
+        return info
+
+    monkeypatch.setattr(pipeline, "probe", overstated)
+    job = convert(film, tmp / "out")
+    assert job["status"] == "done", job["message"]
+    told = [w for w in job["detail"].get("warnings", []) if w["kind"] == "frame_mismatch"]
+    assert told and "states 1350 frames, but it decodes to 1296 (24 of the difference are pictures the file itself leaves out of what it presents)" in told[0]["text"]
+    assert told[0]["data"] == {"stated_frames": 1350, "decoded_frames": 1296, "hidden": 24}
 
 
 @real

@@ -126,11 +126,11 @@ def test_a_file_that_is_gone_or_changed_is_named(place, which, change, said):
 
 
 @pytest.mark.parametrize("status, kind, detail", [
-    ("skipped", "convert", {}), ("failed", "convert", {}), ("cancelled", "convert", {}), ("queued", "convert", {}), ("encoding", "convert", {}),
+    ("failed", "convert", {}), ("cancelled", "convert", {}), ("queued", "convert", {}), ("encoding", "convert", {}),
     ("done", "check", {"health": {"verdict": "healthy"}}),
 ])
 def test_jobs_that_converted_nothing_get_no_button(place, status, kind, detail):
-    """What it tests: skipped, failed, cancelled, unfinished jobs and health checks: no button at all."""
+    """What it tests: failed, cancelled, unfinished jobs and health checks: no button at all. (A kept original has had "View video" since 0.17.0: see test_view_video_for_a_kept_original.py.)"""
     media, out, _, settings = place
     src, made = written(media / "Night Train" / "e01.mkv", 3000), written(out / "Night Train" / "e01.mkv", 1200)
     record = {**job(src, made, kind=kind, status=status), "detail": detail}

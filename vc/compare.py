@@ -50,6 +50,8 @@ RESTORED = "The original was put back in the library and the converted file remo
 NO_ENCODE = "No full encode exists for this test, so there is nothing to play."
 TEST_DELETED = "Tests delete their output unless the list was imported with 'keep the finished files'."
 OVERTAKEN = "Overtaken by a newer request."
+KEPT = "Nothing was converted, so there is one file to play."
+HDR_FLAT = "It is an HDR file and the player does not convert HDR, so its colours look flat here."
 OLDER = "The original was replaced, and the version that converted this file did not record where a backup went."
 
 
@@ -91,8 +93,18 @@ def pair(job: dict, settings: dict) -> dict:
     backup folder, or is no longer the file the job read) while the converted file can, the answer
     is "ready" with "single": the converted file is played by itself, through the same player,
     and "why" says what became of the original. Both paths then name the converted file.
+
+    A kept original (status "skipped") is "ready" with "single" and "kept": the original is played
+    by itself while it is still the file the job read, and "none" once it is not.
     """
     detail, options = job.get("detail") or {}, job.get("options") or {}
+    if job.get("status") == "skipped" and job.get("kind") == "convert":
+        # A kept original: the file itself, by itself, while it is still the file the job read. No button once it is gone or changed.
+        if _file(job.get("path") or "", job.get("source_size") or 0, list(config.MEDIA_ROOTS), "original"):
+            return {"state": "none"}
+        real = os.path.realpath(job["path"])
+        flat = (detail.get("source") or {}).get("hdr") not in (None, "", "sdr")
+        return {"state": "ready", "single": True, "kept": True, "why": KEPT + (" " + HDR_FLAT if flat else ""), "original": real, "optimized": real}
     if job.get("status") != "done" or job.get("kind") not in ("convert", "test") or "result" not in detail:
         return {"state": "none"}
     no = lambda reason: {"state": "unavailable", "reason": reason}  # noqa: E731
@@ -143,7 +155,7 @@ def availability(job: dict, settings: dict) -> dict:
     """`pair` without the paths: what the details window needs to show, grey out or leave out the button."""
     found = pair(job, settings)
     return {"state": found["state"], **({"reason": found["reason"]} if "reason" in found else {}),
-            **({"single": True, "why": found["why"]} if found.get("single") else {})}
+            **({"single": True, "why": found["why"]} if found.get("single") else {}), **({"kept": True} if found.get("kept") else {})}
 
 
 # the method: picture times, the cut, the two commands ---------------------------------------------------
@@ -387,6 +399,8 @@ class Player:
         duration = max(0.0, min(src_info.duration, out_info.duration))
         view = {
             "job": job["id"], "src": src, "out": out, "duration": duration, "matrix": matrix_for(src_info),
+            # A picture stored turned is turned upright only where frames pass through memory (see probe.turn).
+            "turned": bool(src_info.display_matrix or out_info.display_matrix),
             "audio": (bool(src_info.audio), bool(out_info.audio)),
         }
         session = secrets.token_urlsafe(18)
@@ -395,9 +409,9 @@ class Player:
             if self._watch is None:
                 self._watch = threading.Thread(target=self._watching, args=(self._closed,), name="vc-player-watch", daemon=True)
                 self._watch.start()
-        log.log.info("Job %d: opened in the %s", job["id"], "player, the converted file by itself" if found.get("single") else "side-by-side player")
+        log.log.info("Job %d: opened in the %s", job["id"], "player, the kept original by itself" if found.get("kept") else "player, the converted file by itself" if found.get("single") else "side-by-side player")
         return {
-            "single": bool(found.get("single")), "why": found.get("why", ""),
+            "single": bool(found.get("single")), "kept": bool(found.get("kept")), "why": found.get("why", ""),
             "session": session, "name": os.path.basename(job["path"]), "duration": round(duration, 3), "fps": fps, "variable": variable,
             "frames": src_info.frames, "audio": {"original": view["audio"][0], "optimized": view["audio"][1]},
             "original": {"width": src_info.width, "height": src_info.height, "codec": src_info.codec, "size": src_info.size},
@@ -448,7 +462,8 @@ class Player:
         view = self._held(job, settings, session, t)
         if audio is not None and (audio not in (0, 1) or not view["audio"][audio]):
             audio = None
-        ways = [(gpu, sound) for gpu in ((True, False) if self.gpu(settings) else (False,)) for sound in dict.fromkeys((audio, None))]
+        on_gpu = self.gpu(settings) and not view.get("turned")
+        ways = [(gpu, sound) for gpu in ((True, False) if on_gpu else (False,)) for sound in dict.fromkeys((audio, None))]
         work = self._work(settings)
         for gpu, sound in ways:
             cmd = stream(view["src"], view["out"], t, self._back(back), sound, gpu, view["matrix"])

@@ -3,6 +3,78 @@
 All notable changes are recorded here. Versions follow [Semantic Versioning](https://semver.org/).
 The version number lives in the `VERSION` file and is shown in the web UI under About and Settings.
 
+## [0.17.0] - 2026-12-30
+
+### Highlights
+- **A video stored on its side or upside down comes out the way it is shown.** A phone clip is often
+  stored turned, with a mark that tells the player to turn it. The app ignored that mark. An encode with
+  its frames kept on the GPU stored the picture unturned and lost the mark, and for a file of ten minutes
+  or more the first quality pass, which selects its frames on the GPU, compared both files unturned and
+  could pass it: such a file could replace its original and play sideways or upside down. A turned file
+  is now decoded into memory, where it is turned upright, in the encode and in every quality pass, and a
+  new check "rotation" holds that the output is shown as the source is. See the upgrade notes for files
+  converted by earlier versions.
+- **Good is green, a warning is yellow, an error is red.** "Kept original" is a green square when the
+  file was kept for a good reason: the saving is below the minimum, it is already converted, it is HDR
+  and left untouched, the settings exclude it. A file kept because of something about it (a damaged
+  source, an interlaced picture) stays yellow. A job's warning is yellow in every list, as in its details:
+  the lists showed it in red. Notices about a limit the app works within are yellow too.
+- **The player has a volume control, and a kept original can be played.** A slider beside the sound
+  choice sets how loud the sound is, and the browser remembers it. The details of a "Kept original" file
+  offer "View video", which plays the original.
+- **No frame count warning for a trimmed clip.** Where the pictures a file hides itself explain the whole
+  difference between the header's frame count and the decoded one, the warning "Frame count or rate
+  mismatch" is no longer shown.
+
+### Upgrade notes
+- **Files converted by earlier versions.** A turned video of ten minutes or more that was encoded with an
+  NVIDIA GPU (versions 0.8.0 to 0.16.0, Verification coverage on Automatic) may have been saved without
+  its turn. Such a file plays sideways or upside down from start to end, so one look at it is enough;
+  films and episodes are not stored turned, clips from phones and cameras often are. The picture data of
+  such a file is intact and only the mark is missing, so it can be repaired without encoding again:
+  `ffmpeg -display_rotation <degrees> -i file.mkv -c copy repaired.mkv`, with the angle that makes it
+  play upright (90, 180 or 270). Shorter turned files could not pass: they failed verification and kept
+  their originals, with "ffmpeg exited with code 234" or a quality far below the target.
+- If Verification coverage was set to "Full: every frame" to guard against this, it can go back to
+  "Automatic".
+- A turned file is no longer encoded with its frames kept on the GPU, so its encode uses the CPU for
+  decoding like any file did before 0.8.0. Its output is stored upright in the size it is shown in, and
+  carries no mark. A video stream that is copied keeps its mark.
+- "Kept original" now has two colours. Which reasons count as good is listed in the handoff notes
+  (`learn.KEPT_AS_INTENDED`); the Statistics rings keep their own colours.
+
+### Added
+- The check "rotation" for a source or an output that states a turn: an encode must state none (its
+  pictures are already upright), a copied video stream must state the source's.
+- The details' source line names the turn and the size the picture is stored in.
+- A volume slider in the player, kept in the browser. "Off" stays the one way to mute; the slider is
+  disabled while the sound is off. On an iPhone or iPad, where a page cannot set the volume, a note
+  points to the device's buttons.
+- "View video" for a kept original, for operators and admins, while the file is still the one the job
+  read. For an HDR original the player says that its colours look flat, because it does not convert HDR.
+
+### Changed
+- The picture size the app works with is the size a file is shown in: for a quarter turn, width and
+  height are the stored ones swapped. Details, Statistics and the checks use it.
+- The player decodes a turned file on the CPU, where it is turned upright.
+- "Kept original" is green when the reason is a good one, in the Queue, Recently finished, History, the
+  details, the Library and the file list behind the Statistics rings. The bars of "Why files were kept or
+  failed" are green, yellow or red by the same rule.
+- Settings > System: the notices about the container's CPU limit, GPU decoding that did not pass its
+  self-test and a missing audio metric are warnings and yellow. A missing quality measure stays red.
+- The help text of "Verification coverage" states the rule in force: 5,000 frames for the first spacing,
+  a second pass within 0.2 of a limit, and an every-3rd-frame result that is final from 10,000 frames.
+
+### Fixed
+- A turned video could be saved without its turn (see the first highlight). Found on a real server by a
+  file that failed safely: its original was untouched.
+- On the path through memory a quarter-turned file failed the check "resolution" every time, because the
+  output was compared with the stored size. Such files now convert.
+- A job's warning was red in every list since 0.12.0: a style rule for the settings import's two
+  deletion warnings used the same class name. Those two lines have their own class and stay red.
+- The warning "Frame count or rate mismatch" appeared for every trimmed clip, whose header counts the
+  pictures the file hides. Hidden pictures that explain only part of the difference still leave it.
+
 ## [0.16.0] - 2026-12-30
 
 ### Highlights

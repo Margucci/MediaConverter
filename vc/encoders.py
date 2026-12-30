@@ -182,8 +182,12 @@ def frames_on_gpu(cand: Candidate, info: MediaInfo) -> bool:
     """Whether an encode of this file keeps its frames on the GPU from decoder to encoder (see video_args).
 
     Where it does not, the CPU decodes or converts every frame, so the encode needs CPU time of its own.
+    Never for a file with a display matrix (a picture stored on its side or upside down): ffmpeg turns
+    only frames that pass through memory, so on this path the output would be stored unturned and,
+    in a Matroska file, without the mark that tells a player to turn it.
     """
-    return cand.encoder in ("hevc_nvenc", "av1_nvenc") and bool(info.gpu_decode and info.gpu_frames)
+    return (cand.encoder in ("hevc_nvenc", "av1_nvenc") and bool(info.gpu_decode and info.gpu_frames)
+            and not info.display_matrix)
 
 
 def video_args(cand: Candidate, q: float, info: MediaInfo, measuring: bool = False, keyframes: list[int] | None = None) -> VideoArgs:

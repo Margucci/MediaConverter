@@ -51,6 +51,22 @@ CATEGORIES = (  # first match wins
 )
 
 
+# Reasons for keeping an original that are the right result: the app did what the settings ask, or the file needs
+# nothing. The page shows these in green, as a good outcome; every other kept reason (a damaged source, a file the
+# app cannot handle, a reason this list does not know) stays a warning. A new kept reason is a warning until it
+# is named here.
+KEPT_AS_INTENDED = frozenset({
+    "Already converted by this app", "HDR left untouched", "Already AV1", "Earlier transcode (by setting)",
+    "Below the bitrate floor (by setting)", "Already the target codec (by setting)", "Too short",
+    "Saving below the minimum", "Output not smaller than the source",
+})
+
+
+def kept_as_intended(reason: str) -> bool:
+    """Whether a kept original's reason (a label of CATEGORIES) is a good outcome and not a warning."""
+    return reason in KEPT_AS_INTENDED
+
+
 def categorize(status: str, message: str) -> str:
     if status == "done":
         return "Converted"
