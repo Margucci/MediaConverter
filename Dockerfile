@@ -2,7 +2,7 @@
 # Two ffmpeg builds are installed:
 #   jellyfin-ffmpeg  encoding and probing. Bundles the NVIDIA, Intel and AMD driver stacks.
 #   BtbN static      quality measurement only (libvmaf), runs on the CPU.
-FROM python:3.12-slim-bookworm
+FROM python:3.15-slim-bookworm
 
 # Both builds are fixed by version and checksum: the same two the checks run on (.github/workflows/build.yml).
 # A test holds the two files together (tests/test_image_installs_the_ffmpeg_builds_the_checks_use.py), so a
