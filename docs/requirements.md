@@ -240,6 +240,9 @@ Decided after a run in which the encoder was idle for a third of the time while 
   for a good reason is a green square, never a check mark: the check mark is for conversions that saved
   space. HDR left untouched counts as good. A warning has the same colour in a list and in the details.
   The Statistics rings keep their own colours (0.17.0, the owner's wishes and choice).
+- A portrait video is treated as the landscape video of the same size wherever the app decides by
+  picture size, at every size and not only at 1080p (0.17.1, the owner's decision after portrait clips
+  were found to be scored with the 4K model).
 - The player has a volume control (0.17.0, the owner's wish).
 - A kept original can be played from its details, like a converted file (0.17.0, the owner's wish).
 - The warning "Frame count or rate mismatch" is left out where the pictures a file hides itself explain

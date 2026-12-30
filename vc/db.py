@@ -95,7 +95,8 @@ CREATE TABLE IF NOT EXISTS outcomes (
     search_seconds REAL NOT NULL DEFAULT 0,
     encode_seconds REAL NOT NULL DEFAULT 0,
     verify_seconds REAL NOT NULL DEFAULT 0,
-    encode_fps REAL NOT NULL DEFAULT 0
+    encode_fps REAL NOT NULL DEFAULT 0,
+    scored_4k INTEGER                    -- 1 when the 4K quality model scored it, 0 the normal one; empty before 0.17.1
 );
 CREATE INDEX IF NOT EXISTS outcomes_finished ON outcomes(finished);
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -182,6 +183,8 @@ class Database:
             self._conn.execute("ALTER TABLE outcomes ADD COLUMN predicted_size INTEGER NOT NULL DEFAULT 0")
         if "path" not in outcome_columns:  # 0.11.0: the Statistics page counts by library folder
             self._conn.execute("ALTER TABLE outcomes ADD COLUMN path TEXT NOT NULL DEFAULT ''")
+        if "scored_4k" not in outcome_columns:  # 0.17.1: which quality model scored the file; empty in older rows
+            self._conn.execute("ALTER TABLE outcomes ADD COLUMN scored_4k INTEGER")
         # After the column exists (it does not in a database from before 0.11.0 until the line above has run).
         self._conn.execute("CREATE INDEX IF NOT EXISTS outcomes_path ON outcomes(path)")  # 0.12.0: one file's results, for the file list
         if "estimate" not in columns:  # databases created before 0.4.0
@@ -753,6 +756,29 @@ class Database:
         with self._lock:
             self._conn.executemany("INSERT OR REPLACE INTO catalog(path,size,mtime,traits,facts) VALUES(?,?,?,?,?)",
                                    [(r["path"], r["size"], r["mtime"], json.dumps(r["traits"]), json.dumps(r["facts"])) for r in rows])
+
+    def refile_catalog(self, resolution) -> int:
+        """Once (0.17.1): give every scanned file the size class its picture has now. Returns how many changed.
+
+        The class is stored when a file is scanned and a file that has not changed is not read again, so a
+        portrait picture filed by its height would keep the wrong class in Statistics and the Library.
+        """
+        if self.meta("catalog_refiled"):
+            return 0
+        changed = []
+        with self._lock:
+            for r in self._conn.execute("SELECT path, traits, facts FROM catalog").fetchall():
+                try:
+                    traits, facts = json.loads(r["traits"]), json.loads(r["facts"])
+                    now = resolution(int(facts["width"]), int(facts["height"]))
+                except (ValueError, KeyError, TypeError):
+                    continue   # a file the scan could not read has neither
+                if traits.get("resolution") not in (None, now):
+                    traits["resolution"] = now
+                    changed.append((json.dumps(traits), r["path"]))
+            self._conn.executemany("UPDATE catalog SET traits=? WHERE path=?", changed)
+        self.set_meta("catalog_refiled", True)
+        return len(changed)
 
     def catalog_forget(self, paths: list[str]) -> None:
         with self._lock:

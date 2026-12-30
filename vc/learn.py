@@ -97,8 +97,33 @@ def reason(job: dict) -> str:
 
 
 def resolution(width: int, height: int) -> str:
-    tall = max(height, round(width * 9 / 16))  # a wide picture counts as the 16:9 frame it was cut from: 3840x1600 is 2160p
+    """The size class of a picture, whichever way up it is: 1080x1920 is 1080p, as 1920x1080 is.
+
+    Every rule that goes by picture size asks here, so a portrait picture is treated as the same picture
+    lying on its side. A landscape picture gets the class it always had.
+    """
+    wide, tall = max(width, height), min(width, height)
+    tall = max(tall, round(wide * 9 / 16))  # a wide picture counts as the 16:9 frame it was cut from: 3840x1600 is 2160p
     return "2160p" if tall >= 1800 else "1080p" if tall >= 900 else "720p" if tall >= 650 else "SD"
+
+
+def large_picture(width: int, height: int) -> bool:
+    """Whether a picture is scored with the 4K quality model: the 2160p class, so 3840x2160 and 2160x3840 alike."""
+    return resolution(width, height) == "2160p"
+
+
+def scored_as_now(row: dict) -> bool:
+    """Whether a stored result was scored with the quality model its picture gets today.
+
+    Until 0.17.1 the model went by height and width as stored, so a portrait picture such as 1080x1920 was
+    scored with the 4K model, which reads higher: the quality level such a file ended on is no guide for a
+    file scored with the normal model. Rows since then say which model scored them; older rows say nothing
+    and are held against the rule of their time.
+    """
+    then = row.get("scored_4k")
+    if then is None:
+        then = row["height"] >= 1800 or row["width"] >= 3200
+    return bool(then) == large_picture(row["width"], row["height"])
 
 
 def bits_per_pixel(bitrate: float, width: int, height: int, fps: float) -> float:
@@ -130,7 +155,7 @@ def record(db, job: dict, settings: dict) -> None:
         content=d.get("content", ""), duration=src.get("duration", 0),
         bpp=round(bits_per_pixel(src.get("video_bitrate", 0), src.get("width", 0), src.get("height", 0), src.get("fps", 0)), 5),
         source_size=job.get("source_size", 0), output_size=job.get("output_size", 0) if status == "done" else 0,
-        predicted_size=int(pred.get("predicted_size") or 0),
+        predicted_size=int(pred.get("predicted_size") or 0), scored_4k=int(large_picture(src.get("width", 0), src.get("height", 0))),
         out_codec=settings.get("codec", ""), encoder=result.get("encoder") or pred.get("encoder", ""),
         config=result.get("config") or pred.get("config", ""),
         target=float(settings.get("vmaf_target", 0)) + float(settings.get("sample_margin", 0)), floor=float(settings.get("vmaf_floor", 0)),
@@ -166,7 +191,7 @@ def predict(db, info, content: str, encoder: str, settings: dict) -> dict | None
     for row in db.outcomes(db.meta("learning_since", 0.0)):
         if (row["search_q"] is None or row["encoder"] != encoder or row["src_codec"] != info.codec or row["bpp"] <= 0
                 or abs(row["target"] - target) > 0.01 or abs(row["floor"] - floor) > 0.01
-                or resolution(row["width"], row["height"]) != res or _range_class(row["hdr"]) != rng):
+                or resolution(row["width"], row["height"]) != res or _range_class(row["hdr"]) != rng or not scored_as_now(row)):
             continue
         distance = abs(math.log(row["bpp"] / bpp))
         if distance <= math.log(MAX_BPP_RATIO):
@@ -186,7 +211,7 @@ def predict(db, info, content: str, encoder: str, settings: dict) -> dict | None
 
 def learned(db) -> dict:
     """What the history currently holds, grouped the way predictions are made."""
-    rows = [r for r in db.outcomes(db.meta("learning_since", 0.0)) if r["search_q"] is not None]
+    rows = [r for r in db.outcomes(db.meta("learning_since", 0.0)) if r["search_q"] is not None and scored_as_now(r)]
     groups: dict[tuple, list[dict]] = {}
     for r in rows:
         key = (r["encoder"], r["src_codec"], resolution(r["width"], r["height"]), _range_class(r["hdr"]), r["content"])
@@ -238,7 +263,7 @@ def saving_table(db, settings: dict) -> dict:
     everything: list[float] = []
     for row in db.outcomes(db.meta("learning_since", 0.0)):
         share = _saved_share(row, float(settings["min_savings_pct"]))
-        if share is None:
+        if share is None or not scored_as_now(row):
             continue
         kind = (row["src_codec"], resolution(row["width"], row["height"]), _range_class(row["hdr"]))
         exact.setdefault((*kind, _bitrate_step(row["bpp"])), []).append(share)

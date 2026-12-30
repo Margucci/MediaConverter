@@ -13,6 +13,9 @@ step. One process. Port 7645. Everything the program keeps is under the data fol
    A display matrix (a picture stored turned, as phones do) is read by `probe.turn`: `rotation`,
    `display_matrix`, the stored size, and `width` and `height` as shown. Such a file is decoded into
    memory everywhere, where ffmpeg turns it upright; no step keeps its frames on the GPU (0.17.0).
+   The size class of a picture (`learn.resolution`: 2160p, 1080p, 720p, SD) goes by the picture whichever
+   way up it is. The quality model (`quality.model_arg`), the learned starting point, the probably-HDR
+   rule and the traits in Statistics all ask it (0.17.1).
 2. **Support check** (`pipeline.check_supported`): HDR, 10-bit 2160p labelled BT.2020 without a
    transfer label (`probe.unlabelled_wide_colour`), interlaced, more than 10-bit, several video
    streams, shorter than 20 seconds, no readable picture size, already converted, and the same-codec

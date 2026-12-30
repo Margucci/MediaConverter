@@ -21,6 +21,13 @@ Observed: on animation the 1% floor is the binding limit; on low-bitrate live ac
 Sample-versus-whole-file pairs now exist for 20 files (above). They do not yet justify a different margin:
 the 1% low of the whole file read up to 0.96 lower than the samples on one file and higher on others.
 
+## Quality model by picture size
+
+| Rule | Where | Basis |
+|---|---|---|
+| The 4K model (`vmaf_4k_v0.6.1`) scores the 2160p class only: shorter side 1,800 or more, or longer side 3,200 or more. Everything else gets the default model | `quality.model_arg`, `learn.large_picture`, `learn.resolution` | Until 0.17.0 the rule was height 1,800 or more or width 3,200 or more, which is the same rule for landscape pictures and gave a portrait 1080x1920 the 4K model. On the owner's results the 4K model read several points higher than the default model on the same portrait pictures, so those files were compressed harder than the target asks. The limits themselves are unchanged and unmeasured: they were chosen so that cinema-wide 4K (3840x1600) counts as 4K |
+| A result scored with the other model than its picture gets now does not set a starting point | `learn.scored_as_now`, column `outcomes.scored_4k` | The quality level a portrait file ended on under the 4K model is too high for the default model; starting there costs trials |
+
 ## Quality search
 
 | Value | Where | Basis |

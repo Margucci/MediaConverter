@@ -3,6 +3,49 @@
 All notable changes are recorded here. Versions follow [Semantic Versioning](https://semver.org/).
 The version number lives in the `VERSION` file and is shown in the web UI under About and Settings.
 
+## [0.17.1] - 2026-12-30
+
+### Highlights
+- **A portrait video is scored like the landscape video of the same size.** The quality measure has a
+  model of its own for 4K pictures, which reads several points higher on the same pictures. It was
+  chosen by the picture's height, so a portrait clip of 1080x1920, which has the pixels of 1080p, was
+  scored with the 4K model and compressed harder than the quality target asks for. The model now goes
+  by the picture whichever way up it is: only a picture of the 2160p class is scored with the 4K model.
+  A landscape file is scored exactly as before. See the upgrade notes for portrait files that are
+  already converted.
+- **Every rule that goes by picture size treats portrait the same way**, at every size: the size class
+  in Statistics, the Library and the Test bench (720x1280 is 720p, not 1080p), the similar files a
+  search starts from, the rule that leaves a probably-HDR file alone, and the colours the player assumes
+  for a file without a label.
+
+### Upgrade notes
+- **Portrait files converted by earlier versions.** A portrait file whose longer side has 1,800 to 3,199
+  pixels (1080x1920, 1440x2560) was scored with the 4K model by every earlier version, so its output
+  passed at a lower real quality than the target. Since 0.17.0 this also applies to a clip
+  that is stored on its side and shown as portrait; before 0.17.0 such a clip was scored by its stored,
+  landscape size. The app cannot score a converted file again without its original. Where the original
+  was kept (a backup folder, or output to another folder), queueing it again converts it at the right
+  quality; where it was replaced without a backup, the converted file stays as it is.
+- Portrait files are compressed less from this version on, so they save less space than before, and more
+  of them will be kept as they are because the saving is below the minimum.
+- Results learned from portrait files so far were found on the 4K model. They no longer set the quality
+  level a search starts from or rank the queue; they still count in Statistics. The first portrait
+  files after the update start their search from the fixed value until three similar results exist.
+- At its first start this version files every scanned portrait file under its real size class, so the
+  "Resolution" ring of Statistics moves files from 2160p and 1080p to smaller classes. No file is read
+  for it.
+
+### Changed
+- `learn.resolution` gives a picture the class of the same picture lying on its side;
+  `quality.model_arg` names the quality model in one place for whole-file scoring and for sample trials.
+- Finished jobs record which model scored them (`outcomes.scored_4k`); `learn.scored_as_now` leaves out
+  a result scored with the other model than the one its picture gets now.
+- The player reads a file without a colour label as BT.709 when its shorter side has 720 lines or more.
+
+### Fixed
+- A portrait video of 1080p or 1440p size was scored with the 4K quality model.
+- A portrait video was filed one or two size classes too high (720x1280 as 1080p, 480x854 as 720p).
+
 ## [0.17.0] - 2026-12-30
 
 ### Highlights

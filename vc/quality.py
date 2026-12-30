@@ -10,6 +10,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, replace
 
 from .encoders import FRACTIONAL, GPU_DECODE, GPU_FRAMES, NVENC_PRESET, Candidate, video_args
+from .learn import large_picture
 from .probe import MediaInfo
 from .tools import (FFMPEG_VMAF, FFPROBE, Cancelled, Stalled, ToolError, carried, run, run_encode_into_score, run_ffmpeg,
                     scoring_threads)
@@ -144,6 +145,16 @@ def pool(frame_scores: list[float]) -> Score:
     return Score(statistics.fmean(ordered), p1, ordered[0], len(ordered))
 
 
+def model_arg(info: MediaInfo) -> str:
+    """The libvmaf option that names the quality model for this picture: the 4K model for the 2160p class, else nothing.
+
+    The 4K model assumes a larger screen seen from closer and reads several points higher on the same
+    pictures, so which model scores a file decides how hard it is compressed. The class goes by the picture
+    whichever way up it is (`learn.resolution`): a portrait 1080x1920 has the pixels of 1080p and is scored as 1080p.
+    """
+    return ":model=version=vmaf_4k_v0.6.1" if large_picture(info.width, info.height) else ""
+
+
 def vmaf_frames(distorted: str, reference: str, info: MediaInfo, workdir: str,
                 subsample: int = 1, on_progress=None, cancel=None, duration: float = 0.0,
                 ref_stream: str = "v:0", ref_start: float = 0.0, note: dict | None = None, frames: int = 0) -> list[float]:
@@ -160,7 +171,7 @@ def vmaf_frames(distorted: str, reference: str, info: MediaInfo, workdir: str,
     30 fps file and stops near a quarter at every 12th frame.
     """
     log = os.path.join(workdir, f"vmaf_{os.getpid()}_{abs(hash((distorted, reference))) % 10**8}.json")
-    model = ":model=version=vmaf_4k_v0.6.1" if info.height >= 1800 or info.width >= 3200 else ""
+    model = model_arg(info)
     grouped = subsample in GROUPS
     step = 3 if grouped else max(1, subsample)
     # Frames are paired by index, not by timestamp: container timestamp rounding
@@ -843,7 +854,7 @@ def _trial_combined(samples: list[Sample], cand: Candidate, q: float, info: Medi
                *va.codec, "-fps_mode", "passthrough", "-an", "-sn", "-f", "matroska", "pipe:1"]
 
     log = os.path.join(workdir, f"vmaf_{os.getpid()}_{abs(hash((cand.label, q, samples[0].path))) % 10**8}.json")
-    model = ":model=version=vmaf_4k_v0.6.1" if info.height >= 1800 or info.width >= 3200 else ""
+    model = model_arg(info)
     retime = "settb=AVTB,setpts=N*40000,format=yuv420p10le"
     # shortest: scoring ends with the shorter side, so a missing picture on either side shows in the count
     graph = (f"[0:v:0]{retime}[d];{_segments(1, samples)},{retime}[r];"
