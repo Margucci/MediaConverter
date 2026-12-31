@@ -39,6 +39,14 @@ class Cancelled(Exception):
     pass
 
 
+def out_of_video_memory(exc: BaseException) -> bool:
+    """Whether a tool ended because the graphics card had no memory left (NVENC and CUDA both say "out of memory").
+
+    The host running out of memory reads "Cannot allocate memory" and is not meant.
+    """
+    return isinstance(exc, ToolError) and "out of memory" in f"{exc} {exc.stderr or ''}".lower()
+
+
 # Work: one job's hold on its processes ------------------------------------------------------
 #
 # Every process started for a job goes through spawn(). That is the one place where the CPU limit

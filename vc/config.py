@@ -36,7 +36,7 @@ DEFAULTS: dict = {
                                      # UI. 8 at least while an encode handles its frames on the CPU (vc/cpu.py, docs/tuning.md)
     "concurrency": 1,                # files analyzed (and their settings searched) at once. One file encodes and one is verified at a time
     "unsupported_tracks": "skip",    # skip | convert | drop: an audio, subtitle or attachment track a Matroska file cannot hold as it is
-    "queue_order": "added",          # added | savings (biggest expected saving first)
+    "queue_order": "added",          # added | savings (biggest possible savings first)
     "audio_mode": "copy",            # copy | auto | lossless | transparent
     "audio_offer_pct": 5.0,          # share of the file audio re-encoding must save: applied in auto mode, offered in copy mode
     "skip_same_codec": False,        # skip every source already in the target codec

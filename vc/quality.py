@@ -12,7 +12,7 @@ from dataclasses import asdict, dataclass, replace
 from .encoders import FRACTIONAL, GPU_DECODE, GPU_FRAMES, NVENC_PRESET, Candidate, video_args
 from .learn import large_picture
 from .probe import MediaInfo
-from .tools import (FFMPEG_VMAF, FFPROBE, Cancelled, Stalled, ToolError, carried, run, run_encode_into_score, run_ffmpeg,
+from .tools import (FFMPEG_VMAF, FFPROBE, Cancelled, Stalled, ToolError, carried, out_of_video_memory, run, run_encode_into_score, run_ffmpeg,
                     scoring_threads)
 
 
@@ -270,10 +270,36 @@ class Sample:
     at: float = 0.0      # seconds into the source where the asked span begins
     length: float = 0.0  # seconds asked for
     empty: bool = False  # decodes to no picture at all, wherever it was cut: left out of every trial
+    shift: float = 0.0   # the excerpt's own start time: ffmpeg takes it off every picture time (see `starts_at`)
+
+    @property
+    def cut_at(self) -> float:
+        """Where a filter in ffmpeg has to cut for the asked span: `start` as ffmpeg counts time in this file. 0 = no cut.
+
+        `start` is a time as the file stores it, which is what ffprobe lists. ffmpeg counts from the file's
+        start time, so its filters see every picture `shift` earlier. An excerpt mostly starts at 0 and the
+        two agree; where it does not, a cut at `start` would drop the span's first pictures on both sides
+        of a trial, and the count would be short without any picture being lost.
+        """
+        return max(self.start - self.shift, 0.000001) if self.start else 0.0
 
 
 def trim_filter(start: float) -> str:
     return f"trim=start={start:.6f}"
+
+
+def starts_at(path: str) -> float:
+    """The start time an excerpt states for itself, in seconds: what ffmpeg takes off its picture times. 0 when unknown.
+
+    A stream copy that opens with a keyframe followed by pictures shown before it (an open group of pictures)
+    can start a few pictures above 0: the keyframe is the first packet and sets the start, the earlier ones
+    are dropped by the decoder.
+    """
+    try:
+        out = run([FFPROBE, "-v", "error", "-show_entries", "format=start_time", "-of", "csv=p=0", path], timeout=120).stdout
+        return max(0.0, float(out.strip().split(",")[0]))
+    except Exception:
+        return 0.0
 
 
 def _span(path: str, length: float, held: bool = False) -> tuple[float, int, int]:
@@ -398,7 +424,7 @@ def extract_samples(info: MediaInfo, workdir: str, count: int, length: float, ca
         _cut(info, out, start, length, cancel)
         if os.path.getsize(out) <= 0:
             continue
-        sample = Sample(out, *_span(out, length), at=start, length=length)
+        sample = Sample(out, *_span(out, length), at=start, length=length, shift=starts_at(out))
         if not sample.frames:
             sample = _moved_to_pictures(sample, info, [p for n, p in enumerate(places) if n != i], cancel, moved)
             if sample is None:
@@ -436,7 +462,7 @@ def _moved_to_pictures(sample: Sample, info: MediaInfo, taken: list[float], canc
         if count > 0:
             os.replace(other, sample.path)
             note["to"] = round(place, 1)
-            sample = Sample(sample.path, begin, size, count, at=place, length=sample.length)
+            sample = Sample(sample.path, begin, size, count, at=place, length=sample.length, shift=starts_at(sample.path))
         elif os.path.exists(other):
             os.remove(other)
     moved.append(note)
@@ -528,7 +554,7 @@ def recount_samples(samples: list[Sample], info: MediaInfo, cancel=None, state: 
         if best[1]:
             other, at, begin, size, packets = best[1]
             os.replace(other, sample.path)
-            sample.start, sample.bytes, sample.at = begin, size, at
+            sample.start, sample.bytes, sample.at, sample.shift = begin, size, at, starts_at(sample.path)
         sample.frames = best[0]
         if best[0] <= 0:
             sample.empty = True
@@ -779,8 +805,34 @@ class PairingError(RuntimeError):
     """The pictures that were scored are not the pictures that were encoded, one for one."""
 
 
+MEMORY_RETRIES = 3   # times one trial is run again after the graphics card ran out of memory
+
+
 def run_trial(samples: list[Sample], cand: Candidate, q: float, info: MediaInfo, workdir: str, spent: dict,
               on_step=None, cancel=None, state: dict | None = None, measuring: bool = False) -> tuple[list[float], int, dict]:
+    """One trial (see `_trial`), run again when the graphics card had no memory left for it.
+
+    Several files use one card at a time: a search, a full encode and a verification. A trial that starts
+    while the other two hold most of the video memory ends with "out of memory", which says nothing about the
+    file or the configuration. `state["on_memory"](attempt, error)` is then asked to wait until other work
+    has ended; when it returns True the same trial runs again, at most MEMORY_RETRIES times. Without that
+    function, or when it returns False, the error is raised as before. It is never taken as a reason to
+    give up the one-process method.
+    """
+    state = state if state is not None else {}
+    attempt = 0
+    while True:
+        try:
+            return _trial(samples, cand, q, info, workdir, spent, on_step, cancel, state, measuring)
+        except ToolError as exc:
+            wait = state.get("on_memory")
+            attempt += 1
+            if not (out_of_video_memory(exc) and wait and attempt <= MEMORY_RETRIES and wait(attempt, exc)):
+                raise
+
+
+def _trial(samples: list[Sample], cand: Candidate, q: float, info: MediaInfo, workdir: str, spent: dict,
+           on_step=None, cancel=None, state: dict | None = None, measuring: bool = False) -> tuple[list[float], int, dict]:
     """Encode and score every sample at q. Returns the frame scores, the output bytes and, when measuring, the bitrates.
 
     Two methods give the same kind of answer:
@@ -812,6 +864,8 @@ def run_trial(samples: list[Sample], cand: Candidate, q: float, info: MediaInfo,
         except Cancelled:
             raise
         except (PairingError, ToolError, OSError, ValueError) as exc:
+            if out_of_video_memory(exc):
+                raise   # the card was full: nothing is wrong with the method, and the other one needs more of the card
             detail = (getattr(exc, "stderr", "") or "").strip().splitlines()
             state["method"] = "separate"
             state["fallback"] = f"{exc}" + (f" ({detail[-1][:300]})" if detail else "")
@@ -821,7 +875,9 @@ def run_trial(samples: list[Sample], cand: Candidate, q: float, info: MediaInfo,
         state["method"] = "separate"
     try:
         return _trial_separate(samples, cand, q, info, workdir, spent, on_step, cancel, measuring, state)
-    except ToolError:
+    except ToolError as exc:
+        if out_of_video_memory(exc):
+            raise   # the card was full: the samples are not the cause
         # A sample that gives no picture at all ends its encode with an error. Count once what each sample
         # decodes to; when that changes anything (a sample cut again, or left out as empty), go again.
         done = state.setdefault("recounted", set())
@@ -833,7 +889,7 @@ def run_trial(samples: list[Sample], cand: Candidate, q: float, info: MediaInfo,
 
 def _segments(first_input: int, samples: list[Sample]) -> str:
     """Filter chains that cut each sample to its span and join them into one picture sequence, ending in an open pad."""
-    chains = [f"[{first_input + i}:v:0]{trim_filter(s.start) + ',' if s.start else ''}setpts=PTS-STARTPTS[s{i}]" for i, s in enumerate(samples)]
+    chains = [f"[{first_input + i}:v:0]{trim_filter(s.cut_at) + ',' if s.cut_at else ''}setpts=PTS-STARTPTS[s{i}]" for i, s in enumerate(samples)]
     return ";".join(chains) + ";" + "".join(f"[s{i}]" for i in range(len(samples))) + f"concat=n={len(samples)}:v=1:a=0"
 
 
@@ -901,7 +957,7 @@ def _trial_separate(samples: list[Sample], cand: Candidate, q: float, info: Medi
 
     def encode(i: int) -> tuple[int, float]:
         t0 = time.monotonic()
-        size = encode_video_only(samples[i].path, outs[i], cand, q, info, cancel=cancel, start=samples[i].start,
+        size = encode_video_only(samples[i].path, outs[i], cand, q, info, cancel=cancel, start=samples[i].cut_at,
                                  **({"measuring": True} if measuring else {}))
         return size, time.monotonic() - t0
 
@@ -922,7 +978,7 @@ def _trial_separate(samples: list[Sample], cand: Candidate, q: float, info: Medi
                 if on_step:
                     on_step(cand, q, 2 * i + 1, 2 * n)
                 t1 = time.monotonic()
-                got = vmaf_frames(outs[i], samples[i].path, info, workdir, cancel=cancel, ref_start=samples[i].start)
+                got = vmaf_frames(outs[i], samples[i].path, info, workdir, cancel=cancel, ref_start=samples[i].cut_at)
                 frames += got
                 spent["score"] += time.monotonic() - t1
                 if state is not None and samples[i].frames and len(got) != samples[i].frames:

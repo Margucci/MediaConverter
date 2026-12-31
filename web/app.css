@@ -228,6 +228,8 @@ details.fold[open]{padding-bottom:12px}
 
 /* The count beside "Issues": its own red, on the number only, whether or not the tab is the current one. */
 .nav a .issuecount{color:var(--issue);font-weight:700}
+.nav a .issuecount.warn{color:var(--warn)}
+.issuepart + .issuepart{border-top:1px solid var(--line);margin-top:6px}
 .nav a.on .issuecount{background:var(--panel);border-radius:2px;margin-left:5px;padding:0 4px}
 .warnline{color:var(--warn);font-size:13px;font-weight:600;margin-top:2px}
 .warnbox{margin-top:10px;padding:10px 12px;border:1px solid var(--warn);border-left-width:4px;border-radius:2px;color:var(--strong);font-size:13px;display:grid;gap:6px}

@@ -48,7 +48,13 @@ step. One process. Port 7645. Everything the program keeps is under the data fol
    (`_trial_combined`: samples decoded, trimmed, joined with a forced keyframe at each join, piped from
    the encoding ffmpeg through `tools.run_encode_into_score` into the measuring ffmpeg). If the frame
    counts on the two sides differ, or the tool fails, the trial is repeated with one process per sample
-   (`_trial_separate`) and the rest of the job stays on that method. A bitrate ceiling (bytes stop
+   (`_trial_separate`) and the rest of the job stays on that method. Every filter over a sample cuts at
+   `Sample.cut_at`: the sample's start less the time its excerpt begins at, because ffmpeg counts a
+   file's times from its first picture (0.18.0). A trial that ends with the encoder's "out of memory"
+   is no such failure: it waits until another file leaves a step on the card
+   (`Manager.wait_for_other_work`) and runs again, up to three times, and a search in which a
+   configuration stayed unmeasured that way cannot end in a saving verdict (`Pipeline._kept_for_saving`;
+   the job fails with the issue `gpu_memory`). A bitrate ceiling (bytes stop
    growing while quality is asked to rise) ends the search for the file.
 6. **Encode** the whole file with the chosen settings, when the job's turn at the encoder comes (see
    Stages below). The same command writes the size and time of every encoded video packet (output
@@ -137,7 +143,7 @@ the handles (`Manager.pause`, `resume`, `paused_ids`); the routes are `POST /api
 | `auth.py` | Accounts, scrypt password hashes, sessions, roles, sign-in throttle, the reset command |
 | `config.py` | Environment, setting defaults, allowed values and ranges, `clean_setting()` |
 | `db.py` | SQLite: jobs, ledger of analyzed files, savings, outcomes, settings, watch folders, Test bench catalog, users, sessions |
-| `worker.py` | The job manager: how many files are analyzed at once, the lines for the encoder and for verification, queue order, schedule |
+| `worker.py` | The job manager: how many files are analyzed at once, the lines for the encoder and for verification, queue order, schedule, the possible savings of every waiting file (in both queue orders), the wait for other work on the card |
 | `pipeline.py` | One job from probe to finalize; health checks |
 | `probe.py` | ffprobe into `MediaInfo` |
 | `encoders.py` | Encoder definitions, the candidate configurations per encoder and content type, the NVENC level and maximum bitrate (`rate_limit`), which encoders take half steps |
@@ -153,7 +159,7 @@ the handles (`Manager.pause`, `resume`, `paused_ids`); the routes are `POST /api
 | `mpeg4.py` | Reads the picture headers of an MPEG-4 Part 2 stream: which entries hold a picture of their own, for the check "pictures" and the Thorough health check |
 | `logexport.py` | The log export: the whole stored log, every finished file, files in work and the waiting line, written to disk and split into parts with a manifest |
 | `recheck.py` | One-time pass at start-up: conversions an earlier version kept as damaged or failed on frame times for a fault of the program are queued again |
-| `learn.py` | The outcomes table: statistics (also narrowed to one library folder and grouped by folder), learned starting point for the search, expected saving |
+| `learn.py` | The outcomes table: statistics (also narrowed to one library folder and grouped by folder), learned starting point for the search, possible savings of a waiting file (`expected_saving`) |
 | `catalog.py` | The library as a whole for the Statistics page: the rings grouped from the stored catalog, the record and the queue; the library scan (hourly and on request); `state_of`, the one rule for a file's state in the Status ring and the file list with its guard for a missing media folder; one file's entry read again after a conversion |
 | `scanner.py` | Finds video files for manual adds and watch folders; leaves out the backup and output folders (`kept_out`) |
 | `locations.py` | Storage locations and their roles: which folders are locations, the role of each (library, storage, none yet), the roles that are set by themselves, and keeping `config.MEDIA_ROOTS` in step |
@@ -259,7 +265,9 @@ drops the video's source, which ends the server's process. Leaving the address c
 - `issues`: one row per file and kind (`UNIQUE(path, kind)`), with the message, figures, job and version.
   Recording the same kind again refreshes and reopens it. A job that ends "done" closes the entries
   earlier jobs left for its path. Kinds in `issues.HANDLED` are held back while the job runs and are
-  recorded only if it does not end "done"; kinds in `issues.JOB_ONLY` are never recorded.
+  recorded only if it does not end "done"; kinds in `issues.JOB_ONLY` are never recorded. `severity`
+  (0.18.0) is "error" when the entry's job failed and "warning" when it went on and finished; a job
+  that fails turns its own warnings into errors. Rows of earlier versions are given a side at start.
 - `jobs.place` and `jobs.start_now` (0.14.0): a move to the top or bottom of the queue, and a press on
   Start while the queue is paused. `db.QUEUE_ORDER` is the one order the list and the worker read;
   `db.claim_next(order, started_only)` takes only started files while the queue is paused. Both marks
@@ -272,6 +280,8 @@ drops the video's source, which ends the server's process. Leaving the address c
 - `detail.pictures` (0.14.0): the source's stored video packets against the output's pictures when they
   differ, with `missing`, `leading`, `first_at` and `last_at`. `detail.samples_short`: a list of the
   samples that gave fewer pictures than their packets, each with its place in the file.
+  `detail.video_memory` (0.18.0): how often a sample trial found the video memory full (`times`) and
+  how long the job waited for other work on the card (`waited_seconds`).
 - `settings`: key and JSON value; keys starting with `_` are internal state.
 - One connection serves every thread (web routes, the queue manager, each job). `Database._exec` runs
   a statement and reads all of its rows under one lock and returns them as a `_Result`; a cursor read

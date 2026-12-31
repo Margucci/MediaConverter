@@ -76,7 +76,7 @@ updates weekly as pull requests; `tests/test_dependencies.py` checks the files s
 - CI (`.github/workflows/build.yml`) runs the tests and builds the image on pushes to `main` and
   `develop`, on version tags and on pull requests. Other branches build nothing. A pull request builds
   the image without publishing it. After the image of `main` is pushed, the job tags the commit with the
-  version (`v0.16.0`); the app's update notice announces a version only once that tag exists, so never
+  version (`v0.18.0`); the app's update notice announces a version only once that tag exists, so never
   make such a tag by hand before the image is out.
 
 Release checklist:
@@ -423,6 +423,25 @@ Release checklist:
 - The reason a GPU-frames encode fell back is taken from ffmpeg's output with `pipeline.named_reason`,
   which skips the lines every failed run closes with and takes file paths out. Use it wherever one line
   of a failed run goes into the log.
+- **A sample's filter cuts at `Sample.cut_at`, never at `Sample.start`.** ffmpeg takes a file's start
+  time off every time it reads from it, and a stream-copied excerpt can start above zero (an MP4 or MOV
+  whose keyframe is stored ahead of pictures shown before it). `start` is the place as ffprobe lists it,
+  for counting (`_decoded_in_span`); `cut_at` is the same place as an ffmpeg filter sees it. A new filter
+  over a sample that trims by `start` loses the sample's first pictures on such files.
+  `tests/test_a_sample_whose_excerpt_starts_above_zero_keeps_its_first_pictures.py` holds the three sites.
+- **An encoder's "out of memory" is a full card, not a verdict.** `tools.out_of_video_memory` names it.
+  A trial that meets it waits for other work on the card and runs again (`quality.run_trial`,
+  `Pipeline._wait_for_video_memory`, `Manager.wait_for_other_work`); it never changes the sample method
+  or recounts the samples for it. While a configuration of a search went unmeasured that way, no saving
+  verdict may keep the file: every such verdict is raised through `Pipeline._kept_for_saving`. A new
+  "would not save enough" ending must go through it too.
+- **An Issues entry is an error or a warning by what became of its job** (`issues.SEVERITIES`): `warn()`
+  records a warning, a failure an error, and `Database.issues_of_failed_job` turns a failed job's
+  warnings into errors. The page lists the two apart and the tab counts them apart
+  (`Database.issue_counts`). A new way to record an entry states its severity; the default is "error".
+- The job number (`jobs.id`) is what the log, the redacted exports and the pages name an entry by. Keep
+  it in every list a person may have to match with an export: the details' first line, History's and
+  Issues' first column.
 - Stand-in media that several tests need is built in `tests/standins.py`, with ffmpeg alone.
 - No figure, title or path from a real library goes into code, tests, docs or commit messages. Use
   made-up ones ("Night Train", "Harbour Lights") or general wording; measured results that the owner
