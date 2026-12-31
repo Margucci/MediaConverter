@@ -497,6 +497,7 @@ button.iconbtn{width:36px;padding:0;display:inline-flex;align-items:center;justi
 .st.notice b{color:var(--strong)}
 .st.notice .msg{margin-top:6px}
 .st.notice>button{margin:0 0 0 8px;vertical-align:middle}
+#reload-bar{margin-bottom:14px}
 .st.notice details.more{margin:8px 18px 0 0;display:inline-block;vertical-align:top}
 .st.notice details.more[open]{display:block}
 .st.notice .more p,.changes li{font-size:13px;color:var(--text)}

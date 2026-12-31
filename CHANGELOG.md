@@ -3,6 +3,46 @@
 All notable changes are recorded here. Versions follow [Semantic Versioning](https://semver.org/).
 The version number lives in the `VERSION` file and is shown in the web UI under About and Settings.
 
+## [0.18.1] - 2026-12-31
+
+### Highlights
+- **A file in which two pictures carry the same time is converted.** A recording can store two pictures
+  next to each other with one picture time. ffmpeg's decoder takes that as a fault and goes by the
+  decode times from there to the end of the file, which in a variable frame rate MP4 or MOV moves every
+  later picture of the output. The check "frame times" refused such an output, rightly, the file failed,
+  and a Retry failed the same way. When that check alone fails and the source holds such a place, the
+  file is now encoded once more at the same setting with the second picture of each pair moved by one
+  tick of the file's own clock, and verified again.
+- **An open page says when the app was updated.** A tab left open goes on running the page of the version
+  before, so what an update changed on the pages was missing until the tab was loaded again. A bar above
+  every page now reads "Version X is installed" with a Reload button. The page never loads again by itself.
+- **History shows the job number in place of the "#" column.** 0.18.0 added the job number beside the
+  place in the list; the place is gone, and the job number is the one number of a row.
+
+### Upgrade notes
+- After installing this version, load an open tab again once by hand (Ctrl+F5): the bar is part of the
+  new page, so it first appears at the update after this one.
+- A file that failed with "Verification failed: frame times" alone on an earlier version can be retried.
+  Its first encode fails that check again; the second is the one with the moved picture. The second
+  encode counts as one of the "Attempts per file".
+- `/api/status` carries `version`.
+
+### Added
+- `pipeline.equal_times` lists where a picture carries the very time of the picture stored before it
+  (packets only, no decoding), `pipeline.retimable` says whether the container is MP4 or MOV, and
+  `pipeline.RETIME` is the input option of the second encode. `detail.equal_times` on a job: the number
+  of places, the first of them, and whether an encode with the moved pictures followed.
+- `reloadBar` on the page and `PAGE_VERSION`, read from the address of the page's script.
+
+### Changed
+- `jobTable` (History) draws eight columns: the place in the list is no longer one of them.
+
+### Fixed
+- A source whose frame times failed because two neighbouring pictures share one time no longer ends as
+  a failed verification after one encode. Not covered: three such pictures in a row, equal times that
+  are not next to each other in the file, and a file with no attempt left; these fail as before, and
+  the job's record says what was found.
+
 ## [0.18.0] - 2026-12-31
 
 ### Highlights

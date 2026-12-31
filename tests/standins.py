@@ -265,3 +265,28 @@ def open_groups_at_sixty(path, seconds=20):
                     "-c:v", "libx265", "-preset", "ultrafast", "-x265-params", "log-level=error:open-gop=1:keyint=60:min-keyint=30:scenecut=0:bframes=3",
                     "-tag:v", "hvc1", str(path)], check=True)
     return [float(second) for second in range(1, seconds)]
+
+
+def two_pictures_one_time(path, pair=15, seconds=30):
+    """A variable frame rate MP4 without B-frames in which two pictures stored next to each other carry one time.
+
+    Half a minute that changes between 24 and 6 pictures a second, every second. Picture `pair` (counted
+    from 0) is given the time of the picture before it; the decode times run about a picture behind the
+    picture times, as they do in such a recording. With `pair` None the same clip has no such place.
+    Returns the seconds, from the first picture, of the picture that shares its time with the one before ([] without).
+    """
+    import os
+    whole = str(path) + ".whole.mp4"
+    subprocess.run([FFMPEG, "-v", "error", "-y", "-f", "lavfi", "-i", f"testsrc2=s=320x180:r=120:d={seconds}",
+                    "-vf", "select='if(lt(mod(t,2),1),not(mod(n,5)),not(mod(n,20)))',format=yuv420p", "-fps_mode", "passthrough",
+                    "-enc_time_base", "1/120", "-c:v", "libx264", "-preset", "ultrafast", "-bf", "0", "-video_track_timescale", "30000", whole], check=True)
+    same = f"eq(N,{pair})" if pair is not None else "0"
+    subprocess.run([FFMPEG, "-v", "error", "-y", "-i", whole, "-c", "copy",
+                    "-bsf:v", f"setts=pts='if({same},PREV_OUTPTS,PTS)':dts='if(eq(N,0),DTS-250,PREV_INDTS+1)'", "-video_track_timescale", "30000", str(path)], check=True)
+    os.remove(whole)
+    if pair is None:
+        return []
+    listed = subprocess.run([FFPROBE, "-v", "error", "-select_streams", "v:0", "-show_entries", "packet=pts_time", "-of", "csv=p=0", str(path)],
+                            capture_output=True, text=True, check=True).stdout.split()
+    times = [float(line.strip(",")) for line in listed]
+    return [round(times[pair] - times[0], 3)]

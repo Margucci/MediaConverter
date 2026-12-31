@@ -417,7 +417,7 @@ def status():
             "locations": locations.listing(db, in_use=_library_in_use), "low_space": manager.low_space, "missing": manager.missing,
             "no_backup_ack": db.meta(NO_BACKUP_ACK) if config.deletes_originals(db.settings()) else None,
             "active": by_step([db.get_job(i) for i in manager.running_ids()]), "paused": manager.paused_ids(), "time": time.time(),
-            "update": _update_state()}
+            "update": _update_state(), "version": __version__}   # the version: an open page learns that the app under it was updated
 
 
 def _update_state() -> dict:

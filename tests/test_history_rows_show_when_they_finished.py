@@ -39,11 +39,11 @@ def test_the_history_list_carries_the_time_each_entry_finished(client):
 def test_every_history_row_draws_the_date_and_the_time():
     """What it tests: the table has a "Finished" heading, each row a cell with date and time of day, the full time as its tooltip, and nothing for no time."""
     table = PAGE[PAGE.index("function jobTable(jobs, settings) {"):PAGE.index("const icon = (d) =>")]
-    assert '["Job", "#", "File", "Conversion", "Quality", "Size", "Status", "Finished", ""]' in table   # the job number leads since 0.18.0
+    assert '["Job", "File", "Conversion", "Quality", "Size", "Status", "Finished", ""]' in table   # the job number leads, in place of the place in the list
     assert 'title: job.finished ? `Finished ${new Date(job.finished * 1000).toLocaleString()}` : null }, finishedAt(job))' in table
     assert 'return job.finished ? new Date(job.finished * 1000).toLocaleString([], { dateStyle: "medium", timeStyle: "short" }) : "";' in table
     row = table[table.index("const rows = jobs.map("):table.index('return h("div", { class: "scroll" }')]
-    assert row.count("h(\"td\"") == 9, "one cell for each heading"
+    assert row.count("h(\"td\"") == 8, "one cell for each heading"
 
 
 def test_the_details_window_opens_with_added_started_and_finished(client):

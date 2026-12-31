@@ -9,6 +9,13 @@ Nothing is queued. New requests go here with the date; nothing is built until th
 
 ## Next data to collect
 
+From 0.18.1, on the owner's server:
+- A Retry of the file that failed its frame times on two pictures with one time: whether the second
+  encode passes with frames decoded on the GPU (the option has run in software only), and its log lines.
+- How many files need that second encode. If they are many, finding the place before the first encode
+  would save an encode each; it costs a packet listing of every MP4 and MOV file.
+- The bar "Version X is installed" at the update after this one.
+
 From 0.18.0, on the owner's server:
 - Whether a log still holds "out of memory" from a sample trial, how often a trial waited
   (`detail.video_memory`) and for how long, and whether any file fails as "Out of video memory".

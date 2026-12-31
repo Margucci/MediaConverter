@@ -69,7 +69,10 @@ step. One process. Port 7645. Everything the program keeps is under the data fol
    and a source labelled with one rate and averaging another (variable frame rate) is held to frame
    count and duration. When "frame times" alone fails and the source's own picture times step back at
    a keyframe (`pipeline.backward_steps`), the file is kept with that reason instead of failing
-   (0.17.1). `_confirm_audio` compares each re-encoded track's packet listing with the
+   (0.17.1). When no step back is found, the file is MP4 or MOV and a picture carries the very time of
+   the picture stored before it (`pipeline.equal_times`), the same setting is encoded once more with
+   the input option `pipeline.RETIME`, which moves that picture by one tick, and verified again
+   (0.18.1; `detail.equal_times`). `_confirm_audio` compares each re-encoded track's packet listing with the
    fingerprint from step 4 and measures the track on the output only when they differ. `_coverage`
    picks the frames to score: every frame for a file under ten minutes or when the setting says so,
    otherwise the widest spacing of `quality.SPACINGS` (12, 6, 3) that still scores `MIN_SCORED`
