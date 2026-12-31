@@ -20,7 +20,7 @@ from .log import log
 from .redact import quote
 from .probe import TAG_MARKER, MediaInfo, disposition_args, probe, unlabelled_wide_colour, use_picture_colours
 from .quality import whole
-from .tools import FFPROBE, Cancelled, ErrorLines, Stalled, ToolError, Work, encoding, run, run_ffmpeg, working
+from .tools import FFPROBE, Cancelled, ErrorLines, Stalled, ToolError, Work, encoding, out_of_video_memory, run, run_ffmpeg, working
 
 CODEC_NAMES = {"hevc": "hevc", "av1": "av1"}
 
@@ -480,6 +480,8 @@ def source_facts(info: MediaInfo) -> dict:
 
 
 class Pipeline:
+    _unmeasured: tuple | list = ()   # encoder configurations a search gave up for lack of video memory; none before a search
+
     def __init__(self, db, job: dict, settings: dict, cancel, stages=None):
         self.db = db
         # The job manager's lines for the encoder and for verification (worker.Manager): one file encodes
@@ -521,11 +523,13 @@ class Pipeline:
         self._audio_rows: list[dict] = []                # verification rows of the converted audio tracks
         self._audio_stats: dict[int, str] = {}           # packet listing of each converted audio track from the last full encode
         self._convert_audio: set[int] = set()            # audio tracks that cannot be copied and are packed as FLAC instead
-        self._trial_state = {"method": "combined", "on_fallback": self._sampling_fell_back}
+        self._trial_state = {"method": "combined", "on_fallback": self._sampling_fell_back, "on_memory": self._wait_for_video_memory}
+        self._unmeasured: list[str] = []                 # configurations given up because the video memory stayed full
 
     # issues and warnings ------------------------------------------------------
-    def issue(self, kind: str, message: str, data: dict | None = None) -> None:
-        issues.record(self.db, self.job, kind, message, data)
+    def issue(self, kind: str, message: str, data: dict | None = None, severity: str = "error") -> None:
+        """List the file under Issues: as an error when the job fails with this, which is every direct call here."""
+        issues.record(self.db, self.job, kind, message, data, severity)
 
     def warn(self, kind: str, text: str, data: dict | None = None) -> None:
         """A warning shown on the job (queue row and Details).
@@ -544,7 +548,7 @@ class Pipeline:
         if kind in issues.HANDLED:
             self._held_back = [h for h in self._held_back if h[0] != kind] + [(kind, text, data)]
             return
-        self.issue(kind, text, data)
+        self.issue(kind, text, data, severity="warning")   # the job goes on
 
     @contextmanager
     def _step(self, name: str, **facts):
@@ -565,6 +569,44 @@ class Pipeline:
             if paused >= 0.05:
                 entry["paused_seconds"] = round(paused, 1)
             self.detail.setdefault("timing", {}).setdefault("steps", []).append(entry)
+
+    def _wait_for_video_memory(self, attempt: int, exc: Exception) -> bool:
+        """A sample trial found the graphics card full. Wait for another file's step to end; True when the trial should run again.
+
+        False when this file is alone on the card: then nothing will free any memory and the error stands.
+        """
+        wait = getattr(self.stages, "wait_for_other_work", None)
+        note = self.detail.setdefault("video_memory", {"times": 0, "waited_seconds": 0.0})
+        note["times"] += 1
+        if wait is None:
+            return False
+        log.warning("Job %d: a sample trial ran out of video memory (time %d); waiting for another file's step on the card to end", self.job["id"], attempt)
+        self.report(force=True, message="Video memory full: waiting for another file's encode or verification to end, then this trial runs again")
+        waited = wait(self.job["id"], self.cancel)
+        if waited is None:
+            log.warning("Job %d: no other file's step ended that could free video memory", self.job["id"])
+            return False
+        note["waited_seconds"] = round(note["waited_seconds"] + waited, 1)
+        if waited:
+            log.info("Job %d: another file's step ended after %.0f s; the trial runs again", self.job["id"], waited)
+        else:   # the only other file on the card waits for memory itself and holds none of it
+            log.info("Job %d: the other file on the card is waiting for video memory too; the trial runs again at once", self.job["id"])
+        return True
+
+    def _kept_for_saving(self, text: str) -> Exception:
+        """The verdict that this file cannot be made enough smaller: kept, and not tried again.
+
+        Not given while a configuration went unmeasured because the video memory stayed full: the one that was
+        not measured may be the one that saves enough. The job then fails instead, so that it can be retried.
+        """
+        if not self._unmeasured:
+            return Skip(text)
+        names = ", ".join(self._unmeasured)
+        return Failed(f"Original kept: {len(self._unmeasured)} encoder configuration{'s' if len(self._unmeasured) > 1 else ''} could not be measured "
+                      f"because the video memory was full ({names}), also after waiting for other files' work on the card to end. Whether a "
+                      "setting saves enough is therefore not known. Retry the file; if it happens again, lower \"Files analyzed at once\" "
+                      f"or take this back to Claude. Without that configuration the result would have been: {text}",
+                      issue="gpu_memory", data={"configs": list(self._unmeasured)})
 
     def _sampling_fell_back(self, reason: str) -> None:
         self.detail["sampling_fallback"] = reason
@@ -670,6 +712,7 @@ class Pipeline:
             if self.remember and getattr(exc, "remember", True):
                 self.db.ledger_put(self.job["path"], "failed", text, __version__)
             self.db.update_job(job_id, status="failed", message=text, detail=self.detail, finished=time.time())
+            self.db.issues_of_failed_job(job_id)   # what this job had only warned about stands with a failed job now
         finally:
             self.detail.pop("live", None)
             shutil.rmtree(self.workdir, ignore_errors=True)
@@ -683,7 +726,7 @@ class Pipeline:
                     log.exception("Job %d: earlier issues could not be closed", job_id)
             elif done.get("status") != "cancelled":
                 for kind, text, data in self._held_back:  # the job did not finish: what it had worked around may be why
-                    self.issue(kind, text, data)
+                    self.issue(kind, text, data, severity="error" if done.get("status") == "failed" else "warning")
             try:
                 if not self._gone:   # a file that went away has no outcome to learn from
                     learn.record(self.db, done, self.s)
@@ -830,6 +873,7 @@ class Pipeline:
         self._no_saving = False
         self._ceiling: dict | None = None
         self._encoder_errors: list[tuple[str, str]] = []
+        self._unmeasured = []
         self._search_runs = 0
         self._margin_missed = None
         for number, encoder in enumerate(encoders):
@@ -866,7 +910,7 @@ class Pipeline:
             if self._copy_instead(info, plan, predicted_video):
                 return
             if saving < s["min_savings_pct"] and not self.test:
-                raise Skip(f"Predicted saving {saving:.1f}% is below the {s['min_savings_pct']:g}% threshold; original kept")
+                raise self._kept_for_saving(f"Predicted saving {saving:.1f}% is below the {s['min_savings_pct']:g}% threshold; original kept")
             def saving_when(grown: float) -> tuple[float, float]:
                 """Predicted size and saving when the video comes out `grown` times the first prediction."""
                 total = max(0.0, info.size - src_video_bytes + predicted_video * grown - audio_saved)
@@ -892,7 +936,7 @@ class Pipeline:
                 if self._copy_instead(info, plan, predicted_video * grown):   # the same question, with the larger video
                     return
                 if saving < s["min_savings_pct"] and not self.test:
-                    raise Skip(f"More samples showed that q {fmt_q(best.q)} would miss the quality target. The setting that meets it "
+                    raise self._kept_for_saving(f"More samples showed that q {fmt_q(best.q)} would miss the quality target. The setting that meets it "
                                f"(q {fmt_q(checked.q)}) is predicted to save {saving:.1f}%, below the {s['min_savings_pct']:g}% threshold; original kept")
                 best = checked
             outcome = self._encode_and_verify(info, best, plan)
@@ -902,7 +946,10 @@ class Pipeline:
         if self._no_saving and last_reason.startswith("no encoder configuration"):
             if self._copy_instead(info, plan, None):   # no setting makes the video small enough: the audio alone may still save enough
                 return
-            raise Skip(f"No setting that meets the quality target would save {s['min_savings_pct']:g}% or more; original kept")
+            raise self._kept_for_saving(f"No setting that meets the quality target would save {s['min_savings_pct']:g}% or more; original kept")
+        if self._unmeasured and last_reason.startswith("no encoder configuration"):
+            # No configuration passed, and at least one was never measured for lack of video memory: not a verdict on the file.
+            raise self._kept_for_saving(last_reason)
         if self._ceiling and last_reason.startswith("no encoder configuration"):
             c = self._ceiling
             raise Failed(f"Original kept: the encoder reached a bitrate ceiling before the samples met the quality target. From q {fmt_q(c['q_above'])} "
@@ -1332,6 +1379,8 @@ class Pipeline:
             except ToolError as exc:
                 output = exc.stderr or str(exc)
                 self._encoder_errors.append((cand.label, output))
+                if out_of_video_memory(exc):
+                    self._unmeasured.append(cand.label)
                 log.error("Job %d: %s failed with %s:\n%s", self.job["id"], cand.label, label, output)
                 self.detail["search"].append({"encoder": encoder, "config": cand.label, "error": output.splitlines()[-15:]})
                 continue
@@ -1499,7 +1548,7 @@ class Pipeline:
                 if self._copy_instead(info, plan, noted["size"] - others, encoded=True):
                     return True
                 self.detail["encoded"] = noted   # a copy that was tried and not used has left its own figures here
-                raise Skip(low + "; original kept")
+                raise self._kept_for_saving(low + "; original kept")
             self._take_verify_place()
             t3 = time.time()
             checks, score, passes = self._verify(info, plan, best, attempt)
@@ -1546,7 +1595,7 @@ class Pipeline:
                     self._finish_test(info, out_size, cand, q, score)
                     return True
                 if out_size >= info.size:   # held before verification already (_real_saving); kept as the last line of defence
-                    raise Skip("Output that meets the quality target is not smaller than the source; original kept")
+                    raise self._kept_for_saving("Output that meets the quality target is not smaller than the source; original kept")
                 self._finalize(info, dest, out_size, cand, q, score)
                 return True
             step = self._next_attempt(cand, q, score, out_size, best.step, tried)
@@ -1561,7 +1610,7 @@ class Pipeline:
             if attempt < int(s["max_attempts"]) and self._copy_instead(info, plan, step["size"] - others):
                 return True
             if not self.test and attempt < int(s["max_attempts"]) and saving < s["min_savings_pct"]:
-                raise Skip(f"The whole file missed the quality target at q {fmt_q(q)}, and the setting that should meet it is predicted to "
+                raise self._kept_for_saving(f"The whole file missed the quality target at q {fmt_q(q)}, and the setting that should meet it is predicted to "
                            f"save {saving:.1f}%, below the {s['min_savings_pct']:g}% threshold; original kept")
             cand, q = step["cand"], step["q"]
         return f"{cand.spec.label} did not reach the quality target on the full file"
@@ -1755,7 +1804,7 @@ class Pipeline:
                             record["stopped"] = {"q": whole(q), "predicted_saving_pct": round(saving, 1), "minimum_pct": minimum}
                             log.info("Job %d: no further samples: q %s still misses and would save %.1f%%, below the %g%% threshold",
                                      self.job["id"], fmt_q(q), saving, minimum)
-                            raise Skip(f"More samples showed that q {fmt_q(best.q)} would miss the quality target. At q {fmt_q(q)}, which still "
+                            raise self._kept_for_saving(f"More samples showed that q {fmt_q(best.q)} would miss the quality target. At q {fmt_q(q)}, which still "
                                        f"misses it, the predicted saving is already {saving:.1f}%, below the {minimum:g}% threshold, and every "
                                        "setting that could pass is larger; original kept")
                     mean_per_q, p1_per_q, _ = self._file_slopes(cand, q)

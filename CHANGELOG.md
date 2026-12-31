@@ -3,6 +3,76 @@
 All notable changes are recorded here. Versions follow [Semantic Versioning](https://semver.org/).
 The version number lives in the `VERSION` file and is shown in the web UI under About and Settings.
 
+## [0.18.0] - 2026-12-31
+
+### Highlights
+- **The Rundown shows each waiting file's possible savings in both queue orders.** The figure was shown
+  only with the queue order that ranks by it, and was worded "expected saving". It is now kept and shown
+  in the order added as well, and reads "possible savings": it is what similar earlier files saved,
+  applied to this file's size, a rough guide and not a promise. A file the settings would leave alone
+  still reads "likely left untouched".
+- **The job number is on the page.** The log and the redacted exports name an entry by its job number
+  and leave its file name out. The number now opens the file details ("Job 1234", ahead of the times),
+  and it is the first column of History and of Issues, so an entry of an export can be found in the app.
+- **Issues are listed in two sections, errors and warnings.** An entry is an error when its job failed
+  and a warning when its job went on and finished, as History shows a failed entry in red and a warning
+  in yellow. Errors come first. The tab shows a red number for errors and a yellow one for warnings, and
+  each section can be dismissed by itself.
+- **A sample trial that finds the video memory full waits and runs again.** When a search, an encode and
+  a verification of large pictures share a card with little memory, a trial could end with the encoder's
+  "out of memory". The setting was then dropped for the file, and the file could end as "no setting
+  would save" although nothing had been measured. The trial now waits until another file's step on the
+  card has ended and runs again, up to three times. If a setting still cannot be measured, the file
+  fails as "Out of video memory" with the advice to retry it, instead of being kept for a saving that
+  was never measured.
+- **Samples of some 60 fps files no longer lose their first pictures.** A sample cut from an MP4 or MOV
+  file whose video opens each group of pictures with pictures shown before the keyframe could start a
+  few hundredths of a second above zero. ffmpeg counts a file's times from its first picture, so the
+  trial cut such a sample one to three pictures late on both sides, the counts came up short and the
+  file fell back to the slower one-sample-at-a-time method, with a warning. The cut now allows for where
+  the sample's own times begin.
+
+### Upgrade notes
+- With the queue order "In the order added", the app now reads the header of every waiting file in the
+  background, as it already did in the other order: light disk reads, no decoding, twenty files a pass.
+- At its first start this version gives every stored Issues entry a side: an error when its job failed,
+  a warning when its job ended another way. Where the job is no longer in the history, a bitrate
+  ceiling and a sampling fallback are warnings and every other kind is an error.
+- The answers of `/api/issues` and the redacted Issues export carry `severity` for each entry, and
+  `/api/status` carries `issue_counts` beside the total `issues`.
+- A file an earlier version kept as "no setting that meets the quality target would save" may have lost
+  a setting to a full video memory. Its details then list an encoder error for that setting. Queue such
+  a file again (with "Include files that were already analyzed") to have it measured.
+
+### Added
+- `Database.issue_counts`, `Database.issues_of_failed_job` and the column `issues.severity`;
+  `issues.SEVERITIES`; the kind `gpu_memory` ("Out of video memory") and its History reason.
+- `Manager.wait_for_other_work`: waits until another running file leaves a step that uses the card
+  (search, encode, verification), at most two hours, and ends at once on Cancel or a stop. A file that
+  is itself waiting there is not waited for, so two searching files cannot hold each other up.
+- `tools.out_of_video_memory` names the encoder's and the driver's "out of memory"; the host's "Cannot
+  allocate memory" is not meant.
+- `detail.video_memory` on a job: how often a trial found the card full and how long it waited.
+
+### Changed
+- `quality.run_trial` asks the job (`state["on_memory"]`) before it runs a trial again after an
+  out-of-video-memory error, at most `quality.MEMORY_RETRIES` times. Such an error is never answered
+  with the change of sample method or with a recount of the samples: the samples are not at fault.
+- A saving verdict (`Pipeline._kept_for_saving`) fails the job with the issue `gpu_memory` while an
+  encoder configuration of the same search went unmeasured for lack of video memory.
+- A `quality.Sample` records where its excerpt's times begin (`shift`, read by `quality.starts_at`), and
+  every trial filter cuts at `Sample.cut_at`.
+- The worker's estimate pass runs in both queue orders; only the order "savings" ranks by the figure.
+- The Queue order setting reads "Biggest possible savings first".
+- A waiting file whose header could not be read shows no figure in the Rundown.
+- A warning of a job that fails later is listed as an error; a warning the app had dealt with is listed
+  as a warning when its job ends as a kept original, and as an error when it fails.
+
+### Fixed
+- Samples whose excerpt starts above zero were cut one to three pictures late in every trial.
+- A setting that ran out of video memory in a sample trial was dropped for the file, and the file could
+  be kept as "no saving" on the settings that were left.
+
 ## [0.17.1] - 2026-12-30
 
 ### Highlights

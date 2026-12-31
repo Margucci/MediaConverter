@@ -117,6 +117,7 @@ CREATE TABLE IF NOT EXISTS issues (      -- files whose result points at somethi
     job INTEGER,                         -- the job that found it
     version TEXT NOT NULL DEFAULT '',
     created REAL NOT NULL,
+    severity TEXT,                       -- 'error': the job failed with it; 'warning': the job went on and finished
     dismissed REAL,                      -- when someone dismissed it
     resolved REAL,                       -- when a later run of the file passed
     UNIQUE(path, kind)
@@ -197,6 +198,15 @@ class Database:
             self._conn.execute("ALTER TABLE jobs ADD COLUMN reason TEXT")
             self._conn.execute("ALTER TABLE jobs ADD COLUMN warned TEXT")
         self._conn.execute("CREATE INDEX IF NOT EXISTS jobs_reason ON jobs(reason)")
+        if "severity" not in {r["name"] for r in self._conn.execute("PRAGMA table_info(issues)")}:   # 0.18.0: errors and warnings
+            self._conn.execute("ALTER TABLE issues ADD COLUMN severity TEXT")
+        # An entry from before 0.18.0 takes the side of its job: an error when that job failed, a warning when it
+        # went on. Where the job is no longer in the history, the kinds that only a failure lists are errors.
+        self._conn.execute(
+            "UPDATE issues SET severity = CASE "
+            "WHEN (SELECT status FROM jobs WHERE jobs.id = issues.job) = 'failed' THEN 'error' "
+            "WHEN (SELECT status FROM jobs WHERE jobs.id = issues.job) IS NOT NULL THEN 'warning' "
+            "WHEN kind IN ('ceiling', 'sampling_fallback') THEN 'warning' ELSE 'error' END WHERE severity IS NULL")
         self._label_finished()
         # The list of the one-time subtitle mark tool of 0.15.0, which is gone since 0.15.1.
         self._conn.execute("DELETE FROM settings WHERE key='_submark'")
@@ -377,7 +387,7 @@ class Database:
                 (path, root, kind, json.dumps(options or {}), st.st_size, st.st_mtime, time.time()))
             return cur.lastrowid
 
-    # Waiting jobs in the order they will run. "savings" puts the biggest expected saving first;
+    # Waiting jobs in the order they will run. "savings" puts the biggest possible savings first;
     # files not looked at yet keep their place in line behind those that have an estimate.
     # The order waiting files are taken in, and shown in: the same text for both, or the Rundown would show one
     # order and the worker take another. A file somebody started goes first; then the files moved to the top
@@ -441,7 +451,7 @@ class Database:
         self._exec("UPDATE jobs SET facts=NULL, estimate=NULL WHERE status='queued'")
 
     def set_estimates(self, estimates: dict[int, int]) -> None:
-        """Expected saving in bytes per job id, written in one transaction."""
+        """Possible savings in bytes per job id, written in one transaction."""
         with self._lock:
             self._conn.execute("BEGIN")
             try:
@@ -546,12 +556,13 @@ class Database:
         self._exec(f"UPDATE jobs SET status='queued', progress=0, message='' WHERE status IN ({','.join('?' * len(ACTIVE))})", ACTIVE)
 
     # issues ---------------------------------------------------------------
-    def add_issue(self, path: str, kind: str, message: str, data: dict | None = None, job: int | None = None, version: str = "") -> None:
+    def add_issue(self, path: str, kind: str, message: str, data: dict | None = None, job: int | None = None, version: str = "",
+                  severity: str = "error") -> None:
         """Record an issue for a file. One entry per file and kind: a repeat replaces it and shows it again."""
-        self._exec("INSERT INTO issues(path, kind, message, data, job, version, created) VALUES(?,?,?,?,?,?,?) "
+        self._exec("INSERT INTO issues(path, kind, message, data, job, version, created, severity) VALUES(?,?,?,?,?,?,?,?) "
                    "ON CONFLICT(path, kind) DO UPDATE SET message=excluded.message, data=excluded.data, job=excluded.job, "
-                   "version=excluded.version, created=excluded.created, dismissed=NULL, resolved=NULL",
-                   (path, kind, message, json.dumps(data or {}), job, version, time.time()))
+                   "version=excluded.version, created=excluded.created, severity=excluded.severity, dismissed=NULL, resolved=NULL",
+                   (path, kind, message, json.dumps(data or {}), job, version, time.time(), severity))
 
     def issues(self, open_only: bool = True) -> list[dict]:
         sql = "SELECT * FROM issues" + (" WHERE dismissed IS NULL AND resolved IS NULL" if open_only else "") + " ORDER BY created DESC, id DESC"
@@ -562,6 +573,21 @@ class Database:
 
     def issue_count(self) -> int:
         return self._exec("SELECT COUNT(*) FROM issues WHERE dismissed IS NULL AND resolved IS NULL").fetchone()[0]
+
+    def issue_counts(self) -> dict:
+        """Open entries by severity: {"error": n, "warning": n}."""
+        counts = {"error": 0, "warning": 0}
+        for severity, n in self._exec("SELECT severity, COUNT(*) FROM issues WHERE dismissed IS NULL AND resolved IS NULL GROUP BY severity"):
+            counts["warning" if severity == "warning" else "error"] += n
+        return counts
+
+    def issues_of_failed_job(self, job_id: int) -> None:
+        """The job failed: the open entries it had listed as warnings are errors from now on.
+
+        An entry's severity says what became of its job, as History shows it, so a warning of a job that
+        failed later does not stay among the warnings of jobs that finished.
+        """
+        self._exec("UPDATE issues SET severity='error' WHERE job=? AND severity='warning' AND dismissed IS NULL AND resolved IS NULL", (job_id,))
 
     def dismiss_issues(self, ids: list[int] | None = None) -> int:
         """Dismiss the given entries, or every open one."""

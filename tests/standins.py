@@ -251,3 +251,17 @@ def joined_recording(path, seconds=24, join=True):
                     "-video_track_timescale", "15360", str(path)], check=True)
     os.remove(whole)
     return round((back_to - min(pts for pts, _ in rows)) / 15360, 3) if join else None
+
+
+def open_groups_at_sixty(path, seconds=20):
+    """A 60 fps HEVC file in MP4 whose keyframes, one a second, are each followed by pictures shown before them.
+
+    Three pictures stored after every keyframe are shown before it (an open group of pictures), as cameras
+    and screen recorders write them. A stream copy that is asked to start one to three pictures before a
+    keyframe's own time opens with that keyframe, and the excerpt then states a start time a few pictures above
+    zero. Returns the times of those keyframes.
+    """
+    subprocess.run([FFMPEG, "-v", "error", "-y", "-f", "lavfi", "-i", f"testsrc2=s=320x180:r=60:d={seconds}", "-pix_fmt", "yuv420p",
+                    "-c:v", "libx265", "-preset", "ultrafast", "-x265-params", "log-level=error:open-gop=1:keyint=60:min-keyint=30:scenecut=0:bframes=3",
+                    "-tag:v", "hvc1", str(path)], check=True)
+    return [float(second) for second in range(1, seconds)]

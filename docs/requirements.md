@@ -246,6 +246,14 @@ Decided after a run in which the encoder was idle for a third of the time while 
 - A file whose own picture times step backwards is kept with the reason and is not listed under Issues;
   the app does not try to repair its times (0.17.1, the owner's choice between keeping, repairing and
   leaving the failure as it was).
+- The Rundown shows each waiting file's saving figure in both queue orders, worded "possible savings":
+  "expected saving" read as too definite (0.18.0, the owner's wish).
+- The job number is shown near the top of the file details and as the first column of History and of
+  Issues, so that an entry of a redacted export can be named and found by it (0.18.0, the owner's wish).
+- The Issues page has two sections, errors and warnings, as History tells the two apart (0.18.0, the
+  owner's wish). The developer's reading, open to change: an entry is an error when its job failed and a
+  warning when its job went on and finished; the tab shows a red number for errors and a yellow one for
+  warnings; History keeps its "#" column, the place in the list, beside the new job number.
 - The player has a volume control (0.17.0, the owner's wish).
 - A kept original can be played from its details, like a converted file (0.17.0, the owner's wish).
 - The warning "Frame count or rate mismatch" is left out where the pictures a file hides itself explain

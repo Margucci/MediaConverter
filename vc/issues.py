@@ -5,6 +5,11 @@ example an encoder that stopped answering to the quality level, or a header that
 with what the file decodes to. A damaged file, or a file that simply could not be made
 smaller, does not belong here: nothing in the program is wrong in those cases.
 
+Every entry is an error or a warning (SEVERITIES), by what became of its job, as History shows it:
+an error when the job failed, a warning when the job went on and finished. A warning of a job that
+fails later becomes an error (Database.issues_of_failed_job). The page lists the two apart and the
+tab counts them apart.
+
 A warning the app has already dealt with (it used the decoded frame count instead of the header's,
 or a stalled step ran through on its second try) stays on the job when that job finishes; see HANDLED.
 
@@ -21,6 +26,7 @@ KINDS: dict[str, str] = {
     "bitrate_mismatch": "Bitrate mismatch",
     "frame_mismatch": "Frame count or rate mismatch",
     "encoder_error": "Encoder error",
+    "gpu_memory": "Out of video memory",
     "tool_error": "A tool failed",
     "stall": "A step stalled",
     "sampling_fallback": "Sampling method fell back",
@@ -38,12 +44,21 @@ JOB_ONLY = ("track_converted", "track_dropped")
 ADVICE = "This needs a change to the program. Export this list from the Issues page and take it back to Claude."
 
 
-def record(db, job: dict, kind: str, message: str, data: dict | None = None) -> None:
-    """Add or refresh an entry. Never raises: the list must not change a job's result."""
+SEVERITIES = {"error": "Errors", "warning": "Warnings"}   # in the order the page shows them
+
+
+def record(db, job: dict, kind: str, message: str, data: dict | None = None, severity: str = "error") -> None:
+    """Add or refresh an entry. Never raises: the list must not change a job's result.
+
+    `severity` says what became of the job: "error" when it failed, "warning" when it went on and
+    finished. It is what History shows in red and in yellow, and the page lists the two apart.
+    """
     if kind not in KINDS:
         raise KeyError(kind)
+    if severity not in SEVERITIES:
+        raise KeyError(severity)
     try:
-        db.add_issue(job["path"], kind, message, {**(data or {}), "job_kind": job.get("kind", "convert")}, job.get("id"), __version__)
+        db.add_issue(job["path"], kind, message, {**(data or {}), "job_kind": job.get("kind", "convert")}, job.get("id"), __version__, severity)
     except Exception:
         from .log import log
         log.exception("Job %s: the issue could not be recorded", job.get("id"))
@@ -62,6 +77,7 @@ def listing(db, redacted: bool = False) -> list[dict]:
     for row in db.issues():
         path = row["path"]
         entry = {"id": row["id"], "kind": row["kind"], "label": KINDS.get(row["kind"], row["kind"]), "message": row["message"],
+                 "severity": "warning" if row.get("severity") == "warning" else "error",
                  "data": row["data"], "job": row["job"], "version": row["version"], "created": row["created"], "path": path}
         if hide:
             scope = hide.scope([path])

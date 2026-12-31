@@ -22,6 +22,7 @@ VERIFY_QUEUE = 5
 
 # Settings that decide whether a waiting file would be skipped outright. A change makes the queue look again.
 ESTIMATE_BASIS = ("codec", "skip_same_codec")
+OTHER_WORK_WAIT = 2 * 3600.0   # seconds a trial that ran out of video memory waits for another file's step to end
 
 
 def look(job: dict, settings: dict) -> dict:
@@ -63,6 +64,7 @@ class Manager:
         # Where each running job is: "search" (analysis and the sample search), "encode_wait", "encode",
         # "verify_wait" or "verify". A job is in "search" until it asks for the encoder.
         self._stage: dict[int, str] = {}
+        self._memory_waits: set[int] = set()   # jobs whose sample trial waits for video memory (wait_for_other_work)
         self._encode_line: list[int] = []               # jobs waiting for the encoder, first in line first
         self._verify_line: list[int] = []               # finished encodes waiting to be verified
         self._thread: threading.Thread | None = None
@@ -317,21 +319,55 @@ class Manager:
 
         return self._wait_turn(job_id, cancel, self._verify_line, ready, waiting)
 
+    def wait_for_other_work(self, job_id: int, cancel: threading.Event, limit: float = OTHER_WORK_WAIT) -> float | None:
+        """Block until a step of another file that was running when this was called has ended. Returns the seconds waited.
+
+        For a sample trial that ran out of video memory: the files that search, encode or are verified beside it
+        hold the rest of the card, and one of them leaving its step frees some. None when no other file is at
+        such a step (waiting would free nothing) or when `limit` seconds pass without one ending.
+
+        A file that is itself waiting here holds nothing on the card: its trial has ended. It is not waited
+        for, or two searching files would wait on each other until the limit. When such files are all there
+        is beside this one, the answer is 0.0: the card is as free as it gets, so the trial runs again at once.
+        """
+        busy = ("search", "encode", "verify")
+        with self._lock:
+            beside = {other: self._stage.get(other, "search") for other in self._running if other != job_id}
+            beside = {other: stage for other, stage in beside.items() if stage in busy}
+            idle = [other for other in beside if other in self._memory_waits]
+            beside = {other: stage for other, stage in beside.items() if other not in idle}
+            if not beside:
+                return 0.0 if idle else None
+            self._memory_waits.add(job_id)
+        started = time.time()
+        try:
+            while time.time() - started < limit:
+                if cancel.is_set() or self._stop.is_set():
+                    raise Cancelled()
+                with self._lock:
+                    if any(other not in self._running or self._stage.get(other, "search") != stage for other, stage in beside.items()):
+                        return time.time() - started
+                time.sleep(0.5)
+            return None
+        finally:
+            with self._lock:
+                self._memory_waits.discard(job_id)
+
     def leave_verify(self, job_id: int) -> None:
         """Verification is over. The job either ends or goes back for the encoder (a retry)."""
         with self._lock:
             self._stage[job_id] = "finish"
 
     def _estimate_loop(self) -> None:
-        """Keeps an expected saving on every waiting file while the queue is ordered by it."""
+        """Keeps the possible savings on every waiting file, in either queue order.
+
+        The Rundown shows the figure whichever way the queue is ordered; only the order "savings" ranks by it
+        (Database.QUEUE_ORDER). Each waiting file's header is read once for it, twenty files a pass.
+        """
         outcomes_seen, basis = None, None
         while not self._stop.is_set():
             try:
                 settings = self.db.settings()
-                if settings["queue_order"] != "savings":
-                    outcomes_seen = None
-                    self._stop.wait(3.0)
-                    continue
                 now = tuple(settings[k] for k in ESTIMATE_BASIS)
                 if basis not in (None, now):
                     self.db.forget_estimates()

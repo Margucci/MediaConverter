@@ -44,6 +44,7 @@ CATEGORIES = (  # first match wins
     ("skipped", "Matroska file", "Cannot be written to Matroska"),
     ("skipped", "not smaller than the source", "Output not smaller than the source"),
     ("failed", "Source file no longer exists", "Source file gone"),
+    ("failed", "the video memory was full", "Out of video memory"),
     ("failed", "Verification failed", "Verification failed"),
     ("failed", "quality target", "Quality target not reached"),
     ("failed", "no working", "No working encoder"),

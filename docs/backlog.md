@@ -9,6 +9,14 @@ Nothing is queued. New requests go here with the date; nothing is built until th
 
 ## Next data to collect
 
+From 0.18.0, on the owner's server:
+- Whether a log still holds "out of memory" from a sample trial, how often a trial waited
+  (`detail.video_memory`) and for how long, and whether any file fails as "Out of video memory".
+- Whether 60 fps HEVC files still fall back to the one-sample method ("Sampling method fell back"), and
+  the sample counts in their details if they do.
+- How long the header read of the whole queue takes in the order added.
+- The Issues page on real entries: that the stored entries took the right side at the first start.
+
 From 0.17.1, on the owner's server:
 - Portrait clips converted with this version: the quality level they end on and the saving, against the
   portrait clips of earlier versions (which were scored with the 4K model), and how many are now kept

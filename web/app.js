@@ -242,10 +242,14 @@ function renderHeader() {
   });
   // Development mode (Settings > System) shows the Test bench tab. Off, the tab is hidden; tests and their results are kept.
   document.querySelector('.nav a[data-view="tests"]').hidden = !devMode();
-  const count = st && state.me && !gated() ? st.issues || 0 : 0;
-  const badge = $("#issue-count");
-  badge.hidden = !count;
-  badge.textContent = count ? ` (${count})` : "";
+  // Two counts beside the tab: errors in red, warnings in yellow. Each is left out when it is zero.
+  const counts = st && state.me && !gated() ? st.issue_counts || { error: st.issues || 0, warning: 0 } : { error: 0, warning: 0 };
+  for (const [id, n, what] of [["#issue-count", counts.error, "error"], ["#issue-warn-count", counts.warning, "warning"]]) {
+    const badge = $(id);
+    badge.hidden = !n;
+    badge.textContent = n ? ` (${n})` : "";
+    badge.title = n ? `${n} ${what}${n === 1 ? "" : "s"}` : "";
+  }
   document.body.classList.toggle("signed-out", gated());
   const account = $("#account");
   account.hidden = !state.me;
@@ -532,6 +536,7 @@ function jobTable(jobs, settings) {
   if (!jobs.length) return h("div", { class: "empty" }, "Nothing has finished yet.");
   const first = (state.pageAt.history || 0) * state.pageSize;   // the number is the place in the whole list, not on the page
   const rows = jobs.map((job, i) => h("tr", { class: "click", onclick: () => showJob(job.id) },
+    h("td", { class: "mono jobno", style: "font-size:13px" }, job.id),   // the number the log and the exports name this entry by
     h("td", { class: "mono", style: "font-size:13px" }, pad(first + i + 1)),
     h("td", { class: "name" }, job.kind === "test" ? h("span", { class: "tag" }, "Test") : job.kind === "check" ? h("span", { class: "tag" }, "Check") : null, base(job.path)),
     h("td", {}, conversion(job, settings)),
@@ -543,7 +548,7 @@ function jobTable(jobs, settings) {
       h("button", { need: "operator", class: "quiet small", onclick: guard((e) => { e.stopPropagation(); return api(`/jobs/${job.id}/retry`, "POST").then(refresh); }) }, "Retry"),
       h("button", { need: "operator", class: "quiet small", "aria-label": "Remove from history", onclick: guard((e) => { e.stopPropagation(); return api(`/jobs/${job.id}`, "DELETE").then(refresh); }) }, "Remove")))));
   return h("div", { class: "scroll" }, h("table", {},
-    h("thead", {}, h("tr", {}, ["#", "File", "Conversion", "Quality", "Size", "Status", "Finished", ""].map((t) => h("th", { scope: "col" }, t)))),
+    h("thead", {}, h("tr", {}, ["Job", "#", "File", "Conversion", "Quality", "Size", "Status", "Finished", ""].map((t) => h("th", { scope: "col" }, t)))),
     h("tbody", {}, rows)));
 }
 // When a History entry ended, on the row itself: the date and the time of day, so no entry has to be opened for it.
@@ -589,8 +594,10 @@ function rundownTable(jobs, st) {
       h("td", { class: "name" }, job.kind === "test" ? h("span", { class: "tag" }, "Test") : job.kind === "check" ? h("span", { class: "tag", title: conversion(job, settings) }, "Check") : null, name),
       h("td", { class: "msg folder" }, folderOf(job.path)),
       h("td", { class: "mono", style: "font-size:13px;white-space:nowrap" }, bytes(job.source_size),
-        job.estimate !== null && job.estimate !== undefined && settings.queue_order === "savings"
-          ? h("div", { class: "msg" }, job.facts && job.facts.skip ? "likely left untouched" : `expected saving ${bytes(job.estimate)}`) : null),
+        // What similar earlier files saved, applied to this file's size: a rough figure, shown in either queue order.
+        // A file whose header could not be read has no figure: its own job says what is wrong when its turn comes.
+        job.estimate !== null && job.estimate !== undefined && !(job.facts && job.facts.error)
+          ? h("div", { class: "msg estimate" }, job.facts && job.facts.skip ? "likely left untouched" : `possible savings ${bytes(job.estimate)}`) : null),
       h("td", {}, started ? h("span", { class: "st run" }, "▶ Starts next") : h("span", { class: "st wait" }, settings.paused ? "‖ Paused" : "○ Waiting")),
       h("td", {},
         h("div", { class: "actions wide rowacts" }, start("small"),
@@ -1066,7 +1073,9 @@ const showJob = guard(async (id) => {
   // When the entry was added, started and finished, with the date: on top, so the record's time is seen without opening a fold.
   const times = [["Added", job.created], ["Started", job.started], ["Finished", job.finished]].filter(([, at]) => at);
   const parts = [head, h("div", { class: "msg" }, job.path),
-    times.length ? h("div", { class: "msg mono", id: "job-times", style: "margin-top:4px;font-size:13px" }, times.map(([name, at]) => `${name} ${day(at)}`).join(" · ")) : null,
+    // The job number first: the log and the exports name an entry by it, so it can be told apart without its file name.
+    h("div", { class: "msg mono", id: "job-times", style: "margin-top:4px;font-size:13px" }, h("b", { id: "job-number" }, `Job ${job.id}`),
+      times.map(([name, at]) => ` · ${name} ${day(at)}`).join("")),
     h("div", { style: "margin-top:8px" }, statusCell(job), " ", finishedBadly ? null : h("span", { class: "msg" }, job.message)), warningBox(d)].filter(Boolean);
   const tm = d.timing || {}, res = d.result;
   if (res) {
@@ -1240,14 +1249,29 @@ function viewIssues() {
   const list = state.issues.issues;
   const reload = async () => { state.issues = await api("/issues"); await refresh(); render(); };
   const when = (ts) => new Date(ts * 1000).toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
-  const rows = list.map((x) => h("tr", {},
+  const row = (x) => h("tr", {},
+    h("td", { class: "mono jobno", style: "font-size:13px" }, x.job || "–"),   // the number the log and the exports name this entry by
     h("td", { class: "name" }, base(x.path), h("div", { class: "msg mono", style: "font-size:12px" }, x.path)),
     h("td", {}, h("span", { class: "tag" }, x.label)),
     h("td", { style: "max-width:520px" }, x.message),
     h("td", { class: "mono", style: "font-size:13px;white-space:nowrap" }, when(x.created), h("div", { class: "msg" }, `version ${x.version}`)),
     h("td", {}, h("div", { class: "actions" },
       x.job ? h("button", { class: "quiet small", onclick: () => showJob(x.job) }, "Details") : null,
-      h("button", { need: "operator", class: "quiet small", onclick: guard(async () => { await api("/issues/dismiss", "POST", { ids: [x.id] }); await reload(); }) }, "Dismiss")))));
+      h("button", { need: "operator", class: "quiet small", onclick: guard(async () => { await api("/issues/dismiss", "POST", { ids: [x.id] }); await reload(); }) }, "Dismiss"))));
+  // Two lists, as History shows a result in red or in yellow: errors (the job failed with it) first, then warnings (the job went on).
+  const part = (severity, title, cls, note, none) => {
+    const mine = list.filter((x) => x.severity === severity);
+    return h("div", { class: `issuepart ${severity}`, id: `issues-${severity}` },
+      h("div", { class: "between", style: "padding:10px 12px 4px" },
+        h("span", {}, h("span", { class: `st ${cls}` }, `${severity === "error" ? "✗" : "▲"} ${title} · ${mine.length}`), " ", h("span", { class: "msg" }, note)),
+        mine.length ? h("button", { need: "operator", class: "quiet small", onclick: guard(async () => {
+          if (!confirm(`Dismiss all ${mine.length} ${title.toLowerCase()}? They leave this list; the jobs and the log keep their records.`)) return;
+          await api("/issues/dismiss", "POST", { ids: mine.map((x) => x.id) }); await reload();
+        }) }, `Dismiss these ${mine.length}`) : null),
+      mine.length ? h("div", { class: "scroll" }, h("table", { style: "min-width:880px" },
+        h("thead", {}, h("tr", {}, ["Job", "File", "Kind", "What happened", "Found", ""].map((t) => h("th", { scope: "col" }, t)))),
+        h("tbody", {}, mine.map(row)))) : h("div", { class: "empty" }, none));
+  };
   return [h("section", { class: "panel block" },
     h("div", { class: "between" }, h("span", { class: "label" }, `Issues · ${list.length}`),
       h("div", { class: "actions" },
@@ -1257,10 +1281,9 @@ function viewIssues() {
           await api("/issues/dismiss", "POST", {}); await reload();
         }) }, "Dismiss all") : null)),
     h("div", { class: "msg issuesintro", style: "padding:0 12px 12px" }, "Files whose result points at something the program should handle better. To have them addressed, export the redacted list and take it back to Claude. ",
-      h("details", { class: "more" }, h("summary", {}, "More"), h("p", {}, "Listed are: an encoder that stopped answering to the quality level, a header that disagrees with what the file decodes to, an encoder or tool error, a stalled step, a whole-file quality miss. A file whose output name already belongs to another file is listed too: that one is yours to settle by renaming one of the two. A damaged file, or a file that simply could not be made smaller, is not listed. An entry leaves the list when it is dismissed or when a later run of the same file finishes."))),
-    list.length ? h("div", { class: "scroll" }, h("table", { style: "min-width:820px" },
-      h("thead", {}, h("tr", {}, ["File", "Kind", "What happened", "Found", ""].map((t) => h("th", { scope: "col" }, t)))),
-      h("tbody", {}, rows))) : h("div", { class: "empty" }, "Nothing is listed. No file has met a problem that needs a program change."))];
+      h("details", { class: "more" }, h("summary", {}, "More"), h("p", {}, "Listed are: an encoder that stopped answering to the quality level, a header that disagrees with what the file decodes to, an encoder or tool error, a stalled step, a whole-file quality miss. A file whose output name already belongs to another file is listed too: that one is yours to settle by renaming one of the two. A damaged file, or a file that simply could not be made smaller, is not listed. An entry is an error when its job failed and a warning when its job went on and finished. An entry leaves the list when it is dismissed or when a later run of the same file finishes."))),
+    part("error", "Errors", "bad", "the job failed", "No errors. No file has failed on something that needs a program change."),
+    part("warning", "Warnings", "skip", "the job went on and finished", "No warnings."))];
 }
 
 // ---------- library ----------
@@ -1743,7 +1766,7 @@ const SETTING_FIELDS = [
     ["source_check", "Health check before converting", "select", [["off", "Off"], ["quick", "Quick: read every packet"], ["thorough", "Thorough: decode everything on the CPU"]], "Runs before the quality search. A damaged file is handled as set under Sources with damaged data."],
     ["cpu_limit_pct", "Max CPU usage (%)", "cpu", null, "The share of the server's CPU threads that video work may use: decoding, encoding on the CPU, quality scoring and audio checks. The web pages are not limited. Whole cores are used with both their threads, split evenly over the processors, and a few of them are kept free of scoring so the encoder is not held up. If the container itself has a CPU limit (Docker's --cpus), remove it or set it no lower than this: work that uses up the container's limit stalls everything in it."],
     ["concurrency", "Files analyzed at once", "number", null, "How many files have their settings searched at the same time. Analysis runs ahead of the encoder: one file encodes and one is verified at a time, up to 5 analyzed files wait to encode and up to 5 encoded files wait to be verified. Encoding also waits when the output folder is short of space for the next file while others are still to be verified."],
-    ["queue_order", "Queue order", "select", [["added", "In the order added"], ["savings", "Biggest expected saving first"]], "Expected saving is the file's size times the share that similar earlier files saved (same codec, resolution, dynamic range and bitrate range). Before any file has finished, the largest files go first. Files the settings would leave untouched go last. It only ranks the queue; every file is still measured."],
+    ["queue_order", "Queue order", "select", [["added", "In the order added"], ["savings", "Biggest possible savings first"]], "Possible savings are the file's size times the share that similar earlier files saved (same codec, resolution, dynamic range and bitrate range). Before any file has finished, the largest files go first. Files the settings would leave untouched go last. It only ranks the queue; every file is still measured. The figure is shown in the Rundown in either order: it is a rough guide, not a promise."],
     ["audio_mode", "Audio", "select", [["copy", "Copy untouched"], ["auto", "Automatic: decide per file by saving"], ["lossless", "Repack PCM as FLAC (bit-exact)"], ["transparent", "Lossless tracks to high-bitrate Opus"]], "Automatic re-encodes a file's lossless tracks to high-bitrate Opus only when that saves at least the threshold, and copies them otherwise. Every re-encoded track is measured against the source (FLAC bit for bit; Opus by perceptual score, level and sync) and the original track is kept if it fails. Atmos, DTS:X and already-lossy tracks are always copied, and channel count, language, title and flags are kept."],
     ["audio_offer_pct", "Audio saving threshold (% of file)", "number", null, "Automatic applies the audio change at or above this saving. Copy mode only reports it in the job details."],
   ]],
