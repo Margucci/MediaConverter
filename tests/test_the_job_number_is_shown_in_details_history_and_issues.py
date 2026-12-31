@@ -48,14 +48,15 @@ def test_the_number_in_the_details_is_the_one_the_lists_and_the_export_carry(cli
 
 
 def test_history_has_the_job_number_as_its_first_column():
-    """What it tests: the History table's first heading is "Job" and each row's first cell is the entry's job number; the place in the list stays as the second column."""
+    """What it tests: the History table's first heading is "Job" and each row's first cell is the entry's job number; the place in the list ("#") is no longer a column, the job number stands in its place."""
     table = PAGE[PAGE.index("function jobTable(jobs, settings) {"):PAGE.index("const icon = (d) =>")]
     headings = re.search(r'h\("thead", \{\}, h\("tr", \{\}, (\[[^\]]*\])', table).group(1)
-    assert headings.startswith('["Job", "#", "File",')
+    assert headings.startswith('["Job", "File",') and '"#"' not in headings
     row = table[table.index("const rows = jobs.map("):table.index('return h("div", { class: "scroll" }')]
     cells = re.findall(r'h\("td", \{[^}]*\}, ([^\n]*)', row)
     assert cells[0].startswith("job.id)"), "the first cell of a row is the job number"
-    assert cells[1].startswith("pad(first + i + 1)"), "then the place in the whole list"
+    assert cells[1].startswith("job.kind ==="), "then the file"
+    assert "pad(first + i + 1)" not in table, "no place in the list beside it"
 
 
 def test_issues_has_the_job_number_as_its_first_column():

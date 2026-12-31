@@ -253,7 +253,21 @@ Decided after a run in which the encoder was idle for a third of the time while 
 - The Issues page has two sections, errors and warnings, as History tells the two apart (0.18.0, the
   owner's wish). The developer's reading, open to change: an entry is an error when its job failed and a
   warning when its job went on and finished; the tab shows a red number for errors and a yellow one for
-  warnings; History keeps its "#" column, the place in the list, beside the new job number.
+  warnings.
+- In History the job number stands in place of the "#" column, the place in the list (0.18.1, the
+  owner's wish; 0.18.0 showed both).
+- A page that was open while the app was updated says "Version X is installed" above every page, with a
+  Reload button; it does not load again by itself (0.18.1, the owner's choice among four ways).
+- The Rundown's heading says when the queue will be done, behind the count: "N in queue · Estimated #D,
+  #H, #M remaining · Done around <date>", with only the count coloured (0.18.1, the owner's wish and
+  wording). It is to be worked out from the information the app has gathered about each file, not from
+  a rate of files per hour (the owner's wish). The developer's reading, open to change: no figure while
+  the queue is paused or before five files have been worked on; the time of day is added to the date
+  when less than a day is left.
+- A source in which two neighbouring pictures carry one time is converted with the second moved by one
+  tick, instead of failing its frame times (0.18.1, approved by the owner). The developer's reading,
+  open to change: the option is used only on a second encode, after "frame times" alone has failed and
+  the place was found, and only for MP4 and MOV; no other file's encode is changed by it.
 - The player has a volume control (0.17.0, the owner's wish).
 - A kept original can be played from its details, like a converted file (0.17.0, the owner's wish).
 - The warning "Frame count or rate mismatch" is left out where the pictures a file hides itself explain

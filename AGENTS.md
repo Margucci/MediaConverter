@@ -76,7 +76,7 @@ updates weekly as pull requests; `tests/test_dependencies.py` checks the files s
 - CI (`.github/workflows/build.yml`) runs the tests and builds the image on pushes to `main` and
   `develop`, on version tags and on pull requests. Other branches build nothing. A pull request builds
   the image without publishing it. After the image of `main` is pushed, the job tags the commit with the
-  version (`v0.18.0`); the app's update notice announces a version only once that tag exists, so never
+  version (`v0.18.1`); the app's update notice announces a version only once that tag exists, so never
   make such a tag by hand before the image is out.
 
 Release checklist:
@@ -397,6 +397,19 @@ Release checklist:
   check failed (listing the packets reads a Matroska file whole), it excuses nothing when another check
   failed too, and no answer (None) or no place leaves the failure as it was. Do not widen it to "times
   differ, so the source must be odd".
+- **Two neighbouring pictures with one time get a second encode, and only that** (0.18.1, approved by the
+  owner). When "frame times" alone failed, no step back was found and the file is MP4 or MOV,
+  `pipeline.equal_times` looks for a picture that carries the very time of the picture stored before it.
+  If there is one, the same setting is encoded once more with `pipeline.RETIME` before `-i`, which moves
+  such a picture by one tick. `RETIME` goes on no other encode: it has run in software only, and an
+  input option on every file's encode needs the owner's word and a run on a GPU. A second failure, or no
+  attempt left, fails as before. An open page learns of an update from `version` in `/api/status`
+  (`reloadBar`); the page must never load again by itself.
+- **The queue's finish estimate is worked out in the background, from stored rows only** (`vc/eta.py`,
+  0.18.1). It reads every waiting row, so it runs in the worker's estimate loop at most once a minute
+  and the status hands out the stored figure; never work it out in a request. It measures nothing and
+  reads no file. A change to how it counts needs figures from the owner's log (the hourly line "Queue
+  finish estimate" against when the queue really ended), not a guess.
 - **A rule that goes by picture size asks `learn.resolution`, which treats a portrait picture as the same
   picture lying on its side.** Never compare a bare height or width with a size limit: a portrait
   1080x1920 was scored with the 4K quality model that way until 0.17.0, and compressed harder than the

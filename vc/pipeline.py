@@ -323,6 +323,50 @@ def backward_steps(path: str, v_index: int) -> list[float] | None:
     return [round(at - first, 3) for at in found]
 
 
+# Input option for a source in which two pictures stored next to each other carry one time: the second is moved by
+# one tick of the file's own clock (a 30,000th of a second in a common phone recording), so the decoder keeps trusting
+# the file's picture times. A picture that does not share its time with the one stored before it is not touched.
+# Not covered: three such pictures in a row, and equal times that are not next to each other in the file.
+RETIME = ["-bsf:v", "setts=pts=if(eq(PTS\\,PREV_INPTS)\\,PTS+1\\,PTS)"]
+
+
+def retimable(info: MediaInfo) -> bool:
+    """Whether equal picture times in this file mislead the decoder: MP4 and MOV. A Matroska file with the same times decodes as it should."""
+    return bool({"mp4", "mov"} & set((info.container or "").split(",")))
+
+
+def equal_times(path: str, v_index: int) -> list[float] | None:
+    """Where a picture carries the very time of the picture stored before it, in seconds from the first picture. None when unreadable.
+
+    Two pictures cannot be shown at one time, so this is a fault of the file. ffmpeg's decoder takes it as one:
+    from the first such place it stops trusting the file's picture times and goes by the decode times, to the
+    end of the file. In a variable frame rate MP4 those run about a picture behind, and every later picture of
+    the output is moved. `backward_steps` does not see it, since no time is lower than one before it. Pictures
+    the file hides itself are left out. Listed without decoding and, like `backward_steps`, only once a file's
+    frame times have failed.
+    """
+    try:
+        out = run([FFPROBE, "-v", "error", "-select_streams", str(v_index), "-show_entries", "packet=pts,pts_time,flags",
+                   "-of", "csv=p=0", path], timeout=600).stdout
+    except (ToolError, subprocess.TimeoutExpired, OSError):
+        return None
+    before, first, found = None, None, []
+    for line in out.splitlines():
+        parts = line.strip().split(",")
+        if len(parts) < 3 or "D" in parts[2]:
+            continue
+        try:
+            tick, at = int(parts[0]), float(parts[1])
+        except ValueError:
+            before = None   # a packet without a time: the next one has nothing to be compared with
+            continue
+        if before is not None and tick == before:
+            found.append(at)
+        before = tick
+        first = at if first is None else min(first, at)
+    return [round(at - first, 3) for at in found]
+
+
 def stepped_back(steps: list[float]) -> str:
     """The reason a file whose own picture times step back is kept, with the places."""
     places = ", ".join(health.clock(at) for at in steps[:STEPS_LISTED]) + (" and more" if len(steps) > STEPS_LISTED else "")
@@ -481,6 +525,7 @@ def source_facts(info: MediaInfo) -> dict:
 
 class Pipeline:
     _unmeasured: tuple | list = ()   # encoder configurations a search gave up for lack of video memory; none before a search
+    _retime = False   # True for the encode after equal picture times in the source misled the decoder
 
     def __init__(self, db, job: dict, settings: dict, cancel, stages=None):
         self.db = db
@@ -1584,6 +1629,18 @@ class Pipeline:
                     log.info("Job %d: the source's picture times step back at %d place(s), first at %s; the encode's frame times "
                              "could not match them", self.job["id"], len(steps), health.clock(steps[0]))
                     raise Skip(stepped_back(steps))
+                # Also a fault of the file, and one that can be put right: two pictures stored next to each other carry one
+                # time, and the decoder went by the decode times from there on. Encode once more with the second moved by a tick.
+                shared = equal_times(info.path, info.v_index) if retimable(info) and not self._retime else None
+                if shared:
+                    self.detail["equal_times"] = {"places": len(shared), "at": shared[:STEPS_LISTED], "moved": attempt < int(s["max_attempts"])}
+                    if attempt < int(s["max_attempts"]):
+                        self._retime = True
+                        entry["then"] = (f"The source has {len(shared)} place{'s' if len(shared) != 1 else ''} where two pictures carry one time "
+                                         f"(first at {health.clock(shared[0])}), which is why the pictures after it were moved. Encoding again at the "
+                                         "same setting with the second picture of each pair one tick later")
+                        log.info("Job %d: %s", self.job["id"], entry["then"])
+                        continue
             if structural:
                 raise Failed("Verification failed: " + "; ".join(f"{c['name']} ({c['detail']})" for c in structural),
                              issue="verification", data={"checks": structural})
@@ -2277,7 +2334,8 @@ class Pipeline:
         out_stats, src_stats = os.path.join(self.workdir, "encoded_packets.txt"), os.path.join(self.workdir, "source_packets.txt")
 
         def command(stats: bool, va) -> list[str]:
-            cmd = [*va.pre_input, "-i", info.path, "-map", f"0:{info.v_index}", "-map", "0:a?", "-map", "0:s?", "-map", "0:t?",
+            # RETIME only on the encode after one whose frame times failed on equal picture times in the source (see equal_times)
+            cmd = [*va.pre_input, *(RETIME if self._retime else []), "-i", info.path, "-map", f"0:{info.v_index}", "-map", "0:a?", "-map", "0:s?", "-map", "0:t?",
                    *[x for spec_ in info.excluded for x in ("-map", "-" + spec_)],  # tracks left out on the owner's choice
                    "-map_metadata", "0", "-map_chapters", "0", "-ignore_unknown"]
             if va.filters:

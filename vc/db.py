@@ -447,6 +447,27 @@ class Database:
         sql = f"SELECT * FROM jobs WHERE status='queued' AND facts IS {'NOT ' if looked_at else ''}NULL ORDER BY id LIMIT ?"
         return [self._job(r) for r in self._exec(sql, (limit,))]
 
+    # for the queue's finish estimate (vc/eta.py): narrow reads, nothing else is needed of these rows
+    def recent_outcomes(self, limit: int) -> list[dict]:
+        """The newest results of conversions: what kind of file each was and the seconds its steps took."""
+        return [dict(r) for r in self._exec(
+            "SELECT finished, status, width, height, hdr, bpp, source_size, search_seconds, encode_seconds, verify_seconds "
+            "FROM outcomes WHERE kind='convert' ORDER BY finished DESC, id DESC LIMIT ?", (limit,))]
+
+    def recent_spans(self, limit: int) -> list[tuple[float, float]]:
+        """When each of the newest finished conversions in History started and ended."""
+        return [(r["started"], r["finished"]) for r in self._exec(
+            "SELECT started, finished FROM jobs WHERE kind='convert' AND status IN ('done','skipped','failed') "
+            "AND started IS NOT NULL AND finished IS NOT NULL ORDER BY finished DESC LIMIT ?", (limit,))]
+
+    def waiting_sizes(self) -> list[tuple[int, str | None]]:
+        """Every waiting file's size and the facts of its header, as stored (JSON text or nothing)."""
+        return [(r["source_size"], r["facts"]) for r in self._exec("SELECT source_size, facts FROM jobs WHERE status='queued'")]
+
+    def running_sizes(self) -> list[tuple[int, str | None, float | None]]:
+        """The same for every file in work, with when it started."""
+        return [(r["source_size"], r["facts"], r["started"]) for r in self._exec(f"SELECT source_size, facts, started FROM jobs WHERE status IN ({','.join('?' * len(ACTIVE))})", ACTIVE)]
+
     def forget_estimates(self) -> None:
         self._exec("UPDATE jobs SET facts=NULL, estimate=NULL WHERE status='queued'")
 

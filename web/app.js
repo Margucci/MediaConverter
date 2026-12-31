@@ -534,10 +534,10 @@ function recentPanel() {
 // History's table. (The Queue page lists waiting files in its own table, rundownTable below.)
 function jobTable(jobs, settings) {
   if (!jobs.length) return h("div", { class: "empty" }, "Nothing has finished yet.");
-  const first = (state.pageAt.history || 0) * state.pageSize;   // the number is the place in the whole list, not on the page
-  const rows = jobs.map((job, i) => h("tr", { class: "click", onclick: () => showJob(job.id) },
-    h("td", { class: "mono jobno", style: "font-size:13px" }, job.id),   // the number the log and the exports name this entry by
-    h("td", { class: "mono", style: "font-size:13px" }, pad(first + i + 1)),
+  // The first column is the job number, the one the details, the Issues page, the log and the exports name an entry by.
+  // It stands where the place in the list stood until 0.18.0: one number for an entry, the same on every page.
+  const rows = jobs.map((job) => h("tr", { class: "click", onclick: () => showJob(job.id) },
+    h("td", { class: "mono jobno", style: "font-size:13px" }, job.id),
     h("td", { class: "name" }, job.kind === "test" ? h("span", { class: "tag" }, "Test") : job.kind === "check" ? h("span", { class: "tag" }, "Check") : null, base(job.path)),
     h("td", {}, conversion(job, settings)),
     h("td", { class: "mono", style: "font-size:13px" }, qualityText(job)),
@@ -548,7 +548,7 @@ function jobTable(jobs, settings) {
       h("button", { need: "operator", class: "quiet small", onclick: guard((e) => { e.stopPropagation(); return api(`/jobs/${job.id}/retry`, "POST").then(refresh); }) }, "Retry"),
       h("button", { need: "operator", class: "quiet small", "aria-label": "Remove from history", onclick: guard((e) => { e.stopPropagation(); return api(`/jobs/${job.id}`, "DELETE").then(refresh); }) }, "Remove")))));
   return h("div", { class: "scroll" }, h("table", {},
-    h("thead", {}, h("tr", {}, ["Job", "#", "File", "Conversion", "Quality", "Size", "Status", "Finished", ""].map((t) => h("th", { scope: "col" }, t)))),
+    h("thead", {}, h("tr", {}, ["Job", "File", "Conversion", "Quality", "Size", "Status", "Finished", ""].map((t) => h("th", { scope: "col" }, t)))),
     h("tbody", {}, rows)));
 }
 // When a History entry ended, on the row itself: the date and the time of day, so no entry has to be opened for it.
@@ -683,6 +683,26 @@ function updateNotices(st) {
   return out;
 }
 
+// When the queue will be done, behind the count in the Rundown's heading: "· Estimated 3D, 4H, 12M remaining · Done around Mar 9".
+// The app works the figure out from the files that have finished and what it has stored about each waiting file
+// (vc/eta.py). None while the queue is paused or too few files have finished. Only the count before it is coloured.
+function finishParts(seconds) {
+  const minutes = Math.max(1, Math.round(seconds / 60));
+  const d = Math.floor(minutes / 1440), hrs = Math.floor((minutes % 1440) / 60), m = minutes % 60;
+  return [d ? `${d.toLocaleString()}D` : "", d || hrs ? `${hrs}H` : "", `${m}M`].filter(Boolean).join(", ");
+}
+function queueFinish(st) {
+  const f = st.finish;
+  if (!f || st.settings.paused) return null;
+  const done = f.at + f.seconds, left = done - (st.time || Date.now() / 1000);
+  if (left < 30) return null;   // the last file is about to end: no figure is better than "0M"
+  const day = new Date(done * 1000);
+  // within a day the hour says more than the date
+  const around = left < 86400 ? day.toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }) : day.toLocaleDateString([], { month: "short", day: "numeric" });
+  return h("span", { class: "msg queuefinish", id: "rundown-finish", title: "A rough figure, from how long finished files of the same kind took. It follows the queue as files finish." },
+    ` · Estimated ${finishParts(left)} remaining · Done around ${around}`);
+}
+
 function viewQueue() {
   const st = state.status;
   if (!st) return [h("div", { class: "panel empty" }, "Connecting…")];
@@ -707,7 +727,8 @@ function viewQueue() {
       h("div", { class: "between" },
         // The count stands beside the name, in the style of the header's "3 in work", so it shows while the panel is closed.
         h("span", { class: "foldtitle" }, queueFoldHead("rundown", "Rundown"),
-          h("span", { class: "onair" + (waiting ? " live" : ""), id: "rundown-title" }, `${waiting.toLocaleString()} in queue`)),
+          h("span", { class: "onair" + (waiting ? " live" : ""), id: "rundown-title" }, `${waiting.toLocaleString()} in queue`),
+          waiting ? queueFinish(st) : null),
         h("div", { class: "actions" },
           h("button", { need: "operator", class: st.settings.paused ? "solid" : "quiet", onclick: guard(() => { const to = !st.settings.paused; return drawnAhead((now) => { now.settings.paused = to; }, api("/settings", "PUT", { paused: to })); }) }, st.settings.paused ? "Resume queue" : "Pause queue"),
           h("button", { need: "operator", class: "quiet", onclick: guard(() => api("/jobs/clear?which=queued", "POST").then(refresh)) }, "Clear waiting"),
@@ -3656,6 +3677,20 @@ function drawnAhead(change, request) {
   if (state.status) { change(state.status); render(); }
   return request.then(refresh, (e) => { refresh(); throw e; });
 }
+// The version this page belongs to: the app writes it into the address of this script ("app.js?v=…").
+const PAGE_VERSION = (() => { try { return new URL(document.currentScript.src).searchParams.get("v") || ""; } catch (e) { return ""; } })();
+// After the app was updated, a tab that was open before goes on running the page of the version before: new columns
+// and fixes are missing until it is loaded again. The tab says so, above every page, and loads again at a click:
+// never by itself, since something may be typed or open.
+function reloadBar(st) {
+  const running = st && st.version, bar = $("#reload-bar");
+  if (!running || !PAGE_VERSION || running === PAGE_VERSION) { if (bar) bar.remove(); return; }
+  if (bar) return;
+  $("#main").before(h("div", { class: "st notice update", role: "status", id: "reload-bar" },
+    h("b", {}, `Version ${running} is installed. `), h("span", { class: "plaintext" }, `This page is still the one of version ${PAGE_VERSION}. `),
+    h("button", { type: "button", class: "small", id: "reload-now", onclick: () => location.reload() }, "Reload")));
+}
+
 // One refresh asks for everything the open page shows at the same time, so it takes one round trip however many
 // requests it makes: through a tunnel each request costs its own delay, and one after another they added up.
 async function refreshOnce() {
@@ -3673,6 +3708,7 @@ async function refreshOnce() {
     if (view === "tests") asked.push(api("/tests").then((found) => { state.tests = found; }));
     if (state.view === "library" && state.libraryView !== "watched" && state.browse && state.browse.root && Date.now() - (state.browseAt || 0) >= BROWSE_EVERY) asked.push(refreshBrowse());
     await Promise.all(asked);
+    reloadBar(state.status);
     if (state.view === "issues" && state.issues && state.issues.issues.length !== state.status.issues) { state.issues = await api("/issues"); render(); }
     if (state.view === "stats") {
       if (Date.now() - state.statsAt > 15000) loadStats();   // slow-moving figures: every 15 seconds is enough
