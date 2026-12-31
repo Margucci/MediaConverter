@@ -15,6 +15,12 @@ From 0.18.1, on the owner's server:
 - How many files need that second encode. If they are many, finding the place before the first encode
   would save an encode each; it costs a packet listing of every MP4 and MOV file.
 - The bar "Version X is installed" at the update after this one.
+- The queue's finish estimate against what happens: the hourly log line "Queue finish estimate" (files
+  waiting, hours of work, steps at once, hours until done) held against when those files really ended.
+  The estimate has run on made-up rows only. Known limits to look at: the newest finished files may be
+  kept more or less often than the files still waiting (the order by possible savings converts the most
+  rewarding files first), a file skipped for a reason its header does not show is counted as work, and
+  pauses are not foreseen.
 
 From 0.18.0, on the owner's server:
 - Whether a log still holds "out of memory" from a sample trial, how often a trial waited

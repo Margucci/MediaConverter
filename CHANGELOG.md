@@ -6,6 +6,13 @@ The version number lives in the `VERSION` file and is shown in the web UI under 
 ## [0.18.1] - 2026-12-31
 
 ### Highlights
+- **The Rundown says when the queue will be done.** Behind the count its heading reads, for example,
+  "1,250 in queue · Estimated 3D, 4H, 12M remaining · Done around Mar 9". The figure is worked out from
+  what the app has stored: for every waiting file the facts of its header and its size, and for every
+  finished file how long its search, its encode and its verification took. Each waiting file is counted
+  by how long finished files of its kind took, not by a rate of files per hour. It is a rough figure
+  that follows the queue as files finish; there is none while the queue is paused or before five files
+  have been worked on.
 - **A file in which two pictures carry the same time is converted.** A recording can store two pictures
   next to each other with one picture time. ffmpeg's decoder takes that as a fault and goes by the
   decode times from there to the end of the file, which in a variable frame rate MP4 or MOV moves every
@@ -25,7 +32,10 @@ The version number lives in the `VERSION` file and is shown in the web UI under 
 - A file that failed with "Verification failed: frame times" alone on an earlier version can be retried.
   Its first encode fails that check again; the second is the one with the moved picture. The second
   encode counts as one of the "Attempts per file".
-- `/api/status` carries `version`.
+- `/api/status` carries `version` and `finish` (the seconds until the queue is done and when that figure
+  was made, or nothing).
+- The log holds a line "Queue finish estimate" once an hour, so the figure can be held against what
+  happened.
 
 ### Added
 - `pipeline.equal_times` lists where a picture carries the very time of the picture stored before it
@@ -33,6 +43,12 @@ The version number lives in the `VERSION` file and is shown in the web UI under 
   `pipeline.RETIME` is the input option of the second encode. `detail.equal_times` on a job: the number
   of places, the first of them, and whether an encode with the moved pictures followed.
 - `reloadBar` on the page and `PAGE_VERSION`, read from the address of the page's script.
+- `vc/eta.py`: the queue's finish estimate. A file's work is the pixels it holds (bytes x 8 over bits per
+  pixel); finished files give the seconds of work per million pixels by size class and SDR or HDR; the
+  sum over the waiting files is divided by how many steps ran at once on the newest finished jobs, and
+  stretched by a daily schedule. `Database.recent_outcomes`, `recent_spans`, `waiting_sizes` and
+  `running_sizes` read what it needs; `Manager._finish_estimate` works it out at most once a minute in
+  the background loop that keeps the possible savings, and `Manager.queue_finish` hands it to the status.
 
 ### Changed
 - `jobTable` (History) draws eight columns: the place in the list is no longer one of them.

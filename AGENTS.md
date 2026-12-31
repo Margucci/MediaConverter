@@ -405,6 +405,11 @@ Release checklist:
   input option on every file's encode needs the owner's word and a run on a GPU. A second failure, or no
   attempt left, fails as before. An open page learns of an update from `version` in `/api/status`
   (`reloadBar`); the page must never load again by itself.
+- **The queue's finish estimate is worked out in the background, from stored rows only** (`vc/eta.py`,
+  0.18.1). It reads every waiting row, so it runs in the worker's estimate loop at most once a minute
+  and the status hands out the stored figure; never work it out in a request. It measures nothing and
+  reads no file. A change to how it counts needs figures from the owner's log (the hourly line "Queue
+  finish estimate" against when the queue really ended), not a guess.
 - **A rule that goes by picture size asks `learn.resolution`, which treats a portrait picture as the same
   picture lying on its side.** Never compare a bare height or width with a size limit: a portrait
   1080x1920 was scored with the 4K quality model that way until 0.17.0, and compressed harder than the

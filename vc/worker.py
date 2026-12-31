@@ -6,7 +6,7 @@ import os
 import threading
 import time
 
-from . import appbackup, catalog, config, learn, locations, recheck, scanner, storage, update
+from . import appbackup, catalog, config, eta, learn, locations, recheck, scanner, storage, update
 from .log import log
 from .pipeline import Failed, HealthCheck, Pipeline, Skip, check_supported, purge_leftovers
 from .probe import probe
@@ -23,6 +23,7 @@ VERIFY_QUEUE = 5
 # Settings that decide whether a waiting file would be skipped outright. A change makes the queue look again.
 ESTIMATE_BASIS = ("codec", "skip_same_codec")
 OTHER_WORK_WAIT = 2 * 3600.0   # seconds a trial that ran out of video memory waits for another file's step to end
+FINISH_EVERY = 60.0            # seconds between two workings-out of when the queue will be done
 
 
 def look(job: dict, settings: dict) -> dict:
@@ -65,6 +66,8 @@ class Manager:
         # "verify_wait" or "verify". A job is in "search" until it asks for the encoder.
         self._stage: dict[int, str] = {}
         self._memory_waits: set[int] = set()   # jobs whose sample trial waits for video memory (wait_for_other_work)
+        self.finish: dict | None = None                # when the queue will be done (eta.estimate), worked out by the estimate loop
+        self._finish_at = self._finish_logged = 0.0
         self._encode_line: list[int] = []               # jobs waiting for the encoder, first in line first
         self._verify_line: list[int] = []               # finished encodes waiting to be verified
         self._thread: threading.Thread | None = None
@@ -368,6 +371,7 @@ class Manager:
         while not self._stop.is_set():
             try:
                 settings = self.db.settings()
+                self._finish_estimate(settings)
                 now = tuple(settings[k] for k in ESTIMATE_BASIS)
                 if basis not in (None, now):
                     self.db.forget_estimates()
@@ -395,6 +399,27 @@ class Manager:
             except Exception:
                 log.exception("Queue estimates could not be updated")
                 self._stop.wait(10.0)
+
+    def _finish_estimate(self, settings: dict) -> None:
+        """Works out anew, at most once a minute, when the queue will be done (vc/eta.py). Here, not in a request: it reads every waiting row."""
+        now = time.time()
+        if now - self._finish_at < FINISH_EVERY:
+            return
+        self._finish_at = now
+        try:
+            self.finish = eta.estimate(self.db, settings, now)
+        except Exception:   # a figure for the page: it must never hold up the possible savings this loop keeps
+            log.exception("The queue's finish time could not be estimated")
+            self.finish = None
+        if self.finish and now - self._finish_logged >= 3600:   # once an hour in the log, so the figure can be held against what happened
+            self._finish_logged = now
+            log.info("Queue finish estimate: %d waiting, %.1f h of work at %.2f steps at once, done in %.1f h (from %d finished files)",
+                     self.finish["waiting"], self.finish["work_seconds"] / 3600, self.finish["at_once"], self.finish["seconds"] / 3600, self.finish["from"])
+
+    def queue_finish(self, settings: dict) -> dict | None:
+        """The estimate the pages show: none while the queue is paused, since nothing says when it goes on."""
+        found = self.finish
+        return None if found is None or settings.get("paused") else {"seconds": found["seconds"], "at": found["at"]}
 
     def _run_job(self, job: dict, settings: dict, cancel: threading.Event) -> None:
         try:

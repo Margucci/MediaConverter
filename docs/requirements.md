@@ -258,6 +258,12 @@ Decided after a run in which the encoder was idle for a third of the time while 
   owner's wish; 0.18.0 showed both).
 - A page that was open while the app was updated says "Version X is installed" above every page, with a
   Reload button; it does not load again by itself (0.18.1, the owner's choice among four ways).
+- The Rundown's heading says when the queue will be done, behind the count: "N in queue · Estimated #D,
+  #H, #M remaining · Done around <date>", with only the count coloured (0.18.1, the owner's wish and
+  wording). It is to be worked out from the information the app has gathered about each file, not from
+  a rate of files per hour (the owner's wish). The developer's reading, open to change: no figure while
+  the queue is paused or before five files have been worked on; the time of day is added to the date
+  when less than a day is left.
 - A source in which two neighbouring pictures carry one time is converted with the second moved by one
   tick, instead of failing its frame times (0.18.1, approved by the owner). The developer's reading,
   open to change: the option is used only on a second encode, after "frame times" alone has failed and

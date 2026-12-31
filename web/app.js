@@ -683,6 +683,26 @@ function updateNotices(st) {
   return out;
 }
 
+// When the queue will be done, behind the count in the Rundown's heading: "· Estimated 3D, 4H, 12M remaining · Done around Mar 9".
+// The app works the figure out from the files that have finished and what it has stored about each waiting file
+// (vc/eta.py). None while the queue is paused or too few files have finished. Only the count before it is coloured.
+function finishParts(seconds) {
+  const minutes = Math.max(1, Math.round(seconds / 60));
+  const d = Math.floor(minutes / 1440), hrs = Math.floor((minutes % 1440) / 60), m = minutes % 60;
+  return [d ? `${d.toLocaleString()}D` : "", d || hrs ? `${hrs}H` : "", `${m}M`].filter(Boolean).join(", ");
+}
+function queueFinish(st) {
+  const f = st.finish;
+  if (!f || st.settings.paused) return null;
+  const done = f.at + f.seconds, left = done - (st.time || Date.now() / 1000);
+  if (left < 30) return null;   // the last file is about to end: no figure is better than "0M"
+  const day = new Date(done * 1000);
+  // within a day the hour says more than the date
+  const around = left < 86400 ? day.toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }) : day.toLocaleDateString([], { month: "short", day: "numeric" });
+  return h("span", { class: "msg queuefinish", id: "rundown-finish", title: "A rough figure, from how long finished files of the same kind took. It follows the queue as files finish." },
+    ` · Estimated ${finishParts(left)} remaining · Done around ${around}`);
+}
+
 function viewQueue() {
   const st = state.status;
   if (!st) return [h("div", { class: "panel empty" }, "Connecting…")];
@@ -707,7 +727,8 @@ function viewQueue() {
       h("div", { class: "between" },
         // The count stands beside the name, in the style of the header's "3 in work", so it shows while the panel is closed.
         h("span", { class: "foldtitle" }, queueFoldHead("rundown", "Rundown"),
-          h("span", { class: "onair" + (waiting ? " live" : ""), id: "rundown-title" }, `${waiting.toLocaleString()} in queue`)),
+          h("span", { class: "onair" + (waiting ? " live" : ""), id: "rundown-title" }, `${waiting.toLocaleString()} in queue`),
+          waiting ? queueFinish(st) : null),
         h("div", { class: "actions" },
           h("button", { need: "operator", class: st.settings.paused ? "solid" : "quiet", onclick: guard(() => { const to = !st.settings.paused; return drawnAhead((now) => { now.settings.paused = to; }, api("/settings", "PUT", { paused: to })); }) }, st.settings.paused ? "Resume queue" : "Pause queue"),
           h("button", { need: "operator", class: "quiet", onclick: guard(() => api("/jobs/clear?which=queued", "POST").then(refresh)) }, "Clear waiting"),
