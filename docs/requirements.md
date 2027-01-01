@@ -268,7 +268,9 @@ Decided after a run in which the encoder was idle for a third of the time while 
 - A source in which two neighbouring pictures carry one time is converted with the second moved by one
   tick, instead of failing its frame times (0.18.1, approved by the owner). The developer's reading,
   open to change: the option is used only on a second encode, after "frame times" alone has failed and
-  the place was found, and only for MP4 and MOV; no other file's encode is changed by it.
+  the place was found, and only for MP4 and MOV; no other file's encode is changed by it. That encode is
+  not one of the "Attempts per file" (after 0.18.1, the owner's pick): it repeats a setting and is no try
+  at the quality target.
 - The player has a volume control (0.17.0, the owner's wish).
 - A kept original can be played from its details, like a converted file (0.17.0, the owner's wish).
 - The warning "Frame count or rate mismatch" is left out where the pictures a file hides itself explain

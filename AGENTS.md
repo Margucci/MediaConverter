@@ -402,8 +402,9 @@ Release checklist:
   `pipeline.equal_times` looks for a picture that carries the very time of the picture stored before it.
   If there is one, the same setting is encoded once more with `pipeline.RETIME` before `-i`, which moves
   such a picture by one tick. `RETIME` goes on no other encode: it has run in software only, and an
-  input option on every file's encode needs the owner's word and a run on a GPU. A second failure, or no
-  attempt left, fails as before. An open page learns of an update from `version` in `/api/status`
+  input option on every file's encode needs the owner's word and a run on a GPU. That one encode is not
+  one of the "Attempts per file" (after 0.18.1, the owner's pick: it repeats a setting, so it is no try at
+  the quality target); the loop's `allowed` rises by one for it. A second failure fails as before. An open page learns of an update from `version` in `/api/status`
   (`reloadBar`); the page must never load again by itself.
 - **The queue's finish estimate is worked out in the background, from stored rows only** (`vc/eta.py`,
   0.18.1). It reads every waiting row, so it runs in the worker's estimate loop at most once a minute
