@@ -93,7 +93,7 @@ def test_already_dismissed_entries_are_not_counted_again(client):
 def test_the_page_reads_the_list_anew_after_a_retry():
     """What it tests: both Retry buttons, History's and the details', drop the page's copy of the Issues list, so a cleared entry is not shown from memory; the details say that entries were cleared."""
     row = PAGE[PAGE.index('"aria-label": "Remove from history"') - 600:PAGE.index('"aria-label": "Remove from history"')]
-    assert 'api(`/jobs/${job.id}/retry`, "POST").then(() => { state.issues = null; return refresh(); })' in row
+    assert 'api(`/jobs/${job.id}/retry`, "POST").then(() => { state.issues = null; toast("Next in line."); return refresh(); })' in row
     details = PAGE[PAGE.index('id: "retry-job"'):PAGE.index('id: "retry-job"') + 700]
     assert "const again = await api(`/jobs/${job.id}/retry`, \"POST\");" in details and "state.issues = null;" in details
     assert "Its Issues entry was" in details and "Issues entries were` } cleared." in details.replace("`}", "` }")
