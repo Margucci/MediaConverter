@@ -866,7 +866,7 @@ def _trial(samples: list[Sample], cand: Candidate, q: float, info: MediaInfo, wo
         except (PairingError, ToolError, OSError, ValueError) as exc:
             if out_of_video_memory(exc):
                 raise   # the card was full: nothing is wrong with the method, and the other one needs more of the card
-            why = said_why(exc, (*(s.path for s in samples), info.path))
+            why = said_why(exc, tuple(p for p in (*(s.path for s in samples), getattr(info, "path", "")) if p))
             state["method"] = "separate"
             state["fallback"] = f"{exc}" + (f" ({why})" if why else "")
             if state.get("on_fallback"):
