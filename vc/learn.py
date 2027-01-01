@@ -156,6 +156,7 @@ def record(db, job: dict, settings: dict) -> None:
         src_codec=src.get("codec", ""), width=src.get("width", 0), height=src.get("height", 0), hdr=src.get("hdr", "sdr"),
         content=d.get("content", ""), duration=src.get("duration", 0),
         bpp=round(bits_per_pixel(src.get("video_bitrate", 0), src.get("width", 0), src.get("height", 0), src.get("fps", 0)), 5),
+        fps=round(float(src.get("fps") or 0), 3),
         source_size=job.get("source_size", 0), output_size=job.get("output_size", 0) if status == "done" else 0,
         predicted_size=int(pred.get("predicted_size") or 0), scored_4k=int(large_picture(src.get("width", 0), src.get("height", 0))),
         out_codec=settings.get("codec", ""), encoder=result.get("encoder") or pred.get("encoder", ""),
@@ -258,39 +259,153 @@ def _bitrate_step(bpp: float) -> int:
     return round(math.log2(bpp)) if bpp > 0 else 0   # files within about a factor of two share a step
 
 
-def saving_table(db, settings: dict) -> dict:
-    """Average share saved by earlier files: by exact kind, by broad kind, and overall."""
+# How near an earlier file is to a waiting one (after 0.18.1). Held against the owner's finished files, the mean by
+# kind alone came out 12% too high over all files and missed a file by 19 points of its size at the median; with
+# nearer files weighing more it was 2% and 14 points. The widths and weights are the ones of that comparison:
+# change them only with a new one.
+NEAR_BPP = 0.4        # doublings of the bits per pixel at which an earlier file weighs 0.61 of a file with the same
+NEAR_PIXELS = 0.7     # the same for the pixels of the picture
+NEAR_FPS = 0.7        # and for the frame rate
+SAME_FOLDER = 30.0    # an earlier file of the waiting file's own folder weighs this many times more
+KIND_WEIGHT = 1.0     # the mean of the file's kind (the figure up to 0.18.1) counts as one more file, so a figure never rests on a trace of weight
+CELLS = 8             # earlier files are gathered in cells of an eighth of a width: a queue of thousands is then weighed against cells, not rows
+FAR = 5.0             # widths beyond which an earlier file weighs nothing worth adding (under four millionths)
+UNKNOWN_FPS = 24.0    # as `bits_per_pixel` assumes
+
+
+def _cell(bpp: float, width: int, height: int, fps: float) -> tuple[int, int, int] | None:
+    """Where a file lies among the earlier ones: its bits per pixel, picture and frame rate, in eighths of a width. None when unknown."""
+    pixels = (width or 0) * (height or 0)
+    if not bpp or bpp <= 0 or pixels <= 0:
+        return None
+    return (round(math.log2(bpp) / NEAR_BPP * CELLS), round(math.log2(pixels) / NEAR_PIXELS * CELLS),
+            round(math.log2(fps if fps and fps > 0 else UNKNOWN_FPS) / NEAR_FPS * CELLS))
+
+
+def _folder(path: str) -> str:
+    return path.rsplit("/", 1)[0] if path and "/" in path else ""
+
+
+def saving_model(rows: list[dict], min_pct: float) -> dict:
+    """What earlier files saved, ready to be asked for a waiting file (`expected_saving`).
+
+    "exact", "broad" and "overall" are the average share saved by kind, as up to 0.18.1. "near" holds the
+    same files gathered in cells for each source codec and range: by picture and frame rate, and under
+    each of those by bits per pixel. "folders" holds the files of each folder the same way. Every cell is
+    the sum of the shares in it and how many files they came from.
+    """
     exact: dict[tuple, list[float]] = {}
     broad: dict[tuple, list[float]] = {}
     everything: list[float] = []
-    for row in db.outcomes(db.meta("learning_since", 0.0)):
-        share = _saved_share(row, float(settings["min_savings_pct"]))
+    near: dict[tuple, dict[tuple, list[float]]] = {}
+    folders: dict[tuple, dict[tuple, list[float]]] = {}
+    for row in rows:
+        share = _saved_share(row, min_pct)
         if share is None or not scored_as_now(row):
             continue
-        kind = (row["src_codec"], resolution(row["width"], row["height"]), _range_class(row["hdr"]))
+        group = (row["src_codec"], _range_class(row["hdr"]))
+        kind = (group[0], resolution(row["width"], row["height"]), group[1])
         exact.setdefault((*kind, _bitrate_step(row["bpp"])), []).append(share)
         broad.setdefault(kind, []).append(share)
         everything.append(share)
+        cell = _cell(row["bpp"], row["width"], row["height"], row.get("fps") or 0)
+        if cell is None:
+            continue
+        places = [near.setdefault(group, {})]
+        folder = _folder(row.get("path") or "")
+        if folder:
+            places.append(folders.setdefault((folder, *group), {}))
+        for place in places:
+            held = place.setdefault(cell[1:], {}).setdefault(cell[0], [0.0, 0])
+            held[0] += share
+            held[1] += 1
     mean = lambda values: sum(values) / len(values)
     return {"exact": {k: mean(v) for k, v in exact.items() if len(v) >= MIN_NEIGHBOURS},
             "broad": {k: mean(v) for k, v in broad.items() if len(v) >= MIN_NEIGHBOURS},
-            "overall": mean(everything) if len(everything) >= MIN_NEIGHBOURS else DEFAULT_SHARE}
+            "overall": mean(everything) if len(everything) >= MIN_NEIGHBOURS else DEFAULT_SHARE,
+            "near": near, "folders": folders, "weighed": {}}
 
 
-def expected_saving(table: dict, facts: dict, size: int) -> int:
-    """Bytes a waiting file is expected to save. A ranking aid for the queue; nothing is decided by it.
+def saving_table(db, settings: dict) -> dict:
+    return saving_model(db.outcomes(db.meta("learning_since", 0.0)), float(settings["min_savings_pct"]))
 
-    Uses the closest history there is: files of the same codec, resolution, range and bitrate
-    step; then the same codec, resolution and range; then every file. With no history every
-    file gets the same share, which ranks the queue by size.
+
+def _weight(steps_squared: float) -> float:
+    return math.exp(-steps_squared / (2.0 * CELLS * CELLS))
+
+
+_BY_BPP = [_weight(step * step) for step in range(int(FAR * CELLS) + 1)]   # the weight by how many cells the bits per pixel are apart
+
+
+def _weighed(sums: dict, which: tuple, cells: dict, at: tuple[int, int, int]) -> tuple[float, float]:
+    """The shares in these cells and the files they came from, each weighed by how near its cell is to `at`.
+
+    In two steps, since the weight is a product of one by picture and frame rate and one by bits per
+    pixel. A long queue holds few pictures and frame rates: the earlier files are weighed once for each
+    of those into one row by bits per pixel (kept in `sums` under `which`), and a waiting file then only
+    runs along that row. Weighing every waiting file against every earlier one is seconds of work for
+    each finished file on a queue of thousands; this is a fraction of a second.
     """
+    far = FAR * CELLS
+    row = sums.get((which, at[1], at[2]))
+    if row is None:
+        gathered: dict[int, list[float]] = {}
+        for (p, f), by_bpp in cells.items():
+            dp, df = p - at[1], f - at[2]
+            if abs(dp) > far or abs(df) > far:
+                continue
+            weight = _weight(dp * dp + df * df)
+            for b, (share, count) in by_bpp.items():
+                held = gathered.setdefault(b, [0.0, 0.0])
+                held[0] += weight * share
+                held[1] += weight * count
+        row = sums[(which, at[1], at[2])] = sorted((b, share, count) for b, (share, count) in gathered.items())
+    shares = files = 0.0
+    low, high = at[0] - far, at[0] + far
+    for b, share, count in row:
+        if b < low:
+            continue
+        if b > high:
+            break
+        weight = _BY_BPP[abs(b - at[0])]
+        shares += weight * share
+        files += weight * count
+    return shares, files
+
+
+def expected_share(table: dict, facts: dict, folder: str = "") -> float:
+    """The share of its size a waiting file is expected to save.
+
+    The mean of what earlier files of the same source codec and range saved, each weighed by how near it
+    is in bits per pixel, picture size and frame rate, and many times more when it lies in the same
+    folder: files of one folder, a season or one camera's clips, tend to end alike. The mean of the file's
+    kind counts as one more file, which is also the whole figure while nothing near has finished: files
+    of the same codec, resolution, range and bitrate step; then the same codec, resolution and range;
+    then every file. With no history every file gets the same share, which ranks the queue by size.
+    """
+    kind = (facts["codec"], resolution(facts["width"], facts["height"]), _range_class(facts["hdr"]))
+    by_kind = table["exact"].get((*kind, _bitrate_step(facts["bpp"])))
+    if by_kind is None:
+        by_kind = table["broad"].get(kind, table["overall"])
+    cell = _cell(facts.get("bpp") or 0, facts.get("width") or 0, facts.get("height") or 0, facts.get("fps") or 0)
+    if cell is None or "near" not in table:
+        return by_kind
+    group = (kind[0], kind[2])
+    sums = table["weighed"]
+    shares, files = _weighed(sums, group, table["near"].get(group, {}), cell)
+    own = table["folders"].get((folder, *group)) if folder else None
+    if own:   # its files are in "near" already: the rest of their weight is added
+        more, of = _weighed(sums, (folder, *group), own, cell)
+        shares += (SAME_FOLDER - 1) * more
+        files += (SAME_FOLDER - 1) * of
+    return (shares + KIND_WEIGHT * by_kind) / (files + KIND_WEIGHT)
+
+
+def expected_saving(table: dict, facts: dict, size: int, folder: str = "") -> int:
+    """Bytes a waiting file is expected to save. A ranking aid for the queue; nothing is decided by it."""
     if facts.get("skip") or facts.get("error"):
         return 0
-    kind = (facts["codec"], resolution(facts["width"], facts["height"]), _range_class(facts["hdr"]))
-    share = table["exact"].get((*kind, _bitrate_step(facts["bpp"])))
-    if share is None:
-        share = table["broad"].get(kind, table["overall"])
-    return int(size * share)
+    return int(size * expected_share(table, facts, folder))
 
 
 # statistics --------------------------------------------------------------------

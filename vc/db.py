@@ -75,6 +75,7 @@ CREATE TABLE IF NOT EXISTS outcomes (
     hdr TEXT NOT NULL DEFAULT 'sdr',
     content TEXT NOT NULL DEFAULT '',
     bpp REAL NOT NULL DEFAULT 0,         -- source video bits per pixel per frame
+    fps REAL NOT NULL DEFAULT 0,         -- source frame rate; 0 where it is not known (rows from before it was kept)
     duration REAL NOT NULL DEFAULT 0,
     source_size INTEGER NOT NULL DEFAULT 0,
     output_size INTEGER NOT NULL DEFAULT 0,
@@ -186,6 +187,8 @@ class Database:
             self._conn.execute("ALTER TABLE outcomes ADD COLUMN path TEXT NOT NULL DEFAULT ''")
         if "scored_4k" not in outcome_columns:  # 0.17.1: which quality model scored the file; empty in older rows
             self._conn.execute("ALTER TABLE outcomes ADD COLUMN scored_4k INTEGER")
+        if "fps" not in outcome_columns:  # after 0.18.1: the possible savings weigh earlier files by frame rate too
+            self._conn.execute("ALTER TABLE outcomes ADD COLUMN fps REAL NOT NULL DEFAULT 0")
         # After the column exists (it does not in a database from before 0.11.0 until the line above has run).
         self._conn.execute("CREATE INDEX IF NOT EXISTS outcomes_path ON outcomes(path)")  # 0.12.0: one file's results, for the file list
         if "estimate" not in columns:  # databases created before 0.4.0
@@ -465,6 +468,44 @@ class Database:
 
     def forget_estimates(self) -> None:
         self._exec("UPDATE jobs SET facts=NULL, estimate=NULL WHERE status='queued'")
+
+    def read_headers_again(self) -> int:
+        """Have every waiting file's header read once more, keeping the figure it has until then. Returns how many files."""
+        return self._exec("UPDATE jobs SET facts=NULL WHERE status='queued' AND facts IS NOT NULL").rowcount
+
+    FPS_CHUNK = 2000
+
+    def fill_outcome_fps(self) -> int:
+        """Give earlier results the frame rate of their source, from the record of the job that made them. Returns how many were filled.
+
+        Results from before the frame rate was kept have none. The job's record still holds it unless History
+        was cleared; a result without one counts as 24 pictures a second wherever the rate is asked for.
+        Read and written in pieces, so that no request waits behind it for long.
+        """
+        found: dict[str, float] = {}
+        last = 0
+        while True:
+            try:
+                rows = self._exec("SELECT id, path, json_extract(detail, '$.source.fps') AS fps FROM jobs "
+                                  "WHERE id > ? AND kind != 'check' AND detail IS NOT NULL ORDER BY id LIMIT ?", (last, self.FPS_CHUNK)).fetchall()
+            except sqlite3.Error:   # an SQLite without JSON functions, or a record that is not JSON: the rows stay as they are
+                return 0
+            if not rows:
+                break
+            last = rows[-1]["id"]
+            for r in rows:
+                if isinstance(r["fps"], (int, float)) and r["fps"] > 0:
+                    found[r["path"]] = round(float(r["fps"]), 3)
+        wanted = [r["path"] for r in self._exec("SELECT DISTINCT path FROM outcomes WHERE fps = 0 AND path != ''")]
+        fill = [(found[path], path) for path in wanted if path in found]
+        for start in range(0, len(fill), self.FPS_CHUNK):
+            with self._lock:
+                self._conn.execute("BEGIN")
+                try:
+                    self._conn.executemany("UPDATE outcomes SET fps=? WHERE path=? AND fps = 0", fill[start:start + self.FPS_CHUNK])
+                finally:
+                    self._conn.execute("COMMIT")
+        return len(fill)
 
     def set_estimates(self, estimates: dict[int, int]) -> None:
         """Possible savings in bytes per job id, written in one transaction."""

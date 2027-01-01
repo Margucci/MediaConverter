@@ -248,6 +248,11 @@ Decided after a run in which the encoder was idle for a third of the time while 
   leaving the failure as it was).
 - The Rundown shows each waiting file's saving figure in both queue orders, worded "possible savings":
   "expected saving" read as too definite (0.18.0, the owner's wish).
+- The possible savings are to be as close to what files really save as the stored results allow (after
+  0.18.1, the owner's agreement to a method held against his finished files): every earlier file of the
+  same source codec and range counts, weighed by how near it is in bits per pixel, picture size and
+  frame rate, and thirty times more when it lies in the waiting file's own folder. The figure stays a
+  ranking aid and a hint: it decides nothing about a conversion.
 - The job number is shown near the top of the file details and as the first column of History and of
   Issues, so that an entry of a redacted export can be named and found by it (0.18.0, the owner's wish).
 - The Issues page has two sections, errors and warnings, as History tells the two apart (0.18.0, the

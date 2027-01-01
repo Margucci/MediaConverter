@@ -415,6 +415,15 @@ Release checklist:
   too short on small clips. It now sums the mean seconds of search, encode and verification by kind of
   file and band of pixels held, and takes the largest sum; the band edges and the counts in `eta.py`
   are the ones that were tested on the owner's log, so change them only with a new comparison.
+- **The possible savings weigh earlier files by nearness, in cells** (`learn.saving_model`,
+  `learn.expected_share`; after 0.18.1). The widths, the folder's factor and the weight of the kind's mean
+  are the ones of a comparison on the owner's finished files: change them only with a new one. Earlier
+  files are gathered in cells and weighed in two steps (`learn._weighed`); never weigh every waiting
+  file against every earlier row, which is seconds of work in the web process for each finished file.
+  The worker builds the table anew only when a result was added or a setting it rests on changed. A
+  result keeps its source's frame rate (`outcomes.fps`; 0 in older rows, which counts as 24), and a
+  waiting file's header facts hold it (`jobs.facts`). The figure ranks and informs; nothing about a
+  conversion may be decided by it.
 - **A rule that goes by picture size asks `learn.resolution`, which treats a portrait picture as the same
   picture lying on its side.** Never compare a bare height or width with a size limit: a portrait
   1080x1920 was scored with the 4K quality model that way until 0.17.0, and compressed harder than the
