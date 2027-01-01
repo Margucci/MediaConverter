@@ -290,3 +290,16 @@ def two_pictures_one_time(path, pair=15, seconds=30):
                             capture_output=True, text=True, check=True).stdout.split()
     times = [float(line.strip(",")) for line in listed]
     return [round(times[pair] - times[0], 3)]
+
+
+def odd_sized(path, size="321x181", seconds=24, rate=24):
+    """A video whose picture has an odd width and/or height, which the encoders the app uses cannot store.
+
+    MPEG-4 Part 2 keeps any size. The picture is cut out of a larger one with `exact=1`: without it
+    ffmpeg's crop filter rounds an odd size down by itself, and the clip would be even after all.
+    """
+    width, height = (int(n) for n in size.split("x"))
+    subprocess.run([FFMPEG, "-v", "error", "-y", "-f", "lavfi",
+                    "-i", f"testsrc2=s={width + 3 + width % 2}x{height + 3 + height % 2}:r={rate}:d={seconds},noise=alls=6:allf=t,crop={width}:{height}:0:0:exact=1",
+                    "-c:v", "mpeg4", "-q:v", "3", "-pix_fmt", "yuv420p", str(path)], check=True)
+    return str(path)

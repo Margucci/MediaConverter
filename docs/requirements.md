@@ -261,6 +261,11 @@ Decided after a run in which the encoder was idle for a third of the time while 
   warnings.
 - In History the job number stands in place of the "#" column, the place in the list (0.18.1, the
   owner's wish; 0.18.0 showed both).
+- A video whose picture has an odd width or height is converted without its last column or row of
+  pixels, only where the size is odd, because the encoders take even sizes only (queued after 0.19.0,
+  the owner's pick; the other way was to keep every such file as it is). The details say so, the
+  quality is scored against the source without that column or row, and the check "resolution" expects
+  the even size. A video copy keeps the exact size.
 - A job number typed into History's filter box lists that job, beside the files whose path holds the
   same digits (queued after 0.19.0, the owner's wish; the box matched the path only).
 - A page that was open while the app was updated says "Version X is installed" above every page, with a

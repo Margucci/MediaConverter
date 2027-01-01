@@ -16,7 +16,7 @@ from dataclasses import replace
 from . import (__version__, audio, audiocheck, catalog, classify, config, cpu, folders, hardware, health, issues, learn, locations, mpeg4,
                quality, telemetry, testprofile)
 from .db import ACTIVE
-from .encoders import SPECS, Candidate, candidates, fmt_q, frames_on_gpu, rate_limit, video_args
+from .encoders import SPECS, Candidate, candidates, even_size, fmt_q, frames_on_gpu, odd_sized, rate_limit, video_args
 from .log import log
 from .redact import quote
 from .probe import TAG_MARKER, MediaInfo, disposition_args, probe, unlabelled_wide_colour, use_picture_colours
@@ -828,6 +828,15 @@ class Pipeline:
             log.info("Job %d: the picture is stored turned (%d degrees, stored %dx%d, shown %dx%d); it is decoded into memory so that "
                      "every step sees it as shown, and the output is stored upright", self.job["id"], info.rotation,
                      info.stored_width, info.stored_height, info.width, info.height)
+        if odd_sized(info):
+            # The encoders take even sizes only: the last column or row is left out (encoders.even_picture), in
+            # memory, and the picture is decoded on the CPU so that the encode and every score see the same one.
+            info.gpu_decode = info.gpu_measure = info.gpu_frames = info.gpu_select = False
+            width, height = even_size(info)
+            self.detail["even_picture"] = {"source": f"{info.width}x{info.height}", "output": f"{width}x{height}"}
+            log.info("Job %d: the picture is %dx%d, and an encoder takes even sizes only; a conversion leaves out its last %s "
+                     "(%dx%d) and the quality is scored without it too. Decoded on the CPU", self.job["id"], info.width, info.height,
+                     " and ".join(part for part, odd in (("column", info.width % 2), ("row", info.height % 2)) if odd), width, height)
         if tested["applicable"]:
             self.detail["decode"] = {"encode": "GPU" if info.gpu_decode else "CPU", "measure": "GPU" if info.gpu_measure else "CPU",
                                      "select_on_gpu": info.gpu_select, "encode_frames": "kept on the GPU" if info.gpu_frames else "through memory",
@@ -1897,7 +1906,9 @@ class Pipeline:
         tol = max(0.5, info.duration * 0.001)
         check("duration", abs(out.duration - info.duration) <= tol, f"{out.duration:.2f}s vs {info.duration:.2f}s")
         check("video codec", out.codec == CODEC_NAMES[s["codec"]], out.codec)
-        check("resolution", (out.width, out.height) == (info.width, info.height), f"{out.width}x{out.height}")
+        # an encode of an odd-sized picture is the source without its last column or row, and nothing else
+        check("resolution", (out.width, out.height) == even_size(info),
+              f"{out.width}x{out.height}" + (f" (the source's {info.width}x{info.height} without its last column or row)" if odd_sized(info) else ""))
         if info.display_matrix or out.display_matrix:
             check("rotation", *shown_alike(info, out, copied=False))
         # The frame rate and the frame count are held against what the source decodes to: the pictures the

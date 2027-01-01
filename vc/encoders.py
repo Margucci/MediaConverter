@@ -184,10 +184,38 @@ def frames_on_gpu(cand: Candidate, info: MediaInfo) -> bool:
     Where it does not, the CPU decodes or converts every frame, so the encode needs CPU time of its own.
     Never for a file with a display matrix (a picture stored on its side or upside down): ffmpeg turns
     only frames that pass through memory, so on this path the output would be stored unturned and,
-    in a Matroska file, without the mark that tells a player to turn it.
+    in a Matroska file, without the mark that tells a player to turn it. Never for an odd-sized picture
+    either: its last column or row is left out by a filter in memory (`even_picture`), and the GPU
+    decoder's handling of an odd size has not been proven to give the same pictures.
     """
     return (cand.encoder in ("hevc_nvenc", "av1_nvenc") and bool(info.gpu_decode and info.gpu_frames)
-            and not info.display_matrix)
+            and not info.display_matrix and not odd_sized(info))
+
+
+def odd_sized(info: MediaInfo) -> bool:
+    """Whether the picture, as shown, has an odd width or height."""
+    return bool(info.width % 2 or info.height % 2)
+
+
+def even_size(info: MediaInfo) -> tuple[int, int]:
+    """The size an encode of this file has: the source's, with an odd width or height one less."""
+    return info.width // 2 * 2, info.height // 2 * 2
+
+
+def even_picture(info: MediaInfo) -> list[str]:
+    """The filter that brings an odd-sized picture to the even size the encoders need; nothing for an even one.
+
+    The encoders here store colour at half the picture's width and height, so they take even sizes
+    only: the software ones refuse an odd size, the NVIDIA one rounds it up and fills the added
+    column and row itself. The last column and/or row of the picture is left out instead (the
+    owner's pick), and every other pixel stays as it is. The reference of a quality score gets the
+    same filter, so both sides of the comparison are the same pictures. Never pad: on an odd input
+    the pad filter drops the last column and leaves a black one.
+    """
+    if not odd_sized(info):
+        return []
+    width, height = even_size(info)
+    return [f"crop={width}:{height}:0:0"]
 
 
 def video_args(cand: Candidate, q: float, info: MediaInfo, measuring: bool = False, keyframes: list[int] | None = None) -> VideoArgs:
@@ -200,7 +228,7 @@ def video_args(cand: Candidate, q: float, info: MediaInfo, measuring: bool = Fal
     enc = cand.encoder
     gop = str(max(24, min(600, int(round(sane_fps(info) * 10)))))
     pre: list[str] = []
-    vf: list[str] = []
+    vf: list[str] = even_picture(info)   # first: every later filter and the encoder see the even picture
     a: list[str] = ["-c:v:0", enc]
 
     if enc in ("hevc_nvenc", "av1_nvenc"):
@@ -212,7 +240,7 @@ def video_args(cand: Candidate, q: float, info: MediaInfo, measuring: bool = Fal
             # the caller falls back to that path when a file does not decode on the GPU.
             pre += GPU_FRAMES
             vf += [GPU_FRAME_FILTER]
-        elif info.gpu_decode:
+        elif info.gpu_decode and not odd_sized(info):
             # Decoded on the GPU and handed back as ordinary frames. A codec or profile the card
             # cannot decode falls back to the CPU decoder by itself, so every source still works.
             pre += GPU_DECODE

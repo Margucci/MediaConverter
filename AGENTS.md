@@ -424,6 +424,16 @@ Release checklist:
   result keeps its source's frame rate (`outcomes.fps`; 0 in older rows, which counts as 24), and a
   waiting file's header facts hold it (`jobs.facts`). The figure ranks and informs; nothing about a
   conversion may be decided by it.
+- **An odd picture width or height is trimmed by one filter, the same one everywhere** (the owner's
+  pick). The encoders take even sizes only, so `encoders.even_picture(info)` leaves out the last column
+  and/or row; it stands first in `video_args`' filters and on the reference of every quality score
+  (`quality.vmaf_frames`, `_trial_combined`), so both sides of a comparison are the same pictures. A new
+  encode or a new score of a source must carry it, or libvmaf refuses the pair for its sizes. Such a
+  file is decoded on the CPU in every step (`encoders.odd_sized`): the GPU decoder hands back a picture
+  of the next even size, and its colour rows for an odd height are unproven. The check "resolution" of
+  a conversion expects `encoders.even_size(info)`; a video copy keeps the exact size. Never pad, and
+  never scale to the even size. ffmpeg's crop filter rounds an odd size away by itself unless it is
+  given `exact=1`: a test clip that must be odd needs it (`standins.odd_sized`).
 - **A rule that goes by picture size asks `learn.resolution`, which treats a portrait picture as the same
   picture lying on its side.** Never compare a bare height or width with a size limit: a portrait
   1080x1920 was scored with the 4K quality model that way until 0.17.0, and compressed harder than the

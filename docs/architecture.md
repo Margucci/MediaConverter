@@ -16,6 +16,10 @@ step. One process. Port 7645. Everything the program keeps is under the data fol
    The size class of a picture (`learn.resolution`: 2160p, 1080p, 720p, SD) goes by the picture whichever
    way up it is. The quality model (`quality.model_arg`), the learned starting point, the probably-HDR
    rule and the traits in Statistics all ask it (0.17.1).
+   A picture with an odd width or height is encoded without its last column and/or row
+   (`encoders.even_picture`, first in every encode's filters and on the reference of every score), is
+   decoded on the CPU in every step, and its conversion is checked against the even size
+   (`detail.even_picture`; after 0.19.0).
 2. **Support check** (`pipeline.check_supported`): HDR, 10-bit 2160p labelled BT.2020 without a
    transfer label (`probe.unlabelled_wide_colour`), interlaced, more than 10-bit, several video
    streams, shorter than 20 seconds, no readable picture size, already converted, and the same-codec

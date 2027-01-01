@@ -9,7 +9,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, replace
 
-from .encoders import FRACTIONAL, GPU_DECODE, GPU_FRAMES, NVENC_PRESET, Candidate, video_args
+from .encoders import FRACTIONAL, GPU_DECODE, GPU_FRAMES, NVENC_PRESET, Candidate, even_picture, odd_sized, video_args
 from .learn import large_picture
 from .probe import MediaInfo
 from .tools import (FFMPEG_VMAF, FFPROBE, Cancelled, Stalled, ToolError, carried, named_reason, out_of_video_memory, run, run_encode_into_score, run_ffmpeg,
@@ -178,12 +178,14 @@ def vmaf_frames(distorted: str, reference: str, info: MediaInfo, workdir: str,
     # (Matroska stores milliseconds) would otherwise pair neighbouring frames.
     retime = "settb=AVTB,setpts=N*40000"
     cut = trim_filter(ref_start) + "," if ref_start else ""
+    # An odd-sized source was encoded without its last column or row: the reference is compared without it too.
+    even = "".join(f + "," for f in even_picture(info))
 
     def graph(select: str, get_d: str = "", get_r: str = "") -> str:
         # n_threads is read here, when the run starts: it is this job's share of the scoring CPUs at that moment.
         opts = f"log_fmt=json:log_path={_esc(log)}:n_threads={scoring_threads()}:n_subsample={step}{model}"
         return (f"[0:v:0]{select}{get_d}{retime},format=yuv420p10le[d];"
-                f"[1:{ref_stream}]{cut}{select}{get_r}{retime},format=yuv420p10le[r];"
+                f"[1:{ref_stream}]{cut}{select}{get_r}{even}{retime},format=yuv420p10le[r];"
                 f"[d][r]libvmaf={opts}")
 
     def score(decode: list[str], lavfi: str) -> None:
@@ -191,13 +193,15 @@ def vmaf_frames(distorted: str, reference: str, info: MediaInfo, workdir: str,
                    duration=duration, on_progress=on_progress, cancel=cancel, binary=FFMPEG_VMAF, scoring=True,
                    frames=frames_fed(frames, subsample) if frames > 0 else 0)
 
-    decode = GPU_DECODE if info.gpu_measure else []  # decoders are exact, so the scores do not depend on where they run
+    # decoders are exact, so the scores do not depend on where they run; an odd-sized picture is decoded on the
+    # CPU all the same: the GPU decoder hands back a picture of the next even size
+    decode = GPU_DECODE if info.gpu_measure and not odd_sized(info) else []
     try:
         if grouped:
             select = f"select='{group_select(subsample)}',"
             # Not for a file with a display matrix: frames that stay on the GPU are not turned, so a source
             # stored on its side would be compared as stored, and an output that lost the turn would pass.
-            on_gpu = info.gpu_select and info.gpu_measure and not ref_start and not info.display_matrix
+            on_gpu = info.gpu_select and info.gpu_measure and not ref_start and not info.display_matrix and not odd_sized(info)
             if on_gpu:
                 # The frames stay on the GPU until the unwanted ones are dropped, so only one frame in
                 # spacing / 3 is copied to memory and converted. The output is always 10-bit; the
@@ -927,9 +931,10 @@ def _trial_combined(samples: list[Sample], cand: Candidate, q: float, info: Medi
     model = model_arg(info)
     retime = "settb=AVTB,setpts=N*40000,format=yuv420p10le"
     # shortest: scoring ends with the shorter side, so a missing picture on either side shows in the count
-    graph = (f"[0:v:0]{retime}[d];{_segments(1, samples)},{retime}[r];"
+    even = "".join(f + "," for f in even_picture(info))   # the reference without the column or row the encode left out
+    graph = (f"[0:v:0]{retime}[d];{_segments(1, samples)},{even}{retime}[r];"
              f"[d][r]libvmaf=log_fmt=json:log_path={_esc(log)}:n_threads={scoring_threads()}:n_subsample=1{model}:shortest=1")
-    score = [*(GPU_DECODE if info.gpu_measure else []), "-f", "matroska", "-i", "pipe:0"]
+    score = [*(GPU_DECODE if info.gpu_measure and not odd_sized(info) else []), "-f", "matroska", "-i", "pipe:0"]
     for s in samples:
         score += ["-i", s.path]
     score += ["-lavfi", graph, "-f", "null", "-"]
