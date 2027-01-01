@@ -410,7 +410,11 @@ Release checklist:
   0.18.1). It reads every waiting row, so it runs in the worker's estimate loop at most once a minute
   and the status hands out the stored figure; never work it out in a request. It measures nothing and
   reads no file. A change to how it counts needs figures from the owner's log (the hourly line "Queue
-  finish estimate" against when the queue really ended), not a guess.
+  finish estimate" against when the queue really ended), not a guess. The method after 0.18.1 came from
+  such figures: the first one (one rate per kind, divided by "steps at once") was two to three times
+  too short on small clips. It now sums the mean seconds of search, encode and verification by kind of
+  file and band of pixels held, and takes the largest sum; the band edges and the counts in `eta.py`
+  are the ones that were tested on the owner's log, so change them only with a new comparison.
 - **A rule that goes by picture size asks `learn.resolution`, which treats a portrait picture as the same
   picture lying on its side.** Never compare a bare height or width with a size limit: a portrait
   1080x1920 was scored with the 4K quality model that way until 0.17.0, and compressed harder than the

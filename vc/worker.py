@@ -413,8 +413,9 @@ class Manager:
             self.finish = None
         if self.finish and now - self._finish_logged >= 3600:   # once an hour in the log, so the figure can be held against what happened
             self._finish_logged = now
-            log.info("Queue finish estimate: %d waiting, %.1f h of work at %.2f steps at once, done in %.1f h (from %d finished files)",
-                     self.finish["waiting"], self.finish["work_seconds"] / 3600, self.finish["at_once"], self.finish["seconds"] / 3600, self.finish["from"])
+            steps = self.finish["steps"]
+            log.info("Queue finish estimate: %d waiting, %.1f h of search, %.1f h of encode, %.1f h of verification, done in %.1f h (from %d finished files)",
+                     self.finish["waiting"], steps["search"] / 3600, steps["encode"] / 3600, steps["verify"] / 3600, self.finish["seconds"] / 3600, self.finish["from"])
 
     def queue_finish(self, settings: dict) -> dict | None:
         """The estimate the pages show. While the queue is paused the page draws the time that is left and no date:

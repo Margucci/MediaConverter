@@ -7,30 +7,41 @@ estimate puts the two together:
 
   * a file's work is the number of pixels it holds, bytes x 8 / bits per pixel, which needs no duration
     and no frame rate;
-  * for each kind of file (size class, SDR or HDR) the finished files give the seconds of work a million
-    pixels took, kept originals and failures included, since a waiting file of that kind may end either way;
-  * a waiting file the settings would leave alone costs a few seconds; one whose header has not been read
-    yet is counted by its size alone;
-  * a search, an encode and a verification of different files run at the same time, so the seconds of
-    work are divided by how many such steps ran at once, measured on the newest finished files: the
-    seconds of work they took, over the time in which at least one of them was in work.
+  * the seconds a million pixels take are not one figure: a search costs nearly the same for a short
+    clip as for a film, so small files take many times longer per pixel than large ones. Files are
+    therefore put into bands by the pixels they hold (`BAND_EDGES`), and for each kind of file (size
+    class, SDR or HDR) and band the newest finished files give the mean seconds of each step: the
+    search, the encode, the verification. Kept originals and failures are included, since a waiting
+    file may end either way. All of history is looked at, not only the newest files: under the order
+    "biggest saving first" the newest are all large;
+  * a waiting file the settings would leave alone costs a few seconds of search; one whose header has
+    not been read yet is counted with the mean of all files;
+  * one file is searched, one encoded and one verified at a time, each at its own station. So the
+    seconds are summed for each step over the whole queue, and the queue is done when the busiest
+    station is: the time is the largest of the three sums.
 
-It is a rough figure: the files ahead may be kept more or less often than the ones behind, and a pause
-is not foreseen. It follows the queue as files finish.
+The first version (0.18.1) used one rate per kind from the newest 500 files and divided by "steps at
+once". Held against the owner's finished files it came out two to three times too short on small clips;
+this method was within about a fifth on most stretches of the same log. It is still a rough figure: the
+files ahead may be kept more or less often than the ones behind, a pause is not foreseen, and more than
+one file analyzed at a time (the setting `concurrency`) is not taken into account. It follows the queue
+as files finish.
 """
 from __future__ import annotations
 
 import json
 import time
+from bisect import bisect_right
 
 from . import learn
 
-MIN_FINISHED = 5      # finished conversions that were worked on; fewer say too little for any figure
-RECENT = 500          # the newest results the rates are taken from
-KIND_MIN = 3          # results of one kind below which the rate of all kinds is used for it
-SPANS = 300           # the newest finished jobs from which "steps at once" is measured
+MIN_FINISHED = 5      # finished conversions that were worked on; fewer say too little for any figure, or for a band of its own
+NEWEST = 100          # the newest results of one band its means are taken from
+HISTORY = 20000       # the newest results looked at for that: all of it on any library seen so far
+BAND_EDGES = (2_000.0, 6_000.0, 18_000.0, 54_000.0, 162_000.0)   # millions of pixels a file holds: under 2,000, then steps of a factor 3
 UNTOUCHED_SECONDS = 3.0   # a file the settings leave alone: its header is read and it is done
-AT_ONCE = (1.0, 3.0)  # bounds of "steps at once": never faster than a search, an encode and a verification side by side
+STEPS = ("search", "encode", "verify")
+ANY = "any"
 
 
 def megapixels(size: int, bpp: float) -> float:
@@ -42,67 +53,56 @@ def kind_of(width: int, height: int, hdr: str) -> tuple[str, str]:
     return learn.resolution(int(width or 0), int(height or 0)), "SDR" if (hdr or "sdr") == "sdr" else "HDR"
 
 
+def band(held: float) -> int:
+    """Which band a file of that many million pixels is in: 0 for the smallest, `len(BAND_EDGES)` for the largest."""
+    return bisect_right(BAND_EDGES, held)
+
+
+def step_seconds(row: dict) -> tuple[float, float, float]:
+    return tuple(float(row.get(f"{step}_seconds") or 0) for step in STEPS)
+
+
 def work_seconds(row: dict) -> float:
-    return float(row.get("search_seconds") or 0) + float(row.get("encode_seconds") or 0) + float(row.get("verify_seconds") or 0)
+    return sum(step_seconds(row))
 
 
-def rates(rows: list[dict]) -> dict | None:
-    """Seconds of work per million pixels for each kind of file, and per byte overall. None while history is thin.
+def means(rows: list[dict]) -> dict | None:
+    """Mean seconds of each step for every kind and band, from results given newest first. None while history is thin.
 
-    `rows` are results of conversions (`Database.recent_outcomes`). A file that was never worked on, such as
-    one the settings left alone, says nothing about the work of the others and is left out.
+    The keys are (kind, band), (ANY, band) and (ANY, ANY); each holds the means of its newest `NEWEST`
+    files and is there only with `MIN_FINISHED` files or more. A file that was never worked on, such as
+    one the settings left alone, says nothing about the work of the others and is left out, and so is
+    one whose pixels are not known. "files" is the number of results that were used.
     """
-    worked = [r for r in rows if work_seconds(r) > 0]
-    if len(worked) < MIN_FINISHED:
-        return None
-    kinds: dict[tuple, list[float]] = {}
-    seconds = pixels = sized_seconds = size = 0.0
-    for r in worked:
-        took, held = work_seconds(r), megapixels(r.get("source_size") or 0, r.get("bpp") or 0)
-        sized_seconds += took
-        size += float(r.get("source_size") or 0)
-        if held > 0:
-            seconds += took
-            pixels += held
-            sums = kinds.setdefault(kind_of(r.get("width"), r.get("height"), r.get("hdr")), [0.0, 0.0, 0])
-            sums[0] += took
-            sums[1] += held
-            sums[2] += 1
-    return {"kinds": {kind: took / held for kind, (took, held, n) in kinds.items() if n >= KIND_MIN and held > 0},
-            "all": seconds / pixels if pixels > 0 else 0.0, "per_byte": sized_seconds / size if size > 0 else 0.0,
-            "per_file": sized_seconds / len(worked), "files": len(worked)}
+    held: dict[tuple, list[tuple[float, float, float]]] = {}
+    used = 0
+    for r in rows:
+        took = step_seconds(r)
+        pixels = megapixels(r.get("source_size") or 0, r.get("bpp") or 0)
+        if sum(took) <= 0 or pixels <= 0:
+            continue
+        used += 1
+        where = band(pixels)
+        for key in ((kind_of(r.get("width"), r.get("height"), r.get("hdr")), where), (ANY, where), (ANY, ANY)):
+            got = held.setdefault(key, [])
+            if len(got) < NEWEST:
+                got.append(took)
+    bands = {key: tuple(sum(t[i] for t in got) / len(got) for i in range(3)) for key, got in held.items() if len(got) >= MIN_FINISHED}
+    return {"bands": bands, "files": used} if (ANY, ANY) in bands else None
 
 
-def file_seconds(found: dict, size: int, facts: dict | None) -> float:
-    """The seconds of work one waiting file is expected to take."""
+def file_steps(found: dict, size: int, facts: dict | None) -> tuple[float, float, float]:
+    """The seconds of search, encode and verification one waiting file is expected to take."""
     facts = facts or {}
     if facts.get("skip"):
-        return UNTOUCHED_SECONDS
-    held = megapixels(size, facts.get("bpp") or 0)
-    if held > 0 and found["all"] > 0:
-        return held * found["kinds"].get(kind_of(facts.get("width"), facts.get("height"), facts.get("hdr")), found["all"])
-    if size and found["per_byte"] > 0:   # not looked at yet, or a header without a bitrate
-        return size * found["per_byte"]
-    return found["per_file"]
-
-
-def at_once(spans: list[tuple[float, float]], rows: list[dict]) -> float:
-    """How many steps ran at the same time on the newest finished jobs: their seconds of work over the time
-    in which at least one of them was in work. 1 while too few jobs are in History to tell."""
-    spans = sorted((float(a), float(b)) for a, b in spans if a is not None and b is not None and b > a)
-    if len(spans) < MIN_FINISHED:
-        return AT_ONCE[0]
-    covered, start, end = 0.0, spans[0][0], spans[0][1]
-    for a, b in spans[1:]:
-        if a > end:
-            covered += end - start
-            start, end = a, b
-        else:
-            end = max(end, b)
-    covered += end - start
-    since = spans[0][0]
-    worked = sum(work_seconds(r) for r in rows if (r.get("finished") or 0) >= since)
-    return min(AT_ONCE[1], max(AT_ONCE[0], worked / covered)) if covered > 0 else AT_ONCE[0]
+        return (UNTOUCHED_SECONDS, 0.0, 0.0)
+    pixels = megapixels(size, facts.get("bpp") or 0)
+    if pixels > 0:
+        where = band(pixels)
+        for key in ((kind_of(facts.get("width"), facts.get("height"), facts.get("hdr")), where), (ANY, where)):
+            if key in found["bands"]:
+                return found["bands"][key]
+    return found["bands"][(ANY, ANY)]   # not looked at yet, a header without a bitrate, or a band no file has finished in
 
 
 def schedule_stretch(settings: dict) -> float:
@@ -120,8 +120,7 @@ def schedule_stretch(settings: dict) -> float:
 def estimate(db, settings: dict, now: float | None = None) -> dict | None:
     """Seconds until the queue is done, with what it was made from. None while the history is too thin or nothing waits."""
     now = now or time.time()
-    rows = db.recent_outcomes(RECENT)
-    found = rates(rows)
+    found = means(db.recent_outcomes(HISTORY))
     if found is None:
         return None
     waiting, running = db.waiting_sizes(), db.running_sizes()
@@ -133,10 +132,15 @@ def estimate(db, settings: dict, now: float | None = None) -> dict | None:
             return json.loads(text) if text else None
         except ValueError:
             return None
-    work = sum(file_seconds(found, size, facts(text)) for size, text in waiting)
-    for size, text, started in running:   # a file in work: what is left of its share, never below nothing
-        work += max(0.0, file_seconds(found, size, facts(text)) - (now - started if started else 0.0))
-    together = at_once(db.recent_spans(SPANS), rows)
-    seconds = work / together * schedule_stretch(settings)
-    return {"seconds": int(seconds), "at": now, "waiting": len(waiting), "work_seconds": int(work),
-            "at_once": round(together, 2), "from": found["files"]}
+    sums = [0.0, 0.0, 0.0]
+    for size, text in waiting:
+        for i, took in enumerate(file_steps(found, size, facts(text))):
+            sums[i] += took
+    for size, text, started in running:   # a file in work: the share of its steps that is left, never below nothing
+        steps = file_steps(found, size, facts(text))
+        left = max(0.0, 1 - (now - started) / sum(steps)) if started and sum(steps) > 0 else 1.0
+        for i, took in enumerate(steps):
+            sums[i] += took * left
+    seconds = max(sums) * schedule_stretch(settings)
+    return {"seconds": int(seconds), "at": now, "waiting": len(waiting), "steps": {step: int(sums[i]) for i, step in enumerate(STEPS)},
+            "from": found["files"]}
