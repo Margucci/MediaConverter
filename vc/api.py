@@ -676,8 +676,9 @@ def retry(job_id: int):
         st = os.stat(found["path"])
     except OSError:
         raise HTTPException(404, "source file no longer exists")
-    db.update_job(job_id, status="queued", place=None, start_now=0, progress=0, message="", detail={}, output_size=0, output_path="",
-                  source_size=st.st_size, source_mtime=st.st_mtime, started=None, finished=None)
+    # The owner's wish: a retried file runs next, whatever the queue order is (Database.QUEUE_ORDER).
+    if not db.retry_job(job_id, st.st_size, st.st_mtime):
+        raise HTTPException(409, "only finished jobs can be retried")
     # The owner's wish: a file that is run again leaves the Issues list at once. If the run meets the problem again, it is listed anew.
     cleared = db.clear_issues_of(found["path"])
     if cleared:

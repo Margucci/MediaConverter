@@ -54,7 +54,7 @@ def run(db) -> dict:
         except OSError:
             continue   # moved or deleted since: nothing to check again
         db.forget_last_outcome(job["path"], job["status"])   # Statistics must not go on counting a verdict that was wrong
-        db.update_job(job["id"], status="queued", place=None, start_now=0, progress=0, message="", detail={}, output_size=0, output_path="",
+        db.update_job(job["id"], status="queued", place=None, front=None, start_now=0, progress=0, message="", detail={}, output_size=0, output_path="",
                       source_size=st.st_size, source_mtime=st.st_mtime, started=None, finished=None)
         db.ledger_forget(job["path"])
         db.resolve_job_issues(job["id"])

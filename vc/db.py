@@ -37,6 +37,7 @@ CREATE TABLE IF NOT EXISTS jobs (
     facts TEXT,                          -- what a look at the waiting file found, for ordering the queue
     estimate INTEGER,                    -- bytes this file is expected to save; NULL until looked at
     place REAL,                          -- set by Move to top (negative) or Move to bottom (positive); NULL = where the queue order puts it
+    front REAL,                          -- set by Retry (the time of the press): ahead of every waiting file without one, earliest first; NULL otherwise
     reason TEXT,                         -- a finished job's reason for History's second filter (learn.reason); NULL until it finishes
     warned TEXT,                         -- the kinds of its warnings; a comma stands before and after each; empty for none
     start_now INTEGER NOT NULL DEFAULT 0 -- Start was pressed on this waiting file: it runs although the queue is paused
@@ -207,6 +208,8 @@ class Database:
         if "place" not in columns:
             self._conn.execute("ALTER TABLE jobs ADD COLUMN place REAL")
             self._conn.execute("ALTER TABLE jobs ADD COLUMN start_now INTEGER NOT NULL DEFAULT 0")
+        if "front" not in columns:   # a retried file runs next, whatever the queue order
+            self._conn.execute("ALTER TABLE jobs ADD COLUMN front REAL")
         if "reason" not in columns:  # 0.15.0: History's second filter
             self._conn.execute("ALTER TABLE jobs ADD COLUMN reason TEXT")
             self._conn.execute("ALTER TABLE jobs ADD COLUMN warned TEXT")
@@ -403,12 +406,14 @@ class Database:
     # Waiting jobs in the order they will run. "savings" puts the biggest possible savings first;
     # files not looked at yet keep their place in line behind those that have an estimate.
     # The order waiting files are taken in, and shown in: the same text for both, or the Rundown would show one
-    # order and the worker take another. A file somebody started goes first; then the files moved to the top
-    # (the latest move first), the files nobody moved in the chosen queue order, and the files moved to the bottom.
-    QUEUE_ORDER = {"added": "start_now DESC, COALESCE(place,0), id",
-                   "savings": "start_now DESC, COALESCE(place,0), estimate IS NULL, estimate DESC, id"}
-    QUEUE_BACKWARDS = {"added": "start_now, COALESCE(place,0) DESC, id DESC",
-                       "savings": "start_now, COALESCE(place,0) DESC, estimate IS NULL DESC, estimate, id DESC"}
+    # order and the worker take another. A file somebody started goes first; then the files somebody pressed Retry
+    # on (`front`, in the order of the presses), the files moved to the top (the latest move first), the files
+    # nobody moved in the chosen queue order, and the files moved to the bottom. Each part is separated by ", "
+    # and holds none itself: list_jobs splits the text there.
+    QUEUE_ORDER = {"added": "start_now DESC, front IS NULL, front, COALESCE(place,0), id",
+                   "savings": "start_now DESC, front IS NULL, front, COALESCE(place,0), estimate IS NULL, estimate DESC, id"}
+    QUEUE_BACKWARDS = {"added": "start_now, front IS NULL DESC, front DESC, COALESCE(place,0) DESC, id DESC",
+                       "savings": "start_now, front IS NULL DESC, front DESC, COALESCE(place,0) DESC, estimate IS NULL DESC, estimate, id DESC"}
 
     def claim_next(self, order: str = "added", started_only: bool = False) -> dict | None:
         """Take the next waiting file. With `started_only`, only one that Start was pressed on (the queue is paused)."""
@@ -421,11 +426,28 @@ class Database:
             return self.get_job(row["id"])
 
     def move_job(self, job_id: int, to: str) -> bool:
-        """Put a waiting file at the top or the bottom of the queue. One row is written, however long the queue is."""
+        """Put a waiting file at the top or the bottom of the queue. One row is written, however long the queue is.
+
+        The top is the top: while retried files wait in front of the line, a file moved to the top goes ahead of
+        them too. A file moved to the bottom gives up the place a Retry gave it.
+        """
         with self._lock:
-            edge = self._exec("SELECT MIN(place) low, MAX(place) high FROM jobs WHERE status='queued'").fetchone()
+            edge = self._exec("SELECT MIN(place) low, MAX(place) high, MIN(front) first FROM jobs WHERE status='queued' AND id != ?", (job_id,)).fetchone()
             place = min(edge["low"] or 0, 0) - 1 if to == "top" else max(edge["high"] or 0, 0) + 1
-            return self._exec("UPDATE jobs SET place=? WHERE id=? AND status='queued'", (place, job_id)).rowcount > 0
+            front = edge["first"] - 1 if to == "top" and edge["first"] is not None else None
+            return self._exec("UPDATE jobs SET place=?, front=? WHERE id=? AND status='queued'", (place, front, job_id)).rowcount > 0
+
+    def retry_job(self, job_id: int, source_size: int, source_mtime: float) -> bool:
+        """Put a finished job back in line to run next: ahead of every waiting file but those retried before it and one that was started.
+
+        This holds whatever the queue order is. The time of the press is the place, so several retried files
+        run in the order they were pressed. False when the job is not a finished one any more.
+        """
+        marks = ",".join("?" * len(FINISHED))
+        return self._exec(
+            "UPDATE jobs SET status='queued', place=NULL, front=?, start_now=0, progress=0, message='', detail='{}', output_size=0, output_path='', "
+            f"source_size=?, source_mtime=?, started=NULL, finished=NULL WHERE id=? AND status IN ({marks})",
+            (time.time(), source_size, source_mtime, job_id, *FINISHED)).rowcount > 0
 
     def start_job(self, job_id: int) -> bool:
         """Mark a waiting file to run although the queue is paused."""

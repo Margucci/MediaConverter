@@ -545,7 +545,7 @@ function jobTable(jobs, settings) {
     h("td", {}, statusCell(job), warningLine(job), job.status !== "done" || job.kind === "check" ? h("div", { class: "msg", style: "max-width:340px" }, job.message) : null),
     h("td", { class: "mono finished", style: "font-size:13px;white-space:nowrap", title: job.finished ? `Finished ${new Date(job.finished * 1000).toLocaleString()}` : null }, finishedAt(job)),
     h("td", {}, h("div", { class: "actions" },
-      h("button", { need: "operator", class: "quiet small", onclick: guard((e) => { e.stopPropagation(); return api(`/jobs/${job.id}/retry`, "POST").then(() => { state.issues = null; return refresh(); }); }) }, "Retry"),
+      h("button", { need: "operator", class: "quiet small", onclick: guard((e) => { e.stopPropagation(); return api(`/jobs/${job.id}/retry`, "POST").then(() => { state.issues = null; toast("Next in line."); return refresh(); }); }) }, "Retry"),
       h("button", { need: "operator", class: "quiet small", "aria-label": "Remove from history", onclick: guard((e) => { e.stopPropagation(); return api(`/jobs/${job.id}`, "DELETE").then(refresh); }) }, "Remove")))));
   return h("div", { class: "scroll" }, h("table", {},
     h("thead", {}, h("tr", {}, ["Job", "File", "Conversion", "Quality", "Size", "Status", "Finished", ""].map((t) => h("th", { scope: "col" }, t)))),
@@ -1104,7 +1104,7 @@ const showJob = guard(async (id) => {
   const retry = !retryable ? null : h("button", { need: "operator", id: "retry-job", class: "small quiet", onclick: guard(async () => {
     const again = await api(`/jobs/${job.id}/retry`, "POST");
     state.issues = null;   // its Issues entries were cleared with it: the list is read anew
-    $("#dialog").close(); toast(again.issues_cleared ? `Back in line. ${again.issues_cleared === 1 ? "Its Issues entry was" : `Its ${again.issues_cleared} Issues entries were`} cleared.` : "Back in line."); refresh();
+    $("#dialog").close(); toast(again.issues_cleared ? `Next in line. ${again.issues_cleared === 1 ? "Its Issues entry was" : `Its ${again.issues_cleared} Issues entries were`} cleared.` : "Next in line."); refresh();
   }) }, "Retry");
   const head = { title: base(job.path), mono: true, actions: [sideBySide, ...origActions, retry], note: [pairNote, origNote].filter(Boolean).join(" ") || null };
   // The window opens with the result: four figures for a converted file, the reason for a file that was kept or failed.
@@ -1863,7 +1863,7 @@ const SHORT = {
   audio_mode: ["Automatic re-encodes lossless tracks only when it saves enough."],
   cpu_limit_pct: ["Share of the server's threads for video work. 100 means no limit."],
   concurrency: ["Searches run ahead of the one encode and one verification."],
-  queue_order: ["Ranks the queue only. Every file is still measured."],
+  queue_order: ["Ranks the queue only. Every file is still measured.", "A file you press Retry on runs next, whatever the order is. Several retried files run in the order you pressed them."],
   vmaf_floor: ["Protects difficult scenes that an average would hide.", "VMAF floor (worst 1%)"],
   max_attempts: ["Retries after a whole file misses the target."],
   learned_start: ["Saves search time on files like ones already done.", "Start from similar earlier files"],
