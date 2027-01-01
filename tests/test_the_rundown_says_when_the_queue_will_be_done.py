@@ -7,7 +7,7 @@ the count coloured (vc/eta.py).
   * a file's work is the pixels it holds, from its size and its bits per pixel; files are put into bands by it;
   * finished files give the mean seconds of the search, the encode and the verification for each kind of
     file and band, from the newest hundred of each; files that were never worked on are left out; too few
-    finished files give no figure (after 0.18.1: one rate per kind came out far too short on small clips
+    finished files give no figure (0.19.0: one rate per kind came out far too short on small clips
     when held against the owner's finished files);
   * a waiting file is counted by its kind and band, by its band over all kinds when its kind is rare there,
     by the mean of all files when its header has not been read, and with a few seconds of search when the

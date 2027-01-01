@@ -21,7 +21,8 @@ from .log import log
 from .redact import quote
 from .probe import TAG_MARKER, MediaInfo, disposition_args, probe, unlabelled_wide_colour, use_picture_colours
 from .quality import whole
-from .tools import FFPROBE, Cancelled, ErrorLines, Stalled, ToolError, Work, encoding, out_of_video_memory, run, run_ffmpeg, working
+from .tools import (FFPROBE, Cancelled, ErrorLines, Stalled, ToolError, Work, encoding, named_reason, out_of_video_memory, run, run_ffmpeg,
+                    working)
 
 CODEC_NAMES = {"hevc": "hevc", "av1": "av1"}
 
@@ -474,25 +475,6 @@ def purge_leftovers(db) -> int:
     if removed:
         log.info("Startup: removed %d leftover temp item(s) from an interrupted run", removed)
     return removed
-
-
-# What ffmpeg prints last when a run ends early. None of it says why: the line before does.
-CLOSING_LINES = ("Nothing was written into output file", "Conversion failed", "Error while filtering", "Terminating thread",
-                 "Task finished with error code", "Error sending frames to consumers", "Could not open encoder before EOF")
-
-
-def named_reason(stderr: str | None, otherwise: str, paths: tuple = ()) -> str:
-    """The last line of a failed ffmpeg run that names the reason, without the lines such a run always closes with.
-
-    `paths` are taken out of the text: a line can name the file, and this goes into the log.
-    """
-    lines = [re.sub(r"^\[[^\]]*\]\s*", "", line.strip()) for line in (stderr or "").strip().splitlines() if line.strip()]
-    telling = [line for line in lines if not any(mark in line for mark in CLOSING_LINES)]
-    said = (telling or lines or [otherwise])[-1]
-    for path in paths:
-        if path:
-            said = said.replace(str(path), "the file")
-    return said[:300]
 
 
 def shown_alike(info: MediaInfo, out: MediaInfo, copied: bool) -> tuple[bool, str]:

@@ -303,6 +303,33 @@ The first two whole conversions, on 0.1.0:
   30,000 made-up finished files of those sizes gave two parts of 28 MB together, written in 8 seconds
   (19 seconds redacted) on the 4-core test machine with about 30 MB of memory.
 
+## Queue finish time and possible savings (0.19.0)
+
+Both figures are estimates from stored results. Their numbers come from comparisons on exported results
+of the owner's library and are to be changed only with a new comparison.
+
+Finish time (`vc/eta.py`). The 0.18.1 method, one rate of seconds per million pixels for each kind of
+file divided by the steps that ran at once, gave 0.33 and 0.36 of the real time on two stretches of
+small clips and 0.80 to 1.19 on large files. Two causes: seconds per million pixels fall by a factor of
+ten from the smallest files to the largest, because a search costs nearly the same whatever the length,
+and the steps that run at once fall to little over one on small files, where the search is the
+bottleneck. The method in use: bands by the pixels a file holds (under 2,000 million, then steps of a
+factor 3), the mean seconds of each step from the newest 100 finished files of a kind and band (at
+least 5, otherwise the band over all kinds, otherwise all files), the largest of the three sums. On
+seven stretches of the log it was made with: 1.40, 0.78, 1.20, 0.96, 0.48, 0.95, 0.83 of real (the 0.48
+is a stretch of twelve large 4K files). On the following night, learning only from before it: 0.89
+over the night, 0.79 to 1.04 by stretch; the 0.18.1 method gave 0.97 there, since that night's files
+resembled the newest ones. Not covered: more than one file analyzed at a time.
+
+Possible savings (`learn.saving_model`). On 128 finished files with a shown figure, each estimated only
+from files finished before it: the mean by kind (codec, size class, range, bitrate step) missed by 19.0
+points of the file's size at the median and was 12% too high in total; weighing by nearness (widths of
+0.4 doublings of bits per pixel and 0.7 of picture size and of frame rate) with a factor 30 for the
+same folder gave 14 points and 2%; without the folder factor 17.8 points. Folder factors from 10 to 100
+all helped; the widths were not fitted. On 254 files of the following night: 16.0 against 16.8 points,
+2% against 6% too high, and worse on 18 files that were HEVC already (12.0 against 8.8). So the gain on
+new files is about a point. Sources that are HEVC already stay about 1.6 times too high.
+
 ## Library shape (for estimates)
 
 From a header scan of the owner's library: about 91% HEVC by size, 59% at 2160p and 53% HDR. The SDR part

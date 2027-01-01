@@ -5,6 +5,7 @@ import contextlib
 import contextvars
 import logging
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -475,10 +476,22 @@ def run_encode_into_score(encode: list[str], score: list[str], expected_frames: 
     watch = _Watch([producer, consumer], cancel)
     state = {"bytes": 0, "encoded": 0, "scored": 0}
     said: dict[str, list[str]] = {"encode": [], "score": []}
+    # Set when the scorer went away while the encoder was still writing. Nothing reads the encoder's output
+    # from then on, so it would stand still on a full pipe; it is ended here, and what the scorer said is
+    # the reason to report. (Up to 0.18.1 the encoder was left to a 30 second wait and then reported, as
+    # "ffmpeg exited with code -9", with a line of its progress for a reason.)
+    cut = threading.Event()
+    unkept: list[OSError] = []
+
+    def end_encoder():
+        cut.set()
+        if producer.poll() is None:
+            producer.kill()
 
     def pump():
-        sink = open(keep, "wb") if keep else None
+        sink = None
         try:
+            sink = open(keep, "wb") if keep else None
             while True:
                 chunk = producer.stdout.read(1 << 18)  # type: ignore[union-attr]
                 if not chunk:
@@ -486,9 +499,15 @@ def run_encode_into_score(encode: list[str], score: list[str], expected_frames: 
                 state["bytes"] += len(chunk)
                 if sink:
                     sink.write(chunk)
-                consumer.stdin.write(chunk)  # type: ignore[union-attr]
-        except (BrokenPipeError, ValueError, OSError):
-            pass  # the scorer went away; its exit code and output say why
+                try:
+                    consumer.stdin.write(chunk)  # type: ignore[union-attr]
+                except (BrokenPipeError, ValueError, OSError):
+                    end_encoder()   # the scorer went away; its exit code and output say why
+                    break
+        except (ValueError, OSError) as exc:   # the stream could not be kept, or a pipe was closed under the read
+            unkept.append(exc if isinstance(exc, OSError) else OSError(str(exc)))
+            if producer.poll() is None:
+                producer.kill()
         finally:
             if sink:
                 sink.close()
@@ -501,7 +520,7 @@ def run_encode_into_score(encode: list[str], score: list[str], expected_frames: 
         for raw in producer.stderr:  # type: ignore[union-attr]
             line = raw.decode("utf-8", "replace").strip()
             key, sep, value = line.partition("=")
-            if sep and key in _PROGRESS_KEYS:
+            if sep and (key in _PROGRESS_KEYS or key.startswith("stream_")):   # "stream_0_0_q=20.0" is progress too, and no reason
                 if key == "frame":
                     state["encoded"] = int(_float(value))
                     watch.moved("encoded", value)
@@ -532,6 +551,8 @@ def run_encode_into_score(encode: list[str], score: list[str], expected_frames: 
             except subprocess.TimeoutExpired:
                 proc.kill()
                 proc.wait()
+            if proc is consumer and consumer.returncode != 0 and producer.poll() is None:
+                end_encoder()   # the scorer ended with an error: the encoder has nobody to write for
         watch.close()
         for t in threads:
             t.join(timeout=10)
@@ -540,11 +561,36 @@ def run_encode_into_score(encode: list[str], score: list[str], expected_frames: 
     if watch.stalled:
         raise Stalled(f"the sample encode or its scoring made no progress for {_stall_text()} and was stopped",
                       "\n".join(said["encode"] + said["score"]))
+    if cut.is_set():   # the encoder's own exit code is that of being ended here and says nothing
+        if consumer.returncode != 0:
+            raise ToolError(f"ffmpeg (scoring) exited with code {consumer.returncode}", "\n".join(said["score"]))
+        raise ToolError("the scoring ended before the encode had finished", "\n".join(said["score"] or said["encode"]))
+    if unkept:
+        raise ToolError(f"the encoded stream could not be passed on: {unkept[0]}", "\n".join(said["encode"]))
     if producer.returncode != 0:
         raise ToolError(f"ffmpeg exited with code {producer.returncode}", "\n".join(said["encode"]))
     if consumer.returncode != 0:
         raise ToolError(f"ffmpeg (scoring) exited with code {consumer.returncode}", "\n".join(said["score"]))
     return state
+
+
+# What ffmpeg prints last when a run ends early. None of it says why: the line before does.
+CLOSING_LINES = ("Nothing was written into output file", "Conversion failed", "Error while filtering", "Terminating thread",
+                 "Task finished with error", "Error sending frames to consumers", "Could not open encoder before EOF")
+
+
+def named_reason(stderr: str | None, otherwise: str, paths: tuple = ()) -> str:
+    """The last line of a failed ffmpeg run that names the reason, without the lines such a run always closes with.
+
+    `paths` are taken out of the text: a line can name the file, and this goes into the log.
+    """
+    lines = [re.sub(r"^\[[^\]]*\]\s*", "", line.strip()) for line in (stderr or "").strip().splitlines() if line.strip()]
+    telling = [line for line in lines if not any(mark in line for mark in CLOSING_LINES)]
+    said = (telling or lines or [otherwise])[-1]
+    for path in paths:
+        if path:
+            said = said.replace(str(path), "the file")
+    return said[:300]
 
 
 def _float(value: str) -> float:

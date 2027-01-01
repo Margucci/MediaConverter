@@ -259,10 +259,11 @@ def _bitrate_step(bpp: float) -> int:
     return round(math.log2(bpp)) if bpp > 0 else 0   # files within about a factor of two share a step
 
 
-# How near an earlier file is to a waiting one (after 0.18.1). Held against the owner's finished files, the mean by
-# kind alone came out 12% too high over all files and missed a file by 19 points of its size at the median; with
-# nearer files weighing more it was 2% and 14 points. The widths and weights are the ones of that comparison:
-# change them only with a new one.
+# How near an earlier file is to a waiting one (0.19.0). Held against the owner's finished files, the mean by kind
+# alone came out 12% too high over all files and missed a file by 19 points of its size at the median; with nearer
+# files weighing more it was 2% and 14 points. On the night after, with files the method had not seen, the gain was
+# smaller: 17 to 16 points, 6% to 2%. The widths and weights are the ones of that comparison: change them only with
+# a new one (docs/tuning.md).
 NEAR_BPP = 0.4        # doublings of the bits per pixel at which an earlier file weighs 0.61 of a file with the same
 NEAR_PIXELS = 0.7     # the same for the pixels of the picture
 NEAR_FPS = 0.7        # and for the frame rate

@@ -12,7 +12,7 @@ used to fail as something the program should change, and a Retry failed the same
   * the same clip without the pair converts in one encode, without the option;
   * the same pictures in a Matroska file convert in one encode: nothing is moved there;
   * the repeated encode is not one of the "Attempts per file": with one attempt allowed the file is still
-    converted, in two encodes (after 0.18.1, the owner's pick; 0.18.1 counted it and failed such a file).
+    converted, in two encodes (0.19.0, the owner's pick; 0.18.1 counted it and failed such a file).
 Every name and figure is made up; the stand-ins are built with ffmpeg alone.
 """
 import subprocess

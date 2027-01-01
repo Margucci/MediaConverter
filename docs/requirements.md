@@ -248,8 +248,8 @@ Decided after a run in which the encoder was idle for a third of the time while 
   leaving the failure as it was).
 - The Rundown shows each waiting file's saving figure in both queue orders, worded "possible savings":
   "expected saving" read as too definite (0.18.0, the owner's wish).
-- The possible savings are to be as close to what files really save as the stored results allow (after
-  0.18.1, the owner's agreement to a method held against his finished files): every earlier file of the
+- The possible savings are to be as close to what files really save as the stored results allow
+  (0.19.0, the owner's agreement to a method held against his finished files): every earlier file of the
   same source codec and range counts, weighed by how near it is in bits per pixel, picture size and
   frame rate, and thirty times more when it lies in the waiting file's own folder. The figure stays a
   ranking aid and a hint: it decides nothing about a conversion.
@@ -267,15 +267,17 @@ Decided after a run in which the encoder was idle for a third of the time while 
   #H, #M remaining · Done around <date>", with only the count coloured (0.18.1, the owner's wish and
   wording). It is to be worked out from the information the app has gathered about each file, not from
   a rate of files per hour (the owner's wish). While the queue is paused the heading shows the time that is
-  left and no date (after 0.18.1, the owner's wish; 0.18.1 showed nothing then). The developer's reading,
+  left and no date (0.19.0, the owner's wish; 0.18.1 showed nothing then). The developer's reading,
   open to change: no figure before five files have been worked on; the time of day is added to the date
   when less than a day is left.
 - A source in which two neighbouring pictures carry one time is converted with the second moved by one
   tick, instead of failing its frame times (0.18.1, approved by the owner). The developer's reading,
   open to change: the option is used only on a second encode, after "frame times" alone has failed and
   the place was found, and only for MP4 and MOV; no other file's encode is changed by it. That encode is
-  not one of the "Attempts per file" (after 0.18.1, the owner's pick): it repeats a setting and is no try
+  not one of the "Attempts per file" (0.19.0, the owner's pick): it repeats a setting and is no try
   at the quality target.
+- When the one-process sample method is given up for a file, the note says what the scoring reported,
+  and the app does not wait before it goes on with the other method (0.19.0, approved by the owner).
 - The player has a volume control (0.17.0, the owner's wish).
 - A kept original can be played from its details, like a converted file (0.17.0, the owner's wish).
 - The warning "Frame count or rate mismatch" is left out where the pictures a file hides itself explain

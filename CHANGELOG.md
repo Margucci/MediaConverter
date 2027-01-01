@@ -3,6 +3,71 @@
 All notable changes are recorded here. Versions follow [Semantic Versioning](https://semver.org/).
 The version number lives in the `VERSION` file and is shown in the web UI under About and Settings.
 
+## [0.19.0] - 2027-01-01
+
+### Highlights
+- **The queue's finish time is far closer for small files.** Held against the owner's finished files, the
+  figure of 0.18.1 was about a third of the real time on small clips: a search costs nearly the same for
+  a short clip as for a film, and one rate per kind of file cannot show that. The estimate now takes the
+  mean seconds of the search, the encode and the verification from the newest hundred finished files of
+  the same kind and of about the same amount of picture, sums each step over the queue and takes the
+  largest of the three sums, since one file is searched, one encoded and one verified at a time. On
+  stretches of that log the new figure was between about a fifth short and two fifths long; on a night
+  of large files it was about a tenth short, where the old one was nearly right.
+- **While the queue is paused the heading still says how much time is left.** It reads "1,250 in queue ·
+  Estimated 3D, 4H, 12M remaining", without the date, and stands still until the queue goes on. 0.18.1
+  showed nothing there, which looked like a fault.
+- **Possible savings go by the nearest earlier files.** Every earlier file of the same source codec and
+  range counts, weighed by how near it is in bits per pixel, picture size and frame rate, and thirty
+  times more when it lies in the waiting file's own folder. On the files the method was made with, the
+  typical miss fell from 19 to 14 points of a file's size; on the night after it, from 17 to 16, and the
+  total for all files from 6% to 2% too high. The gain is small, and sources that are HEVC already are
+  still set too high. The figure only ranks the queue and informs; it decides nothing.
+- **The encode that repairs shared picture times is no longer one of the attempts.** A file in which two
+  pictures carry one time is encoded once more at the same setting (0.18.1). That encode used up one of
+  the "Attempts per file", so such a file had one try fewer at the quality target.
+- **A sample method that is given up says why, and at once.** When the scoring side of the one-process
+  sample method stopped early, the app waited 30 seconds, ended the encoder itself and reported "ffmpeg
+  exited with code -9" with a line of the encoder's progress as the reason. It now ends the encoder at
+  once and reports what the scorer said.
+
+### Upgrade notes
+- At the first start, earlier results get the frame rate of their source from History, and the header
+  of every waiting file is read once more in the background. Each waiting file keeps its figure until
+  its header has been read; on a queue of thousands this takes some minutes. The log says how many.
+- The possible savings of waiting files change with this version, and with them the order of a queue
+  that runs "Biggest possible savings first".
+- The hourly log line reads "Queue finish estimate: N waiting, A h of search, B h of encode, C h of
+  verification, done in Z h (from M finished files)".
+- `/api/status` carries `finish` also while the queue is paused.
+- Results restored from a backup that an older version made hold no frame rate; such a result counts as
+  24 pictures a second.
+
+### Added
+- `outcomes.fps`: the source's frame rate of every new result. `jobs.facts` of a waiting file holds
+  `fps` too.
+- `learn.saving_model`, `learn.expected_share`: the possible savings from earlier files gathered in
+  cells and weighed in two steps, so that a queue of thousands is weighed in a fraction of a second.
+- `eta.band`, `eta.means`, `eta.file_steps`: the finish estimate by kind, band and step.
+- `quality.said_why`: the line of a failed tool's output that names the reason.
+
+### Changed
+- `eta.estimate` returns `steps` (the seconds of search, encode and verification) in place of
+  `work_seconds` and `at_once`. `eta.rates`, `eta.file_seconds`, `eta.at_once` and
+  `Database.recent_spans` are gone.
+- The worker builds the table of earlier results anew only when a result was added or a setting it
+  rests on changed, not on every pass.
+- `named_reason` and `CLOSING_LINES` live in `vc/tools.py`; `pipeline.named_reason` still names it.
+  "Task finished with error" counts as a closing line in either wording.
+
+### Fixed
+- `tools.run_encode_into_score` left an encoder whose scorer had gone to a 30 second wait, and reported
+  the encoder's exit after it was ended by the app. The scorer's exit code and message are reported
+  first now, a scorer that ends without an error before the encode is done is named as that, and a line
+  of the encoder's progress ("stream_0_0_q=...") is no longer kept as something it said.
+- A file whose repair encode for shared picture times was its last attempt failed although a try at
+  the quality target was left to it by the setting.
+
 ## [0.18.1] - 2026-12-31
 
 ### Highlights

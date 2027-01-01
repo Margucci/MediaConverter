@@ -76,7 +76,7 @@ updates weekly as pull requests; `tests/test_dependencies.py` checks the files s
 - CI (`.github/workflows/build.yml`) runs the tests and builds the image on pushes to `main` and
   `develop`, on version tags and on pull requests. Other branches build nothing. A pull request builds
   the image without publishing it. After the image of `main` is pushed, the job tags the commit with the
-  version (`v0.18.1`); the app's update notice announces a version only once that tag exists, so never
+  version (`v0.19.0`); the app's update notice announces a version only once that tag exists, so never
   make such a tag by hand before the image is out.
 
 Release checklist:
@@ -403,20 +403,20 @@ Release checklist:
   If there is one, the same setting is encoded once more with `pipeline.RETIME` before `-i`, which moves
   such a picture by one tick. `RETIME` goes on no other encode: it has run in software only, and an
   input option on every file's encode needs the owner's word and a run on a GPU. That one encode is not
-  one of the "Attempts per file" (after 0.18.1, the owner's pick: it repeats a setting, so it is no try at
+  one of the "Attempts per file" (0.19.0, the owner's pick: it repeats a setting, so it is no try at
   the quality target); the loop's `allowed` rises by one for it. A second failure fails as before. An open page learns of an update from `version` in `/api/status`
   (`reloadBar`); the page must never load again by itself.
 - **The queue's finish estimate is worked out in the background, from stored rows only** (`vc/eta.py`,
   0.18.1). It reads every waiting row, so it runs in the worker's estimate loop at most once a minute
   and the status hands out the stored figure; never work it out in a request. It measures nothing and
   reads no file. A change to how it counts needs figures from the owner's log (the hourly line "Queue
-  finish estimate" against when the queue really ended), not a guess. The method after 0.18.1 came from
+  finish estimate" against when the queue really ended), not a guess. The method of 0.19.0 came from
   such figures: the first one (one rate per kind, divided by "steps at once") was two to three times
   too short on small clips. It now sums the mean seconds of search, encode and verification by kind of
   file and band of pixels held, and takes the largest sum; the band edges and the counts in `eta.py`
   are the ones that were tested on the owner's log, so change them only with a new comparison.
 - **The possible savings weigh earlier files by nearness, in cells** (`learn.saving_model`,
-  `learn.expected_share`; after 0.18.1). The widths, the folder's factor and the weight of the kind's mean
+  `learn.expected_share`; 0.19.0). The widths, the folder's factor and the weight of the kind's mean
   are the ones of a comparison on the owner's finished files: change them only with a new one. Earlier
   files are gathered in cells and weighed in two steps (`learn._weighed`); never weigh every waiting
   file against every earlier row, which is seconds of work in the web process for each finished file.
@@ -447,9 +447,17 @@ Release checklist:
   ("View video"). A restored original stays unavailable, and a Test bench result never plays alone.
   A kept original (status "skipped") is `single` with `kept`: the original by itself, while it is still
   the file the job read; no button once it is not.
-- The reason a GPU-frames encode fell back is taken from ffmpeg's output with `pipeline.named_reason`,
-  which skips the lines every failed run closes with and takes file paths out. Use it wherever one line
-  of a failed run goes into the log.
+- The reason a GPU-frames encode fell back is taken from ffmpeg's output with `tools.named_reason`
+  (`pipeline.named_reason` is the same function), which skips the lines every failed run closes with and
+  takes file paths out. Use it wherever one line of a failed run goes into the log. For the note that
+  the one-process sample method was given up, `quality.said_why` takes libvmaf's first complaint when
+  there is one: what follows it is fall-out.
+- **In `tools.run_encode_into_score` a process nobody reads from is ended at once.** When the scorer is
+  gone, or ended with an error, the encoder is ended there (`end_encoder`) and the failure is reported
+  as the scoring's, with what the scorer said; the encoder's own exit code is then that of being ended
+  and is never reported. Up to 0.18.1 it was left to a 30 second wait and reported as "exited with code
+  -9". A key of ffmpeg's progress report is never kept as something a tool said (`_PROGRESS_KEYS`,
+  `stream_...`).
 - **A sample's filter cuts at `Sample.cut_at`, never at `Sample.start`.** ffmpeg takes a file's start
   time off every time it reads from it, and a stream-copied excerpt can start above zero (an MP4 or MOV
   whose keyframe is stored ahead of pictures shown before it). `start` is the place as ffprobe lists it,

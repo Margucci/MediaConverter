@@ -187,7 +187,7 @@ class Database:
             self._conn.execute("ALTER TABLE outcomes ADD COLUMN path TEXT NOT NULL DEFAULT ''")
         if "scored_4k" not in outcome_columns:  # 0.17.1: which quality model scored the file; empty in older rows
             self._conn.execute("ALTER TABLE outcomes ADD COLUMN scored_4k INTEGER")
-        if "fps" not in outcome_columns:  # after 0.18.1: the possible savings weigh earlier files by frame rate too
+        if "fps" not in outcome_columns:  # 0.19.0: the possible savings weigh earlier files by frame rate too
             self._conn.execute("ALTER TABLE outcomes ADD COLUMN fps REAL NOT NULL DEFAULT 0")
         # After the column exists (it does not in a database from before 0.11.0 until the line above has run).
         self._conn.execute("CREATE INDEX IF NOT EXISTS outcomes_path ON outcomes(path)")  # 0.12.0: one file's results, for the file list
