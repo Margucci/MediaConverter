@@ -187,6 +187,5 @@ it cannot recognize a name that appears somewhere it has never seen it.
 
 
 def _user_roots(db) -> list[str]:
-    settings = db.settings()
-    roots = [*config.MEDIA_ROOTS, settings["output_dir"], settings["backup_dir"], *(w["path"] for w in db.watches())]
-    return sorted({r for r in roots if r}, key=len, reverse=True)
+    from . import redact
+    return redact.user_roots(db)

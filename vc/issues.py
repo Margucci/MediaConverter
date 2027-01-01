@@ -19,7 +19,7 @@ with the plain wording the page shows.
 """
 from __future__ import annotations
 
-from . import __version__, config, redact
+from . import __version__, redact
 
 KINDS: dict[str, str] = {
     "ceiling": "Bitrate ceiling",
@@ -65,9 +65,7 @@ def record(db, job: dict, kind: str, message: str, data: dict | None = None, sev
 
 
 def user_roots(db) -> list[str]:
-    settings = db.settings()
-    roots = [*config.MEDIA_ROOTS, settings.get("output_dir", ""), settings.get("backup_dir", ""), *(w["path"] for w in db.watches())]
-    return sorted({r for r in roots if r}, key=len, reverse=True)
+    return redact.user_roots(db)
 
 
 def listing(db, redacted: bool = False) -> list[dict]:
@@ -80,7 +78,7 @@ def listing(db, redacted: bool = False) -> list[dict]:
                  "severity": "warning" if row.get("severity") == "warning" else "error",
                  "data": row["data"], "job": row["job"], "version": row["version"], "created": row["created"], "path": path}
         if hide:
-            scope = hide.scope([path])
+            scope = hide.scope([path, *hide.user_roots])   # a message can name the output or a backup folder as well as the file
             entry["path"] = hide.path(path)
             entry["message"] = scope(entry["message"])
             entry["data"] = hide.data(entry["data"], scope)

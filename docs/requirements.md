@@ -270,6 +270,10 @@ Decided after a run in which the encoder was idle for a third of the time while 
   smaller figure in the text colour, "+ <size> possible savings from N files in the queue" (queued
   after 0.19.0, the owner's wish and his pick of four drawings). It is the sum of the figures the
   Rundown shows file by file; files not read yet are named as such; nothing is shown for an empty queue.
+- A redacted export shows no folder named in Settings: the output folder, the backup folder for
+  originals and the app backup folder are coded in the settings file, in log lines and in Issues
+  messages, quoted or not, and so is a storage location chosen in the app (queued after 0.19.0, approved
+  by the owner after a redacted log export showed the app backup folder in plain text).
 - Retry takes the file's open entries, warnings and errors, off the Issues list and out of the tab's
   counts at once; if the new run meets the problem again, it is listed anew (queued after 0.19.0, the
   owner's wish). The developer's reading: this holds for the Retry buttons (History and the details),

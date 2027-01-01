@@ -97,6 +97,12 @@ Release checklist:
 
 - Plain, specific wording in the UI, logs and messages. A skipped or failed file always says why.
 - Every path written to the log goes through `redact.quote()`, so redacted exports can find it.
+- A setting that holds a folder has a name that ends in `_dir` and is added to `redact.user_roots`, the one
+  list of the user's folders that every redacted export goes by (log export, Issues export, Test bench
+  export). A redacted export once showed the app backup folder in its settings file because the list of
+  folder settings did not have the newer setting; `Redactor.data` now codes by the name's ending as well,
+  and `tests/test_a_redacted_export_codes_every_folder_named_in_settings.py` goes by `config.DEFAULTS`,
+  so a free-text setting added later is tested without anyone listing it.
 - Settings live in `vc/config.py` (`DEFAULTS`, with allowed values in `CHOICES` and `RANGES`). A new
   setting needs a default there, a field in `SETTING_FIELDS` and a place on one page of `SETTINGS_PAGES`
   (`web/app.js`; a short line in `SHORT`, and `SHOWN_WHEN` if it applies only sometimes), and a changelog

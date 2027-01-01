@@ -24,6 +24,11 @@ New requests go here with the date; nothing is built until the owner says so.
 - **Statistics: the queue's possible savings under the space saved total** (2027-01-01, the owner's wish
   and pick). Prepared on the holding branch (`Database.queue_savings`, `queueSavings` in `web/app.js`).
   Waits for the build word.
+- **Redacted exports code the app backup folder** (2027-01-01, approved by the owner). The settings file
+  of a redacted log export showed it in plain text. Prepared on the holding branch: one list of the
+  user's folders (`redact.user_roots`, now with the app backup folder and chosen storage locations),
+  coding by the setting's name ending, and the Issues export now hides the settings folders in unquoted
+  messages as well (found by the new test). Waits for the build word.
 - **Issues: Retry clears the file's entries, and a dismissal leaves a newer entry alone** (2027-01-01,
   the owner's wish and approval). Prepared on the holding branch (`Database.clear_issues_of`,
   `dismiss_issues(ids, shown)`, `dismiss` in `web/app.js`). Waits for the build word.

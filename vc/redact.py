@@ -28,7 +28,8 @@ from . import config
 KEY_FILE = "redaction.key"
 REDACTED = "(redacted)"
 TITLE_KEYS = {"title"}  # track titles name the content as surely as a file name does
-PATH_KEYS = {"path", "output_path", "root", "output_dir", "backup_dir", "kept"}
+PATH_KEYS = {"path", "output_path", "root", "output_dir", "backup_dir", "app_backup_dir", "kept"}
+PATH_ENDINGS = ("_dir", "_path", "_folder")   # a setting or field named like this holds a folder or a file, also one added later
 MIN_NAME = 4  # shorter names are only replaced as part of a whole path
 # Extensions that say what kind of file something is without saying which file.
 KEPT_EXTENSIONS = config.VIDEO_EXTENSIONS | {".srt", ".ass", ".ssa", ".sub", ".idx", ".sup", ".vcpart", ".json", ".hevc", ".bin", ".txt", ".log"}
@@ -41,6 +42,19 @@ CODED = re.compile(r"^\.?\[[0-9a-f]{8}\](\.[0-9A-Za-z]+)*$")
 _APP_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # Program and system locations. They are the same on every installation and are needed to read a traceback.
 SYSTEM_PREFIXES = tuple({_APP_ROOT + "/", sys.prefix + "/", sys.base_prefix + "/", "/usr/", "/opt/", "/lib/", "/proc/", "/sys/", "/dev/"})
+
+
+def user_roots(db) -> list[str]:
+    """Every folder that holds the user's files or was chosen by the user, longest first: what a redacted export must not show.
+
+    The media folders, the folders named in Settings (output, backup of originals, app backup), the watch
+    folders and the storage locations an Admin gave a role. A folder setting added later belongs here too.
+    """
+    settings = db.settings()
+    chosen = db.meta("locations", {}) or {}
+    roots = [*config.MEDIA_ROOTS, *(str(settings.get(k) or "").strip() for k in ("output_dir", "backup_dir", "app_backup_dir")),
+             *(w["path"] for w in db.watches()), *(chosen if isinstance(chosen, dict) else [])]
+    return sorted({r for r in roots if r}, key=len, reverse=True)
 
 
 def quote(path) -> str:
@@ -165,7 +179,7 @@ class Redactor:
         if isinstance(value, str):
             if key in TITLE_KEYS:
                 return REDACTED if value else value
-            if key in PATH_KEYS and value.startswith("/"):
+            if value.startswith("/") and (key in PATH_KEYS or key.endswith(PATH_ENDINGS)):
                 return self.path(value)
             return apply(value)
         return value
