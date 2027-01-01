@@ -5,7 +5,17 @@ item here when it ships. Nothing is built until the owner says so (see AGENTS.md
 
 ## Queued for the next build
 
-Nothing is queued. New requests go here with the date; nothing is built until the owner says so.
+New requests go here with the date; nothing is built until the owner says so.
+
+- **History's filter box finds a job by its number** (2027-01-01, the owner's report: a job number typed
+  there listed nothing). Prepared on the holding branch: `db.job_number`, `Database._job_filter`,
+  `tests/test_the_history_filter_finds_a_job_by_its_number.py`. Waits for the build word.
+- **A video with an odd picture width or height in the one-process sample method** (2027-01-01). The
+  encoder rounds the size up to even, the scorer then gets a reference and an encode of different sizes
+  and libvmaf refuses them; the app falls back to the per-sample method, which gives a result. Seen on
+  one file of the owner's library, named by the warning's note since 0.19.0. The fix is not decided:
+  it must first be known how the per-sample method and the final check bring the two sizes together,
+  and that they score the right pictures.
 
 ## Next data to collect
 

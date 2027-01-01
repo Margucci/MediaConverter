@@ -261,6 +261,8 @@ Decided after a run in which the encoder was idle for a third of the time while 
   warnings.
 - In History the job number stands in place of the "#" column, the place in the list (0.18.1, the
   owner's wish; 0.18.0 showed both).
+- A job number typed into History's filter box lists that job, beside the files whose path holds the
+  same digits (queued after 0.19.0, the owner's wish; the box matched the path only).
 - A page that was open while the app was updated says "Version X is installed" above every page, with a
   Reload button; it does not load again by itself (0.18.1, the owner's choice among four ways).
 - The Rundown's heading says when the queue will be done, behind the count: "N in queue · Estimated #D,

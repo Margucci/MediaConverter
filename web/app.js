@@ -841,7 +841,7 @@ function viewHistory() {
     h("div", { class: "between" }, h("span", { class: "label", id: "hist-count" }, histCount()),
       h("button", { need: "operator", class: "quiet", onclick: guard(() => api("/jobs/clear?which=history", "POST").then(refresh)) }, "Clear history")),
     h("div", { class: "filterbar histbar" },
-      h("input", { id: "histName", type: "text", placeholder: "Filter by file or folder name", "aria-label": "Filter History by file or folder name", value: state.hist.name,
+      h("input", { id: "histName", type: "text", placeholder: "Filter by file or folder name, or job number", "aria-label": "Filter History by file or folder name, or by job number", value: state.hist.name,
         oninput: (e) => { state.hist.name = e.target.value; clearTimeout(histTimer); histTimer = setTimeout(guard(histApply), 250); } }),
       pick("status", "histStatus", "Status", HIST_STATUS),
       h("label", { class: "msg" }, "Sub-status ",

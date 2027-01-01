@@ -168,6 +168,16 @@ def _like(text: str) -> str:
     return text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
 
+def job_number(text: str) -> int | None:
+    """The job number typed into a filter box, or None when the text is not one: digits alone, a "#" before them allowed.
+
+    Numbers SQLite cannot hold as an id are no job's number."""
+    digits = text.strip().removeprefix("#").strip()
+    if not digits.isascii() or not digits.isdigit() or len(digits) > 18:
+        return None
+    return int(digits)
+
+
 class Database:
     def __init__(self, path: str | None = None):
         self.path = path or os.path.join(config.DATA_DIR, "mediaconverter.db")
@@ -518,8 +528,8 @@ class Database:
 
     @staticmethod
     def _job_filter(statuses, kind, name: str = "", sub: str = "") -> tuple[str, list]:
-        """The WHERE part shared by a job list and its count: statuses, kinds, text the file's path must contain,
-        and `sub`, History's second filter: "w:<kind>" for a warning the job carries, "r:<reason>" for its reason."""
+        """The WHERE part shared by a job list and its count: statuses, kinds, text the file's path must contain
+        (or, when the text is a number, the job of that number: `job_number`), and `sub`, History's second filter: "w:<kind>" for a warning the job carries, "r:<reason>" for its reason."""
         args, where = [], []
         if statuses:
             where.append(f"status IN ({','.join('?' * len(statuses))})")
@@ -529,8 +539,14 @@ class Database:
             where.append(f"kind IN ({','.join('?' * len(kinds))})")
             args += kinds
         if name:  # as typed: % and _ are letters here, not wildcards
-            where.append("path LIKE ? ESCAPE '\\'")
-            args.append("%" + name.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%")
+            like = "%" + name.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+            number = job_number(name)
+            if number is None:
+                where.append("path LIKE ? ESCAPE '\\'")
+                args.append(like)
+            else:  # a number is also the job the pages and the log name by it; a name can hold the same digits
+                where.append("(path LIKE ? ESCAPE '\\' OR id = ?)")
+                args += [like, number]
         if sub.startswith("r:"):
             where.append("reason = ?")
             args.append(sub[2:])
