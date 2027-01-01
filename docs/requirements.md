@@ -275,8 +275,10 @@ Decided after a run in which the encoder was idle for a third of the time while 
   wording). It is to be worked out from the information the app has gathered about each file, not from
   a rate of files per hour (the owner's wish). While the queue is paused the heading shows the time that is
   left and no date (0.19.0, the owner's wish; 0.18.1 showed nothing then). The developer's reading,
-  open to change: no figure before five files have been worked on; the time of day is added to the date
-  when less than a day is left.
+  open to change: no figure before five files have been worked on. "Done around" carries the hour, to
+  the nearest one: the hour alone when that is today ("8 PM"), "tomorrow at 8 PM" the day after, the
+  date with the hour from then on ("Mar 5 at 8 PM"); the day is read after the rounding (queued after
+  0.19.0, the owner's wording; before, a date alone, with a time only when under a day was left).
 - A source in which two neighbouring pictures carry one time is converted with the second moved by one
   tick, instead of failing its frame times (0.18.1, approved by the owner). The developer's reading,
   open to change: the option is used only on a second encode, after "frame times" alone has failed and

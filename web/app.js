@@ -703,11 +703,24 @@ function queueFinish(st) {
   }
   const done = f.at + f.seconds, left = done - (st.time || Date.now() / 1000);
   if (left < 30) return null;   // the last file is about to end: no figure is better than "0M"
-  const day = new Date(done * 1000);
-  // within a day the hour says more than the date
-  const around = left < 86400 ? day.toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }) : day.toLocaleDateString([], { month: "short", day: "numeric" });
+  const around = doneAround(done, st.time || Date.now() / 1000);
   return h("span", { class: "msg queuefinish", id: "rundown-finish", title: hint },
     ` · Estimated ${finishParts(left)} remaining · Done around ${around}`);
+}
+// When the queue will be done, to the nearest hour, as the owner asked: the hour alone when that is today
+// ("8 PM"), "tomorrow at 8 PM" the day after, and the date with the hour from then on ("Mar 5 at 8 PM").
+// The day is read after the rounding, so 11:40 PM today is midnight tomorrow. Both times are seconds; the
+// day and the hour are the browser's own. Where the clock has 24 hours the hour is written "20:00".
+function doneAround(done, now, locale = []) {
+  const at = new Date(done * 1000);
+  at.setMinutes(at.getMinutes() >= 30 ? 60 : 0, 0, 0);   // 60 is the next full hour, also across midnight
+  const midnight = (time) => { const d = new Date(time); d.setHours(0, 0, 0, 0); return d; };
+  const days = Math.round((midnight(at) - midnight(now * 1000)) / 86400000);   // rounded: a day with a clock change is not 24 hours
+  const twelve = new Intl.DateTimeFormat(locale, { hour: "numeric" }).resolvedOptions().hour12;
+  const hour = at.toLocaleTimeString(locale, twelve ? { hour: "numeric" } : { hour: "2-digit", minute: "2-digit" });
+  if (days <= 0) return hour;
+  if (days === 1) return `tomorrow at ${hour}`;
+  return `${at.toLocaleDateString(locale, { month: "short", day: "numeric" })} at ${hour}`;
 }
 
 function viewQueue() {

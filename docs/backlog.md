@@ -18,6 +18,9 @@ New requests go here with the date; nothing is built until the owner says so.
   the holding branch: `encoders.even_picture`, `even_size`, `odd_sized`; the same trim on the reference
   of every score; CPU decoding for such a file; `tests/test_a_video_with_an_odd_picture_size_is_converted_without_its_last_column_or_row.py`.
   Waits for the build word. Not run on a GPU.
+- **"Done around" with the hour** (2027-01-01, the owner's wish and wording): the hour alone today,
+  "tomorrow at 8 PM", "Mar 5 at 8 PM", to the nearest hour. Prepared on the holding branch
+  (`doneAround` in `web/app.js`). Waits for the build word.
 
 ## Next data to collect
 
