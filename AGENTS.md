@@ -76,7 +76,7 @@ updates weekly as pull requests; `tests/test_dependencies.py` checks the files s
 - CI (`.github/workflows/build.yml`) runs the tests and builds the image on pushes to `main` and
   `develop`, on version tags and on pull requests. Other branches build nothing. A pull request builds
   the image without publishing it. After the image of `main` is pushed, the job tags the commit with the
-  version (`v0.19.0`); the app's update notice announces a version only once that tag exists, so never
+  version (`v0.20.0`); the app's update notice announces a version only once that tag exists, so never
   make such a tag by hand before the image is out.
 
 Release checklist:

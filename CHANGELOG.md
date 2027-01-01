@@ -3,6 +3,73 @@
 All notable changes are recorded here. Versions follow [Semantic Versioning](https://semver.org/).
 The version number lives in the `VERSION` file and is shown in the web UI under About and Settings.
 
+## [0.20.0] - 2027-01-01
+
+### Highlights
+- **Retry runs the file next, clears its Issues entries, and a job is found by its number.** A file
+  that is retried goes to the front of the queue whatever the queue order is, behind a file that was
+  started and behind files retried before it; while the queue is paused it waits there. Its warnings and
+  errors leave the Issues list and the tab's count at once, and come back only if the new run meets the
+  problem again. A job number typed into History's filter box lists that job.
+- **Two kinds of video that always failed are converted.** A video with an odd picture width or height
+  is encoded without its last column or row of pixels, since the encoders take even sizes only. A video
+  whose header calls its colours RGB although its pictures are stored as ordinary video gets the standard
+  colour label for its picture size; no colour value is changed. A video whose pictures really are RGB
+  is kept, with the reason shown.
+- **Further samples get up to six rounds instead of three.** A long file at risk has 25 more samples
+  scored before its encode, and the setting is lowered after each miss. A file could run out of rounds a
+  few hundredths under the target with a large saving still in reach, and ended as failed. The step
+  still ends as soon as a round misses at a setting whose predicted saving is below the minimum.
+- **"Done around" gives the hour, and Statistics shows what the queue may still save.** The heading
+  reads "Done around 8 PM" when the queue ends today, "tomorrow at 8 PM" the day after, and "Mar 5 at
+  8 PM" later, to the nearest hour. Under the space saved total stands a second, smaller figure: the
+  possible savings of the files waiting in the queue.
+- **Dismissing an Issues entry no longer removes a newer one for the same file.** There is one entry
+  per file and kind, and a later run writes it anew. A press on Dismiss beside last night's line also
+  removed today's warning before anyone had seen it. The page now dismisses what it showed, and says so
+  when an entry was found again meanwhile.
+- **Redacted exports code the app backup folder.** The settings file of a redacted log export showed it
+  in plain text. Every folder named in Settings and every storage location chosen in the app is coded
+  now, in all three redacted exports, in quoted and unquoted text.
+
+### Upgrade notes
+- A retried file now stands first in line. Move to top still puts a file ahead of it.
+- A file with an odd picture size, and one whose colour label is corrected, are decoded on the CPU in
+  every step, also where the graphics card decodes other files. Neither has run on a GPU yet.
+- The output of an odd-sized video is one column and/or one row smaller than its source; the check
+  "resolution" of such a conversion expects that size.
+- The details of every new job record the stored pixel format of the source.
+- The database gets one new column (`jobs.front`) at the first start.
+- Files worth a Retry after this version: those that failed on an odd picture size, on the colour label
+  "gbr", or for lack of rounds of further samples.
+
+### Added
+- `jobs.front` and `Database.retry_job`: the place a Retry gives, and the one write of a Retry.
+- `encoders.even_picture`, `even_size`, `odd_sized`: the trim of an odd-sized picture, first in every
+  encode and on the reference of every quality score.
+- `probe.mislabelled_rgb`, `probe.stores_rgb`, `MediaInfo.relabelled`, `encoders.relabel`: the corrected
+  colour label and the filter every decoding chain of such a file starts with. `encoders.in_memory_only`
+  keeps both kinds of file off the GPU paths.
+- `Database.queue_savings` and `queue` in the Statistics answer; `doneAround` on the page.
+- `Database.clear_issues_of`, `open_issues_among`, and `shown` on `POST /api/issues/dismiss`.
+- `redact.user_roots`: the one list of the user's folders for every redacted export.
+- The kept reason "RGB video" (a warning).
+
+### Changed
+- `pipeline.EXTRA_ROUNDS` is 6. The bar of that step rises by half of what is left with every round, and
+  its message names the round from the second on.
+- `db.QUEUE_ORDER` puts retried files (`front`) after started files and ahead of moved ones.
+- The Retry answer carries `issues_cleared`; the page answers "Next in line."
+- "Dismiss all" dismisses the entries the page showed; one that arrived since stays listed.
+- `Redactor.data` codes an absolute path under any name that ends in `_dir`, `_path` or `_folder`.
+
+### Fixed
+- A job number typed into History's filter box listed nothing: the filter read the path only.
+- An odd-sized video failed with every encoder configuration on a software encoder; on the NVIDIA
+  encoder its sample trials compared pictures of two sizes, and its check "resolution" could not pass.
+- A video with the colour label "gbr" failed on the encoder's refusal of that label.
+- The Issues export left a folder named in Settings readable where a message named it without quotes.
+
 ## [0.19.0] - 2027-01-01
 
 ### Highlights

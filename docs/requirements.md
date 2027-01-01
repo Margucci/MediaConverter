@@ -262,38 +262,37 @@ Decided after a run in which the encoder was idle for a third of the time while 
 - In History the job number stands in place of the "#" column, the place in the list (0.18.1, the
   owner's wish; 0.18.0 showed both).
 - A video whose picture has an odd width or height is converted without its last column or row of
-  pixels, only where the size is odd, because the encoders take even sizes only (queued after 0.19.0,
+  pixels, only where the size is odd, because the encoders take even sizes only (0.20.0,
   the owner's pick; the other way was to keep every such file as it is). The details say so, the
   quality is scored against the source without that column or row, and the check "resolution" expects
   the even size. A video copy keeps the exact size.
 - Statistics shows, right under the space saved total, what the waiting files may still save: a second,
-  smaller figure in the text colour, "+ <size> possible savings from N files in the queue" (queued
-  after 0.19.0, the owner's wish and his pick of four drawings). It is the sum of the figures the
+  smaller figure in the text colour, "+ <size> possible savings from N files in the queue" (0.20.0, the owner's wish and his pick of four drawings). It is the sum of the figures the
   Rundown shows file by file; files not read yet are named as such; nothing is shown for an empty queue.
 - A video whose header calls its colours RGB while its pictures are stored as ordinary video is converted
   with the standard colour label for its picture size, and no colour value is changed; a video whose
-  pictures really are RGB is kept with its reason (queued after 0.19.0, approved by the owner after such
+  pictures really are RGB is kept with its reason (0.20.0, approved by the owner after such
   a file failed on the encoder's refusal of the label).
 - A file that is retried runs next, whatever the queue order setting is: it stands at the front of the
   line, behind a file that was started and behind files retried before it, and waits there while the
-  queue is paused (queued after 0.19.0, the owner's wish). A file moved to the top afterwards is ahead of
+  queue is paused (0.20.0, the owner's wish). A file moved to the top afterwards is ahead of
   it (the developer's reading of "top").
 - The further samples before a long encode get up to six rounds instead of three, as long as the
-  predicted saving stays above the minimum (queued after 0.19.0, approved by the owner after a file
+  predicted saving stays above the minimum (0.20.0, approved by the owner after a file
   ran out of rounds a few hundredths under the target with over half of its size still to save).
 - A redacted export shows no folder named in Settings: the output folder, the backup folder for
   originals and the app backup folder are coded in the settings file, in log lines and in Issues
-  messages, quoted or not, and so is a storage location chosen in the app (queued after 0.19.0, approved
+  messages, quoted or not, and so is a storage location chosen in the app (0.20.0, approved
   by the owner after a redacted log export showed the app backup folder in plain text).
 - Retry takes the file's open entries, warnings and errors, off the Issues list and out of the tab's
-  counts at once; if the new run meets the problem again, it is listed anew (queued after 0.19.0, the
+  counts at once; if the new run meets the problem again, it is listed anew (0.20.0, the
   owner's wish). The developer's reading: this holds for the Retry buttons (History and the details),
   not for queuing the file again from the Library.
 - Dismissing an Issues entry removes the entry the page showed and never a newer one that a later run
-  wrote in its place; the page says when an entry stayed for that reason (queued after 0.19.0, approved
+  wrote in its place; the page says when an entry stayed for that reason (0.20.0, approved
   by the owner after a new warning vanished that way).
 - A job number typed into History's filter box lists that job, beside the files whose path holds the
-  same digits (queued after 0.19.0, the owner's wish; the box matched the path only).
+  same digits (0.20.0, the owner's wish; the box matched the path only).
 - A page that was open while the app was updated says "Version X is installed" above every page, with a
   Reload button; it does not load again by itself (0.18.1, the owner's choice among four ways).
 - The Rundown's heading says when the queue will be done, behind the count: "N in queue · Estimated #D,
@@ -303,8 +302,7 @@ Decided after a run in which the encoder was idle for a third of the time while 
   left and no date (0.19.0, the owner's wish; 0.18.1 showed nothing then). The developer's reading,
   open to change: no figure before five files have been worked on. "Done around" carries the hour, to
   the nearest one: the hour alone when that is today ("8 PM"), "tomorrow at 8 PM" the day after, the
-  date with the hour from then on ("Mar 5 at 8 PM"); the day is read after the rounding (queued after
-  0.19.0, the owner's wording; before, a date alone, with a time only when under a day was left).
+  date with the hour from then on ("Mar 5 at 8 PM"); the day is read after the rounding (0.20.0, the owner's wording; before, a date alone, with a time only when under a day was left).
 - A source in which two neighbouring pictures carry one time is converted with the second moved by one
   tick, instead of failing its frame times (0.18.1, approved by the owner). The developer's reading,
   open to change: the option is used only on a second encode, after "frame times" alone has failed and

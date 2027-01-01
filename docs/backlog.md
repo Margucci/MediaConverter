@@ -7,43 +7,23 @@ item here when it ships. Nothing is built until the owner says so (see AGENTS.md
 
 New requests go here with the date; nothing is built until the owner says so.
 
-- **History's filter box finds a job by its number** (2027-01-01, the owner's report: a job number typed
-  there listed nothing). Prepared on the holding branch: `db.job_number`, `Database._job_filter`,
-  `tests/test_the_history_filter_finds_a_job_by_its_number.py`. Waits for the build word.
-- **A video with an odd picture width or height is trimmed to the even size** (2027-01-01, the owner's
-  pick between trimming and keeping such files as they are). The encoders take even sizes only: a
-  software encoder refused the file, the NVIDIA one rounded the size up, the one-process sample method
-  then compared pictures of two sizes (named by the warning's note since 0.19.0), and the check
-  "resolution" asked for the source's exact size, so such a file could never be converted. Prepared on
-  the holding branch: `encoders.even_picture`, `even_size`, `odd_sized`; the same trim on the reference
-  of every score; CPU decoding for such a file; `tests/test_a_video_with_an_odd_picture_size_is_converted_without_its_last_column_or_row.py`.
-  Waits for the build word. Not run on a GPU.
-- **"Done around" with the hour** (2027-01-01, the owner's wish and wording): the hour alone today,
-  "tomorrow at 8 PM", "Mar 5 at 8 PM", to the nearest hour. Prepared on the holding branch
-  (`doneAround` in `web/app.js`). Waits for the build word.
-- **Statistics: the queue's possible savings under the space saved total** (2027-01-01, the owner's wish
-  and pick). Prepared on the holding branch (`Database.queue_savings`, `queueSavings` in `web/app.js`).
-  Waits for the build word.
-- **Ordinary video wrongly labelled as RGB is converted with the standard label** (2027-01-01, approved by
-  the owner). Prepared on the holding branch (`probe.mislabelled_rgb`, `encoders.relabel`,
-  `in_memory_only`). Not proven on a GPU: such a file is decoded on the CPU, and NVENC has not encoded
-  one. Waits for the build word.
-- **A retried file runs next, whatever the queue order** (2027-01-01, the owner's wish). Prepared on the
-  holding branch: column `jobs.front`, `Database.retry_job`, `db.QUEUE_ORDER`. Waits for the build word.
-- **Up to six rounds of further samples** (2027-01-01, approved by the owner; `pipeline.EXTRA_ROUNDS`).
-  Prepared on the holding branch. Not built, only noted: taking the slope for the next setting from the
-  further samples' own rounds once there are two (the first samples' slope made the steps too short on
-  the file that ran out); it would save rounds and needs the owner's word.
-- **Redacted exports code the app backup folder** (2027-01-01, approved by the owner). The settings file
-  of a redacted log export showed it in plain text. Prepared on the holding branch: one list of the
-  user's folders (`redact.user_roots`, now with the app backup folder and chosen storage locations),
-  coding by the setting's name ending, and the Issues export now hides the settings folders in unquoted
-  messages as well (found by the new test). Waits for the build word.
-- **Issues: Retry clears the file's entries, and a dismissal leaves a newer entry alone** (2027-01-01,
-  the owner's wish and approval). Prepared on the holding branch (`Database.clear_issues_of`,
-  `dismiss_issues(ids, shown)`, `dismiss` in `web/app.js`). Waits for the build word.
+Nothing is queued. Everything listed here until 2027-01-01 shipped in 0.20.0.
+
+Noted, not approved:
+- Taking the slope for the next setting of the further samples from their own rounds once there are two
+  (the first samples' slope made the steps too short on the file that ran out of three rounds). It would
+  save rounds and needs the owner's word.
 
 ## Next data to collect
+
+From 0.20.0, on the owner's server:
+- The first odd-sized file and the first file with a corrected colour label on the GPU: converted, and
+  with which scores; both are decoded on the CPU, and the NVIDIA encoder has not been fed one yet. The
+  details of the file that failed on "gbr" now show its stored pixel format: if it is RGB after all, the
+  file is kept with that reason.
+- How many files use more than three rounds of further samples, and what each extra round cost.
+- Whether a retried file starts next in a long queue under "Biggest possible savings first".
+- A redacted export: no folder of Settings in plain text.
 
 From 0.19.0, on the owner's server:
 - The note of a file whose one-process sample method is given up: it now carries what the scorer said.
