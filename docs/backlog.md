@@ -9,14 +9,26 @@ Nothing is queued. New requests go here with the date; nothing is built until th
 
 ## Next data to collect
 
+From 0.19.0, on the owner's server:
+- The note of a file whose one-process sample method is given up: it now carries what the scorer said.
+  One file with an odd picture width and height fell back on 0.18.1 with the message lost; if the note names differing
+  picture sizes, the piped stream is decoded to another size than the sample (a GPU decoder and an odd
+  size are the guess), and the scorer's side of that method needs the fix, not the fallback.
+- The hourly line "Queue finish estimate" with its three step sums against when the files really ended,
+  on small clips above all; and whether the first start filled the frame rates and read the headers
+  again without slowing the pages.
+- The possible savings against what files saved, by source codec: sources that are HEVC already were
+  still set too high (about 1.6 times) with the new method.
+
 From 0.18.1, on the owner's server:
-- A Retry of the file that failed its frame times on two pictures with one time: whether the second
-  encode passes with frames decoded on the GPU (the option has run in software only), and its log lines.
+- Done: the file that failed its frame times on two pictures with one time was converted on a Retry,
+  with frames decoded on the GPU (the second encode was within a millisecond; it passed on its third).
 - How many files need that second encode. If they are many, finding the place before the first encode
   would save an encode each; it costs a packet listing of every MP4 and MOV file.
 - The bar "Version X is installed" at the update after this one.
 - The queue's finish estimate against what happens: the hourly log line "Queue finish estimate" (files
-  waiting, hours of work, steps at once, hours until done) held against when those files really ended.
+  waiting, hours of search, of encode and of verification, hours until done) held against when those
+  files really ended.
   The estimate has run on made-up rows only. Known limits to look at: the newest finished files may be
   kept more or less often than the files still waiting (the order by possible savings converts the most
   rewarding files first), a file skipped for a reason its header does not show is counted as work, and

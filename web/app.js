@@ -685,7 +685,8 @@ function updateNotices(st) {
 
 // When the queue will be done, behind the count in the Rundown's heading: "· Estimated 3D, 4H, 12M remaining · Done around Mar 9".
 // The app works the figure out from the files that have finished and what it has stored about each waiting file
-// (vc/eta.py). None while the queue is paused or too few files have finished. Only the count before it is coloured.
+// (vc/eta.py). None while too few files have finished; while the queue is paused, the time left without the date.
+// Only the count before it is coloured.
 function finishParts(seconds) {
   const minutes = Math.max(1, Math.round(seconds / 60));
   const d = Math.floor(minutes / 1440), hrs = Math.floor((minutes % 1440) / 60), m = minutes % 60;
@@ -693,13 +694,19 @@ function finishParts(seconds) {
 }
 function queueFinish(st) {
   const f = st.finish;
-  if (!f || st.settings.paused) return null;
+  if (!f) return null;
+  const hint = "A rough figure, from how long finished files of the same kind took. It follows the queue as files finish.";
+  // A paused queue has time left and no day it ends on: the time is shown as worked out, and nothing counts down.
+  if (st.settings.paused) {
+    return f.seconds < 30 ? null : h("span", { class: "msg queuefinish", id: "rundown-finish", title: hint + " The queue is paused: this is the time it needs once it goes on." },
+      ` · Estimated ${finishParts(f.seconds)} remaining`);
+  }
   const done = f.at + f.seconds, left = done - (st.time || Date.now() / 1000);
   if (left < 30) return null;   // the last file is about to end: no figure is better than "0M"
   const day = new Date(done * 1000);
   // within a day the hour says more than the date
   const around = left < 86400 ? day.toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }) : day.toLocaleDateString([], { month: "short", day: "numeric" });
-  return h("span", { class: "msg queuefinish", id: "rundown-finish", title: "A rough figure, from how long finished files of the same kind took. It follows the queue as files finish." },
+  return h("span", { class: "msg queuefinish", id: "rundown-finish", title: hint },
     ` · Estimated ${finishParts(left)} remaining · Done around ${around}`);
 }
 

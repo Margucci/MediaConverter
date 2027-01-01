@@ -72,7 +72,7 @@ step. One process. Port 7645. Everything the program keeps is under the data fol
    (0.17.1). When no step back is found, the file is MP4 or MOV and a picture carries the very time of
    the picture stored before it (`pipeline.equal_times`), the same setting is encoded once more with
    the input option `pipeline.RETIME`, which moves that picture by one tick, and verified again
-   (0.18.1; `detail.equal_times`). `_confirm_audio` compares each re-encoded track's packet listing with the
+   (0.18.1; `detail.equal_times`); that encode is not counted as one of the attempts per file (0.19.0). `_confirm_audio` compares each re-encoded track's packet listing with the
    fingerprint from step 4 and measures the track on the output only when they differ. `_coverage`
    picks the frames to score: every frame for a file under ten minutes or when the setting says so,
    otherwise the widest spacing of `quality.SPACINGS` (12, 6, 3) that still scores `MIN_SCORED`
@@ -162,8 +162,8 @@ the handles (`Manager.pause`, `resume`, `paused_ids`); the routes are `POST /api
 | `mpeg4.py` | Reads the picture headers of an MPEG-4 Part 2 stream: which entries hold a picture of their own, for the check "pictures" and the Thorough health check |
 | `logexport.py` | The log export: the whole stored log, every finished file, files in work and the waiting line, written to disk and split into parts with a manifest |
 | `recheck.py` | One-time pass at start-up: conversions an earlier version kept as damaged or failed on frame times for a fault of the program are queued again |
-| `learn.py` | The outcomes table: statistics (also narrowed to one library folder and grouped by folder), learned starting point for the search, possible savings of a waiting file (`expected_saving`) |
-| `eta.py` | When the queue will be done (0.18.1): seconds of work per million pixels by kind of file from the outcomes table, applied to the stored facts and size of every waiting file, divided by how many steps ran at once on the newest finished jobs. Worked out in the worker's estimate loop at most once a minute; `/api/status` hands out the stored figure as `finish` |
+| `learn.py` | The outcomes table: statistics (also narrowed to one library folder and grouped by folder), learned starting point for the search, possible savings of a waiting file (`saving_model`, `expected_share`, `expected_saving`: earlier files of the same source codec and range, weighed by nearness in bits per pixel, picture size and frame rate and thirty times more in the same folder; gathered in cells so a queue of thousands is weighed in a fraction of a second) |
+| `eta.py` | When the queue will be done (0.18.1): mean seconds of search, encode and verification by kind of file and band of pixels held, from the newest hundred finished files of each in the outcomes table, applied to the stored facts and size of every waiting file and summed per step; the time is the largest of the three sums (0.19.0; the first method used one rate per kind and "steps at once"). Worked out in the worker's estimate loop at most once a minute; `/api/status` hands out the stored figure as `finish` |
 | `catalog.py` | The library as a whole for the Statistics page: the rings grouped from the stored catalog, the record and the queue; the library scan (hourly and on request); `state_of`, the one rule for a file's state in the Status ring and the file list with its guard for a missing media folder; one file's entry read again after a conversion |
 | `scanner.py` | Finds video files for manual adds and watch folders; leaves out the backup and output folders (`kept_out`) |
 | `locations.py` | Storage locations and their roles: which folders are locations, the role of each (library, storage, none yet), the roles that are set by themselves, and keeping `config.MEDIA_ROOTS` in step |

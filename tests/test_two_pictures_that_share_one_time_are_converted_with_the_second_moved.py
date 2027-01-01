@@ -11,7 +11,8 @@ used to fail as something the program should change, and a Retry failed the same
     second, with the input option `pipeline.RETIME`, passes, and the file ends converted, off Issues;
   * the same clip without the pair converts in one encode, without the option;
   * the same pictures in a Matroska file convert in one encode: nothing is moved there;
-  * with no encode left the file fails as before, and its record says what was found.
+  * the repeated encode is not one of the "Attempts per file": with one attempt allowed the file is still
+    converted, in two encodes (0.19.0, the owner's pick; 0.18.1 counted it and failed such a file).
 Every name and figure is made up; the stand-ins are built with ffmpeg alone.
 """
 import subprocess
@@ -116,13 +117,14 @@ def test_the_same_pictures_in_a_matroska_file_need_nothing(place):
 
 
 @real
-def test_with_no_encode_left_the_file_fails_as_before(place):
-    """What it tests: when the first encode was the last one allowed, the file is a failed verification on the Issues list, and its record says what was found and that nothing was moved."""
+def test_the_repeated_encode_is_not_counted_as_an_attempt(place):
+    """What it tests: with one attempt per file allowed, the file is still converted: the first encode fails "frame times" alone, the encode with the second picture moved runs although the attempts are used up, and nothing is put on Issues."""
     media, tmp = place
     film = media / "Harbour Lights.mp4"
     at = two_pictures_one_time(film)
     job = convert(film, tmp / "out", max_attempts=1)
-    assert job["status"] == "failed", job["message"]
-    assert job["message"].startswith("Verification failed: frame times (pictures are up to ")
-    assert job["detail"]["equal_times"] == {"places": 1, "at": at, "moved": False}
-    assert job["detail"]["needs_program_change"] and len(Database().issues()) == 1
+    assert job["status"] == "done", job["message"]
+    assert [c["ok"] for c in frame_times(job)] == [False, True]
+    assert job["detail"]["equal_times"] == {"places": 1, "at": at, "moved": True}
+    assert job["detail"]["attempts"][0]["then"].endswith("this encode is not counted as an attempt")
+    assert not job["detail"].get("needs_program_change") and Database().issues() == []

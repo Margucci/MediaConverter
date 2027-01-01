@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import itertools
 import math
 import os
 import re
@@ -20,7 +21,8 @@ from .log import log
 from .redact import quote
 from .probe import TAG_MARKER, MediaInfo, disposition_args, probe, unlabelled_wide_colour, use_picture_colours
 from .quality import whole
-from .tools import FFPROBE, Cancelled, ErrorLines, Stalled, ToolError, Work, encoding, out_of_video_memory, run, run_ffmpeg, working
+from .tools import (FFPROBE, Cancelled, ErrorLines, Stalled, ToolError, Work, encoding, named_reason, out_of_video_memory, run, run_ffmpeg,
+                    working)
 
 CODEC_NAMES = {"hevc": "hevc", "av1": "av1"}
 
@@ -473,25 +475,6 @@ def purge_leftovers(db) -> int:
     if removed:
         log.info("Startup: removed %d leftover temp item(s) from an interrupted run", removed)
     return removed
-
-
-# What ffmpeg prints last when a run ends early. None of it says why: the line before does.
-CLOSING_LINES = ("Nothing was written into output file", "Conversion failed", "Error while filtering", "Terminating thread",
-                 "Task finished with error code", "Error sending frames to consumers", "Could not open encoder before EOF")
-
-
-def named_reason(stderr: str | None, otherwise: str, paths: tuple = ()) -> str:
-    """The last line of a failed ffmpeg run that names the reason, without the lines such a run always closes with.
-
-    `paths` are taken out of the text: a line can name the file, and this goes into the log.
-    """
-    lines = [re.sub(r"^\[[^\]]*\]\s*", "", line.strip()) for line in (stderr or "").strip().splitlines() if line.strip()]
-    telling = [line for line in lines if not any(mark in line for mark in CLOSING_LINES)]
-    said = (telling or lines or [otherwise])[-1]
-    for path in paths:
-        if path:
-            said = said.replace(str(path), "the file")
-    return said[:300]
 
 
 def shown_alike(info: MediaInfo, out: MediaInfo, copied: bool) -> tuple[bool, str]:
@@ -1008,7 +991,7 @@ class Pipeline:
                          f"not a quality result. Last message: {line}. {issues.ADVICE}", issue="encoder_error",
                          data={"config": label, "output": output.splitlines()[-15:]})
         if "full file" in last_reason:
-            self.issue("full_file_miss", f"Original kept: {last_reason}", {"attempts": self.detail.get("attempts", [])[-int(s["max_attempts"]):]})
+            self.issue("full_file_miss", f"Original kept: {last_reason}", {"attempts": self.detail.get("attempts", [])[-(int(s["max_attempts"]) + int(self._retime)):]})
         raise Failed(f"Original kept: {last_reason}")
 
     def _wait_note(self, what: str, attempt: int = 1):
@@ -1565,7 +1548,12 @@ class Pipeline:
         q = best.q
         tried: set[tuple[str, float]] = set()
         planned = None   # the size the retry in work was sized with
-        for attempt in range(1, int(s["max_attempts"]) + 1):
+        # "Attempts per file" are tries at the quality target. The one encode that repeats a setting to put right the
+        # source's own picture times (`_retime`) is not such a try, so it raises the number of encodes allowed by one.
+        allowed = int(s["max_attempts"])
+        for attempt in itertools.count(1):
+            if attempt > allowed:
+                break
             spec = cand.spec
             tried.add((cand.label, float(q)))
             self.detail.pop("encoded", None)   # the size of an attempt that missed says nothing about the one starting now
@@ -1633,14 +1621,14 @@ class Pipeline:
                 # time, and the decoder went by the decode times from there on. Encode once more with the second moved by a tick.
                 shared = equal_times(info.path, info.v_index) if retimable(info) and not self._retime else None
                 if shared:
-                    self.detail["equal_times"] = {"places": len(shared), "at": shared[:STEPS_LISTED], "moved": attempt < int(s["max_attempts"])}
-                    if attempt < int(s["max_attempts"]):
-                        self._retime = True
-                        entry["then"] = (f"The source has {len(shared)} place{'s' if len(shared) != 1 else ''} where two pictures carry one time "
-                                         f"(first at {health.clock(shared[0])}), which is why the pictures after it were moved. Encoding again at the "
-                                         "same setting with the second picture of each pair one tick later")
-                        log.info("Job %d: %s", self.job["id"], entry["then"])
-                        continue
+                    self.detail["equal_times"] = {"places": len(shared), "at": shared[:STEPS_LISTED], "moved": True}
+                    self._retime = True
+                    allowed += 1   # once a file: `_retime` is set, so this is not reached again
+                    entry["then"] = (f"The source has {len(shared)} place{'s' if len(shared) != 1 else ''} where two pictures carry one time "
+                                     f"(first at {health.clock(shared[0])}), which is why the pictures after it were moved. Encoding again at the "
+                                     "same setting with the second picture of each pair one tick later; this encode is not counted as an attempt")
+                    log.info("Job %d: %s", self.job["id"], entry["then"])
+                    continue
             if structural:
                 raise Failed("Verification failed: " + "; ".join(f"{c['name']} ({c['detail']})" for c in structural),
                              issue="verification", data={"checks": structural})
@@ -1664,9 +1652,9 @@ class Pipeline:
             saving = 100 * (1 - step["size"] / info.size)
             # Before another long encode: is the video, at the setting that should now pass, still worth encoding?
             others = info.size - self._src_video_bytes - sum(int(a.get("saved_bytes") or 0) for a in plan)
-            if attempt < int(s["max_attempts"]) and self._copy_instead(info, plan, step["size"] - others):
+            if attempt < allowed and self._copy_instead(info, plan, step["size"] - others):
                 return True
-            if not self.test and attempt < int(s["max_attempts"]) and saving < s["min_savings_pct"]:
+            if not self.test and attempt < allowed and saving < s["min_savings_pct"]:
                 raise self._kept_for_saving(f"The whole file missed the quality target at q {fmt_q(q)}, and the setting that should meet it is predicted to "
                            f"save {saving:.1f}%, below the {s['min_savings_pct']:g}% threshold; original kept")
             cand, q = step["cand"], step["q"]

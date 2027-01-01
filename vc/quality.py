@@ -12,7 +12,7 @@ from dataclasses import asdict, dataclass, replace
 from .encoders import FRACTIONAL, GPU_DECODE, GPU_FRAMES, NVENC_PRESET, Candidate, video_args
 from .learn import large_picture
 from .probe import MediaInfo
-from .tools import (FFMPEG_VMAF, FFPROBE, Cancelled, Stalled, ToolError, carried, out_of_video_memory, run, run_encode_into_score, run_ffmpeg,
+from .tools import (FFMPEG_VMAF, FFPROBE, Cancelled, Stalled, ToolError, carried, named_reason, out_of_video_memory, run, run_encode_into_score, run_ffmpeg,
                     scoring_threads)
 
 
@@ -866,9 +866,9 @@ def _trial(samples: list[Sample], cand: Candidate, q: float, info: MediaInfo, wo
         except (PairingError, ToolError, OSError, ValueError) as exc:
             if out_of_video_memory(exc):
                 raise   # the card was full: nothing is wrong with the method, and the other one needs more of the card
-            detail = (getattr(exc, "stderr", "") or "").strip().splitlines()
+            why = said_why(exc, tuple(p for p in (*(s.path for s in samples), getattr(info, "path", "")) if p))
             state["method"] = "separate"
-            state["fallback"] = f"{exc}" + (f" ({detail[-1][:300]})" if detail else "")
+            state["fallback"] = f"{exc}" + (f" ({why})" if why else "")
             if state.get("on_fallback"):
                 state["on_fallback"](state["fallback"])
     else:
@@ -885,6 +885,20 @@ def _trial(samples: list[Sample], cand: Candidate, q: float, info: MediaInfo, wo
             raise
         done.add(samples[0].path)
         return _trial_separate([s for s in samples if not s.empty], cand, q, info, workdir, spent, on_step, cancel, measuring, state)
+
+
+def said_why(exc: BaseException, paths: tuple = ()) -> str:
+    """The line of a failed tool's output that names the reason, for the note that the sample method was given up. "" when it said nothing.
+
+    libvmaf's first complaint is the cause and everything after it is what followed from it, so that line
+    is taken when there is one; otherwise the last line that is not one ffmpeg closes every failed run
+    with (`tools.named_reason`). A path in it says nothing and is taken out.
+    """
+    said = (getattr(exc, "stderr", "") or "").strip()
+    if not said:
+        return ""
+    own = next((line for line in said.splitlines() if line.strip().startswith("libvmaf ERROR")), None)
+    return named_reason(own or said, "", paths)
 
 
 def _segments(first_input: int, samples: list[Sample]) -> str:

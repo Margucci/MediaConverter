@@ -39,7 +39,7 @@ def look(job: dict, settings: dict) -> dict:
     except (Skip, Failed) as exc:
         skip = str(exc)
     return {"codec": info.codec, "width": info.width, "height": info.height, "hdr": info.hdr, "skip": skip,
-            "bpp": round(learn.bits_per_pixel(info.video_bitrate, info.width, info.height, info.fps), 5)}
+            "bpp": round(learn.bits_per_pixel(info.video_bitrate, info.width, info.height, info.fps), 5), "fps": round(float(info.fps or 0), 3)}
 
 
 def in_schedule(settings: dict, now: dt.datetime | None = None) -> bool:
@@ -66,6 +66,7 @@ class Manager:
         # "verify_wait" or "verify". A job is in "search" until it asks for the encoder.
         self._stage: dict[int, str] = {}
         self._memory_waits: set[int] = set()   # jobs whose sample trial waits for video memory (wait_for_other_work)
+        self._frame_rates_done = False
         self.finish: dict | None = None                # when the queue will be done (eta.estimate), worked out by the estimate loop
         self._finish_at = self._finish_logged = 0.0
         self._encode_line: list[int] = []               # jobs waiting for the encoder, first in line first
@@ -368,10 +369,12 @@ class Manager:
         (Database.QUEUE_ORDER). Each waiting file's header is read once for it, twenty files a pass.
         """
         outcomes_seen, basis = None, None
+        table, table_of = None, None
         while not self._stop.is_set():
             try:
                 settings = self.db.settings()
                 self._finish_estimate(settings)
+                self._frame_rates_once()
                 now = tuple(settings[k] for k in ESTIMATE_BASIS)
                 if basis not in (None, now):
                     self.db.forget_estimates()
@@ -383,13 +386,15 @@ class Manager:
                     job["facts"] = look(job, settings)
                     self.db.update_job(job["id"], facts=job["facts"])
                 count = self.db.outcome_count()
-                table = learn.saving_table(self.db, settings)
+                made_from = (count, settings["min_savings_pct"], self.db.meta("learning_since", 0.0), self.db.meta("outcome_fps_filled", False))
+                if table is None or made_from != table_of:   # every earlier result is read for it: only when there is a new one
+                    table, table_of = learn.saving_table(self.db, settings), made_from
                 # New history changes what every waiting file is expected to save, not only the new ones.
                 jobs = self.db.waiting(looked_at=True) if count != outcomes_seen else fresh
                 outcomes_seen = count
                 changes = {}
                 for job in jobs:
-                    estimate = learn.expected_saving(table, job["facts"], job["source_size"])
+                    estimate = learn.expected_saving(table, job["facts"], job["source_size"], os.path.dirname(job["path"]))
                     if estimate != job.get("estimate"):
                         changes[job["id"]] = estimate
                 if changes:
@@ -399,6 +404,21 @@ class Manager:
             except Exception:
                 log.exception("Queue estimates could not be updated")
                 self._stop.wait(10.0)
+
+    def _frame_rates_once(self) -> None:
+        """Once after the update that began to weigh earlier files by frame rate: earlier results get theirs from
+        History, and the waiting files' headers are read again for it. Each keeps its figure until then. The note
+        of it is the installation's, not the statistics': results restored later from a backup of an older
+        version keep no frame rate and count as 24 pictures a second."""
+        if self._frame_rates_done or self.db.meta("outcome_fps_filled", False):
+            self._frame_rates_done = True
+            return
+        filled = self.db.fill_outcome_fps()
+        again = self.db.read_headers_again()
+        self.db.set_meta("outcome_fps_filled", True)
+        self._frame_rates_done = True
+        if filled or again:
+            log.info("Possible savings: %d earlier results were given their frame rate; the headers of %d waiting files are read again", filled, again)
 
     def _finish_estimate(self, settings: dict) -> None:
         """Works out anew, at most once a minute, when the queue will be done (vc/eta.py). Here, not in a request: it reads every waiting row."""
@@ -413,13 +433,15 @@ class Manager:
             self.finish = None
         if self.finish and now - self._finish_logged >= 3600:   # once an hour in the log, so the figure can be held against what happened
             self._finish_logged = now
-            log.info("Queue finish estimate: %d waiting, %.1f h of work at %.2f steps at once, done in %.1f h (from %d finished files)",
-                     self.finish["waiting"], self.finish["work_seconds"] / 3600, self.finish["at_once"], self.finish["seconds"] / 3600, self.finish["from"])
+            steps = self.finish["steps"]
+            log.info("Queue finish estimate: %d waiting, %.1f h of search, %.1f h of encode, %.1f h of verification, done in %.1f h (from %d finished files)",
+                     self.finish["waiting"], steps["search"] / 3600, steps["encode"] / 3600, steps["verify"] / 3600, self.finish["seconds"] / 3600, self.finish["from"])
 
     def queue_finish(self, settings: dict) -> dict | None:
-        """The estimate the pages show: none while the queue is paused, since nothing says when it goes on."""
+        """The estimate the pages show. While the queue is paused the page draws the time that is left and no date:
+        nothing says when the queue goes on."""
         found = self.finish
-        return None if found is None or settings.get("paused") else {"seconds": found["seconds"], "at": found["at"]}
+        return None if found is None else {"seconds": found["seconds"], "at": found["at"]}
 
     def _run_job(self, job: dict, settings: dict, cancel: threading.Event) -> None:
         try:
