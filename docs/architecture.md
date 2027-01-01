@@ -16,6 +16,10 @@ step. One process. Port 7645. Everything the program keeps is under the data fol
    The size class of a picture (`learn.resolution`: 2160p, 1080p, 720p, SD) goes by the picture whichever
    way up it is. The quality model (`quality.model_arg`), the learned starting point, the probably-HDR
    rule and the traits in Statistics all ask it (0.17.1).
+   A picture with an odd width or height is encoded without its last column and/or row
+   (`encoders.even_picture`, first in every encode's filters and on the reference of every score), is
+   decoded on the CPU in every step, and its conversion is checked against the even size
+   (`detail.even_picture`; 0.20.0).
 2. **Support check** (`pipeline.check_supported`): HDR, 10-bit 2160p labelled BT.2020 without a
    transfer label (`probe.unlabelled_wide_colour`), interlaced, more than 10-bit, several video
    streams, shorter than 20 seconds, no readable picture size, already converted, and the same-codec
@@ -272,6 +276,14 @@ drops the video's source, which ends the server's process. Leaving the address c
   recorded only if it does not end "done"; kinds in `issues.JOB_ONLY` are never recorded. `severity`
   (0.18.0) is "error" when the entry's job failed and "warning" when it went on and finished; a job
   that fails turns its own warnings into errors. Rows of earlier versions are given a side at start.
+- `MediaInfo.relabelled` (0.20.0): the matrix used in place of a header that calls ordinary
+  video RGB. `encoders.relabel(info)` is the filter every decoding chain starts with for such a file;
+  `detail.rgb_label` tells the details page; `detail.source.pix_fmt` records the stored format of every
+  source from then on.
+- `jobs.front` (0.20.0): the time of a press on Retry. It stands in `db.QUEUE_ORDER` after
+  `start_now` and ahead of `place`, so a retried file runs next in either queue order and several run in
+  the order pressed. Written by `Database.retry_job`; a move to the top sets it ahead of the waiting
+  retried files, a move to the bottom and the app's own re-check clear it.
 - `jobs.place` and `jobs.start_now` (0.14.0): a move to the top or bottom of the queue, and a press on
   Start while the queue is paused. `db.QUEUE_ORDER` is the one order the list and the worker read;
   `db.claim_next(order, started_only)` takes only started files while the queue is paused. Both marks

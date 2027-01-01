@@ -76,7 +76,7 @@ updates weekly as pull requests; `tests/test_dependencies.py` checks the files s
 - CI (`.github/workflows/build.yml`) runs the tests and builds the image on pushes to `main` and
   `develop`, on version tags and on pull requests. Other branches build nothing. A pull request builds
   the image without publishing it. After the image of `main` is pushed, the job tags the commit with the
-  version (`v0.19.0`); the app's update notice announces a version only once that tag exists, so never
+  version (`v0.20.0`); the app's update notice announces a version only once that tag exists, so never
   make such a tag by hand before the image is out.
 
 Release checklist:
@@ -97,6 +97,12 @@ Release checklist:
 
 - Plain, specific wording in the UI, logs and messages. A skipped or failed file always says why.
 - Every path written to the log goes through `redact.quote()`, so redacted exports can find it.
+- A setting that holds a folder has a name that ends in `_dir` and is added to `redact.user_roots`, the one
+  list of the user's folders that every redacted export goes by (log export, Issues export, Test bench
+  export). A redacted export once showed the app backup folder in its settings file because the list of
+  folder settings did not have the newer setting; `Redactor.data` now codes by the name's ending as well,
+  and `tests/test_a_redacted_export_codes_every_folder_named_in_settings.py` goes by `config.DEFAULTS`,
+  so a free-text setting added later is tested without anyone listing it.
 - Settings live in `vc/config.py` (`DEFAULTS`, with allowed values in `CHOICES` and `RANGES`). A new
   setting needs a default there, a field in `SETTING_FIELDS` and a place on one page of `SETTINGS_PAGES`
   (`web/app.js`; a short line in `SHORT`, and `SHOWN_WHEN` if it applies only sometimes), and a changelog
@@ -262,6 +268,19 @@ Release checklist:
   error and an import lists it) or, when it lives on as a choice for one job only, into
   `config.JOB_ONLY` with its default. A removed choice of a setting that stays is mapped in
   `config.carried_over`. A test profile that names a removed setting is refused with the reason.
+- Ordinary video whose header calls its colours RGB (matrix "gbr" with a `yuv...` pixel format) is read with
+  the matrix its size implies (`probe.mislabelled_rgb`, `MediaInfo.relabelled`), and `encoders.relabel`
+  must stand first in every chain that decodes the source or a sample of it: the encode, the reference of
+  a score, the joined samples, the animation look, the compare page. Never only change the encoder's
+  `-colorspace`: the decoded pictures still carry the label, and from 720 lines up ffmpeg then converts
+  them through another matrix (a stand-in's score fell by 12 points). Such a file is decoded on the CPU
+  (`encoders.in_memory_only`, which also holds for an odd size). A video whose pictures really are RGB
+  (`probe.stores_rgb`) is kept with its reason.
+- A file somebody pressed Retry on runs next, whatever the queue order is (the owner's wish): `jobs.front`
+  holds the time of the press and stands in `db.QUEUE_ORDER` ahead of `place` and the chosen order, after
+  `start_now`. Several retried files run in the order of the presses. `Database.retry_job` is the only
+  writer of a Retry; a job that is put back in line by the app itself (`recheck`) clears `front`. Move to
+  top puts a file ahead of waiting retried files too, Move to bottom gives the place up.
 - The order of the waiting files is one SQL string, `db.QUEUE_ORDER`, read by the list (`db.jobs`) and
   by the worker (`db.claim_next`). Change the order there and nowhere else, or the Rundown stops
   showing what runs next. `place` holds a move to the top or bottom, `start_now` a press on Start.
@@ -424,6 +443,16 @@ Release checklist:
   result keeps its source's frame rate (`outcomes.fps`; 0 in older rows, which counts as 24), and a
   waiting file's header facts hold it (`jobs.facts`). The figure ranks and informs; nothing about a
   conversion may be decided by it.
+- **An odd picture width or height is trimmed by one filter, the same one everywhere** (the owner's
+  pick). The encoders take even sizes only, so `encoders.even_picture(info)` leaves out the last column
+  and/or row; it stands first in `video_args`' filters and on the reference of every quality score
+  (`quality.vmaf_frames`, `_trial_combined`), so both sides of a comparison are the same pictures. A new
+  encode or a new score of a source must carry it, or libvmaf refuses the pair for its sizes. Such a
+  file is decoded on the CPU in every step (`encoders.odd_sized`): the GPU decoder hands back a picture
+  of the next even size, and its colour rows for an odd height are unproven. The check "resolution" of
+  a conversion expects `encoders.even_size(info)`; a video copy keeps the exact size. Never pad, and
+  never scale to the even size. ffmpeg's crop filter rounds an odd size away by itself unless it is
+  given `exact=1`: a test clip that must be odd needs it (`standins.odd_sized`).
 - **A rule that goes by picture size asks `learn.resolution`, which treats a portrait picture as the same
   picture lying on its side.** Never compare a bare height or width with a size limit: a portrait
   1080x1920 was scored with the 4K quality model that way until 0.17.0, and compressed harder than the
@@ -474,6 +503,11 @@ Release checklist:
   records a warning, a failure an error, and `Database.issues_of_failed_job` turns a failed job's
   warnings into errors. The page lists the two apart and the tab counts them apart
   (`Database.issue_counts`). A new way to record an entry states its severity; the default is "error".
+- There is one Issues row per file and kind, and a later run writes it anew under the same number
+  (`Database.add_issue`). So the page dismisses by number together with the time the entry was found as
+  it shows it (`shown` on `POST /api/issues/dismiss`), and an entry found again since stays open. A new
+  button that dismisses goes through the page's `dismiss(entries)`. A Retry clears the file's open
+  entries (`Database.clear_issues_of`): the owner's wish.
 - The job number (`jobs.id`) is what the log, the redacted exports and the pages name an entry by. Keep
   it in every list a person may have to match with an export: the details' first line, History's and
   Issues' first column.

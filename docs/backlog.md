@@ -5,9 +5,25 @@ item here when it ships. Nothing is built until the owner says so (see AGENTS.md
 
 ## Queued for the next build
 
-Nothing is queued. New requests go here with the date; nothing is built until the owner says so.
+New requests go here with the date; nothing is built until the owner says so.
+
+Nothing is queued. Everything listed here until 2027-01-01 shipped in 0.20.0.
+
+Noted, not approved:
+- Taking the slope for the next setting of the further samples from their own rounds once there are two
+  (the first samples' slope made the steps too short on the file that ran out of three rounds). It would
+  save rounds and needs the owner's word.
 
 ## Next data to collect
+
+From 0.20.0, on the owner's server:
+- The first odd-sized file and the first file with a corrected colour label on the GPU: converted, and
+  with which scores; both are decoded on the CPU, and the NVIDIA encoder has not been fed one yet. The
+  details of the file that failed on "gbr" now show its stored pixel format: if it is RGB after all, the
+  file is kept with that reason.
+- How many files use more than three rounds of further samples, and what each extra round cost.
+- Whether a retried file starts next in a long queue under "Biggest possible savings first".
+- A redacted export: no folder of Settings in plain text.
 
 From 0.19.0, on the owner's server:
 - The note of a file whose one-process sample method is given up: it now carries what the scorer said.

@@ -120,9 +120,10 @@ def test_further_samples_that_miss_lower_the_setting_before_the_encode(long_file
 
 
 def test_no_long_encode_is_started_when_no_setting_in_reach_passes(long_file):
-    p, info, best, asked = long_file({26: (97.0, 90.0, 2500), 23: (97.5, 90.5, 3200), 20: (98.0, 91.0, 4000)})
+    # Six rounds since the owner approved more than three (tests/test_further_samples_get_up_to_six_rounds.py); the setting cannot go under 12.
+    p, info, best, asked = long_file({26: (97.0, 90.0, 2500), 23: (97.5, 90.5, 3200), 20: (98.0, 91.0, 4000), 18: (98.2, 91.3, 4600), 16: (98.4, 91.7, 5400), 15: (98.5, 91.8, 5800)})
     assert p._extra_samples(info, best) is None and p.detail["extra_samples"]["q"] is None
-    assert len(asked["q"]) == 3
+    assert asked["q"] == [26, 23, 20, 18, 16, 15] and len(asked["q"]) == pipeline.EXTRA_ROUNDS
 
 
 def saving(first_pct: float):
@@ -162,9 +163,9 @@ def test_a_round_that_passes_is_never_stopped_by_this_rule(long_file):
 
 def test_a_test_goes_on_whatever_the_saving(long_file):
     """What it tests: a test encodes every file on purpose, so its further samples are not cut short."""
-    p, info, best, asked = long_file({26: (97.0, 90.0, 2500), 23: (97.5, 90.5, 3200), 20: (98.0, 91.0, 4000)})
+    p, info, best, asked = long_file({26: (97.0, 90.0, 2500), 23: (97.5, 90.5, 3200), 20: (98.0, 91.0, 4000), 18: (98.2, 91.3, 4600), 16: (98.4, 91.7, 5400), 15: (98.5, 91.8, 5800)})
     p.s["min_savings_pct"], p.test = 15.0, True
-    assert p._extra_samples(info, best, saving(30.0)) is None and asked["q"] == [26, 23, 20]
+    assert p._extra_samples(info, best, saving(30.0)) is None and asked["q"] == [26, 23, 20, 18, 16, 15]   # six rounds since the owner approved more than three
 
 
 def test_a_short_file_or_a_comfortable_result_is_not_checked(long_file):

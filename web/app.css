@@ -350,6 +350,9 @@ details.fold[open]{padding-bottom:12px}
 .rv{font:12px "IBM Plex Mono",monospace;fill:var(--muted)}
 .saved{display:flex;flex-direction:column;gap:4px;font-size:13px;color:var(--sec)}
 .saved>b{font:700 34px "IBM Plex Mono",monospace;color:var(--ok);line-height:1.2}
+.saved .possible{display:flex;align-items:baseline;flex-wrap:wrap;gap:2px 8px;margin:2px 0 4px}
+.saved .possible b{font:600 18px "IBM Plex Mono",monospace;color:var(--text)}
+.saved .possible span{font-size:12px;color:var(--muted)}
 .hb{display:flex;flex-direction:column;gap:14px;padding:4px 0}
 .hbrow{font-size:13px}
 .hbname{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0;flex:1}

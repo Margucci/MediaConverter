@@ -676,9 +676,14 @@ def retry(job_id: int):
         st = os.stat(found["path"])
     except OSError:
         raise HTTPException(404, "source file no longer exists")
-    db.update_job(job_id, status="queued", place=None, start_now=0, progress=0, message="", detail={}, output_size=0, output_path="",
-                  source_size=st.st_size, source_mtime=st.st_mtime, started=None, finished=None)
-    return {"ok": True}
+    # The owner's wish: a retried file runs next, whatever the queue order is (Database.QUEUE_ORDER).
+    if not db.retry_job(job_id, st.st_size, st.st_mtime):
+        raise HTTPException(409, "only finished jobs can be retried")
+    # The owner's wish: a file that is run again leaves the Issues list at once. If the run meets the problem again, it is listed anew.
+    cleared = db.clear_issues_of(found["path"])
+    if cleared:
+        log.log.info("Job %d: run again on request; %d Issues entr%s of the file cleared", job_id, cleared, "y" if cleared == 1 else "ies")
+    return {"ok": True, "issues_cleared": cleared}
 
 
 @app.delete("/api/jobs/{job_id}")
@@ -829,6 +834,7 @@ def tests_clear():
 
 class IssueIds(BaseModel):
     ids: list[int] | None = None   # None dismisses every open entry
+    shown: dict[int, float] | None = None   # per entry, when it was found as the page drew it: one found again since stays open
 
 
 @app.get("/api/issues")
@@ -839,9 +845,15 @@ def issue_list():
 
 @app.post("/api/issues/dismiss")
 def issue_dismiss(body: IssueIds, request: Request):
-    count = db.dismiss_issues(body.ids)
+    count = db.dismiss_issues(body.ids, body.shown)
     log.log.info("Issues dismissed by %s: %d", request.state.user["username"], count)
-    return {"dismissed": count}
+    if body.shown is None or body.ids is None:
+        return {"dismissed": count}
+    # Of the entries the page named, those that were found again after it was drawn: still listed, and the page says so.
+    newer = db.open_issues_among([i for i in body.ids if i in body.shown])
+    if newer:
+        log.log.info("Issues: %d entries were found again after the page was drawn and stay listed", newer)
+    return {"dismissed": count, "newer": newer}
 
 
 @app.get("/api/issues/export")
@@ -866,7 +878,7 @@ def statistics(days: int = 30, folder: str = ""):
     found = learn.statistics(db, max(1, min(days, 3650)), folder, list(config.MEDIA_ROOTS), [w["path"] for w in db.watches()])
     # "Why files were kept or failed" is counted from the library's files, as the list behind each bar is (files.reasons).
     return {**found, "reasons": files.reasons(files.snapshot(db), folder, float(found["since"] or 0.0)),
-            "library": catalog.summary(db, folder)}
+            "library": catalog.summary(db, folder), "queue": db.queue_savings(folder)}
 
 
 # The file list behind the Statistics rings. A file is named by a key from the list, never by a path: the key is

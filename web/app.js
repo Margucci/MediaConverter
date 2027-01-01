@@ -545,7 +545,7 @@ function jobTable(jobs, settings) {
     h("td", {}, statusCell(job), warningLine(job), job.status !== "done" || job.kind === "check" ? h("div", { class: "msg", style: "max-width:340px" }, job.message) : null),
     h("td", { class: "mono finished", style: "font-size:13px;white-space:nowrap", title: job.finished ? `Finished ${new Date(job.finished * 1000).toLocaleString()}` : null }, finishedAt(job)),
     h("td", {}, h("div", { class: "actions" },
-      h("button", { need: "operator", class: "quiet small", onclick: guard((e) => { e.stopPropagation(); return api(`/jobs/${job.id}/retry`, "POST").then(refresh); }) }, "Retry"),
+      h("button", { need: "operator", class: "quiet small", onclick: guard((e) => { e.stopPropagation(); return api(`/jobs/${job.id}/retry`, "POST").then(() => { state.issues = null; toast("Next in line."); return refresh(); }); }) }, "Retry"),
       h("button", { need: "operator", class: "quiet small", "aria-label": "Remove from history", onclick: guard((e) => { e.stopPropagation(); return api(`/jobs/${job.id}`, "DELETE").then(refresh); }) }, "Remove")))));
   return h("div", { class: "scroll" }, h("table", {},
     h("thead", {}, h("tr", {}, ["Job", "File", "Conversion", "Quality", "Size", "Status", "Finished", ""].map((t) => h("th", { scope: "col" }, t)))),
@@ -703,11 +703,24 @@ function queueFinish(st) {
   }
   const done = f.at + f.seconds, left = done - (st.time || Date.now() / 1000);
   if (left < 30) return null;   // the last file is about to end: no figure is better than "0M"
-  const day = new Date(done * 1000);
-  // within a day the hour says more than the date
-  const around = left < 86400 ? day.toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }) : day.toLocaleDateString([], { month: "short", day: "numeric" });
+  const around = doneAround(done, st.time || Date.now() / 1000);
   return h("span", { class: "msg queuefinish", id: "rundown-finish", title: hint },
     ` · Estimated ${finishParts(left)} remaining · Done around ${around}`);
+}
+// When the queue will be done, to the nearest hour, as the owner asked: the hour alone when that is today
+// ("8 PM"), "tomorrow at 8 PM" the day after, and the date with the hour from then on ("Mar 5 at 8 PM").
+// The day is read after the rounding, so 11:40 PM today is midnight tomorrow. Both times are seconds; the
+// day and the hour are the browser's own. Where the clock has 24 hours the hour is written "20:00".
+function doneAround(done, now, locale = []) {
+  const at = new Date(done * 1000);
+  at.setMinutes(at.getMinutes() >= 30 ? 60 : 0, 0, 0);   // 60 is the next full hour, also across midnight
+  const midnight = (time) => { const d = new Date(time); d.setHours(0, 0, 0, 0); return d; };
+  const days = Math.round((midnight(at) - midnight(now * 1000)) / 86400000);   // rounded: a day with a clock change is not 24 hours
+  const twelve = new Intl.DateTimeFormat(locale, { hour: "numeric" }).resolvedOptions().hour12;
+  const hour = at.toLocaleTimeString(locale, twelve ? { hour: "numeric" } : { hour: "2-digit", minute: "2-digit" });
+  if (days <= 0) return hour;
+  if (days === 1) return `tomorrow at ${hour}`;
+  return `${at.toLocaleDateString(locale, { month: "short", day: "numeric" })} at ${hour}`;
 }
 
 function viewQueue() {
@@ -841,7 +854,7 @@ function viewHistory() {
     h("div", { class: "between" }, h("span", { class: "label", id: "hist-count" }, histCount()),
       h("button", { need: "operator", class: "quiet", onclick: guard(() => api("/jobs/clear?which=history", "POST").then(refresh)) }, "Clear history")),
     h("div", { class: "filterbar histbar" },
-      h("input", { id: "histName", type: "text", placeholder: "Filter by file or folder name", "aria-label": "Filter History by file or folder name", value: state.hist.name,
+      h("input", { id: "histName", type: "text", placeholder: "Filter by file or folder name, or job number", "aria-label": "Filter History by file or folder name, or by job number", value: state.hist.name,
         oninput: (e) => { state.hist.name = e.target.value; clearTimeout(histTimer); histTimer = setTimeout(guard(histApply), 250); } }),
       pick("status", "histStatus", "Status", HIST_STATUS),
       h("label", { class: "msg" }, "Sub-status ",
@@ -1089,8 +1102,9 @@ const showJob = guard(async (id) => {
   // otherwise the file at that place is the app's own output.
   const retryable = ["failed", "skipped", "cancelled"].includes(job.status) || (job.status === "done" && orig.state === "restored");
   const retry = !retryable ? null : h("button", { need: "operator", id: "retry-job", class: "small quiet", onclick: guard(async () => {
-    await api(`/jobs/${job.id}/retry`, "POST");
-    $("#dialog").close(); toast("Back in line."); refresh();
+    const again = await api(`/jobs/${job.id}/retry`, "POST");
+    state.issues = null;   // its Issues entries were cleared with it: the list is read anew
+    $("#dialog").close(); toast(again.issues_cleared ? `Next in line. ${again.issues_cleared === 1 ? "Its Issues entry was" : `Its ${again.issues_cleared} Issues entries were`} cleared.` : "Next in line."); refresh();
   }) }, "Retry");
   const head = { title: base(job.path), mono: true, actions: [sideBySide, ...origActions, retry], note: [pairNote, origNote].filter(Boolean).join(" ") || null };
   // The window opens with the result: four figures for a converted file, the reason for a file that was kept or failed.
@@ -1193,6 +1207,8 @@ const showJob = guard(async (id) => {
           h("td", {}, x.error ? "encoder error" : x.no_saving ? "stopped: too large to save space" : x.ceiling && !x.reached_target ? "stopped: encoder at its bitrate ceiling" : x.reached_target ? `q ${x.q}, ${bytes(x.sample_bytes)}${x.ceiling ? " (search ended at a bitrate ceiling)" : ""}` : "target not reached")))))) : null,
       method ? h("div", { class: "msg" }, method === "combined" ? "Samples were encoded as one stream and scored while it was produced (one process per trial)." : `Each sample was encoded and scored on its own (one process per sample)${d.sampling_fallback ? `: ${d.sampling_fallback}` : ""}.`) : null,
       d.colour_labels ? h("div", { class: "msg", id: "colour-labels" }, `The file's header and its pictures state different colour labels (${Object.entries(d.colour_labels).map(([name, x]) => `${COLOUR_LABEL[name] || name}: header ${x.header}, pictures ${x.pictures}`).join("; ")}). The encode kept the pictures' labels, so no picture data was converted.`) : null,
+      d.rgb_label ? h("div", { class: "msg", id: "rgb-label" }, `The file's header calls its colours RGB, but its pictures are stored as ordinary video (${d.rgb_label.pix_fmt}). They were read and stored with the standard colour label for this picture size (${d.rgb_label.used}). No colour value was changed.`) : null,
+      d.even_picture ? h("div", { class: "msg", id: "even-picture" }, `The picture is ${d.even_picture.source}. An encoder takes even sizes only, so a conversion is ${d.even_picture.output}: the last column or row of pixels is left out where the size is odd, and the quality is scored without it too.`) : null,
       d.samples_moved && d.samples_moved.length ? h("div", { class: "msg", id: "samples-moved" }, `The source stores no picture at ${d.samples_moved.length} sample place${d.samples_moved.length === 1 ? "" : "s"} (it holds one picture there), so each was cut at the nearest place with pictures: ${d.samples_moved.map((x) => `${clock(x.at)} ${x.to === null ? "left out, no place nearby" : `moved to ${clock(x.to)}`}`).join(", ")}.`) : null,
       d.samples_short && d.samples_short.length ? h("div", { class: "msg", id: "samples-short" }, `Samples that gave fewer pictures than they have packets, by their place in the file: ${d.samples_short.map((x) => `${clock(x.at)} (${x.scored} of ${x.packets})`).join(", ")}.`) : null,
       d.margin_missed ? h("div", { class: "msg" }, `No setting reached the target plus the sample margin of ${d.margin_missed.margin}. ${d.margin_missed.config} at q ${d.margin_missed.q} reached the target itself on the samples (VMAF ${d.margin_missed.sample_vmaf}, 1% low ${d.margin_missed.sample_p1}), so the file was encoded and the whole-file check decided.`) : null,
@@ -1276,6 +1292,13 @@ function viewIssues() {
   }
   const list = state.issues.issues;
   const reload = async () => { state.issues = await api("/issues"); await refresh(); render(); };
+  // Dismissing names each entry with the time it was found as this page shows it. One entry stands for a file and a kind,
+  // and a later run writes it anew: such an entry is one nobody has seen, so it stays listed and the page says so.
+  const dismiss = async (entries) => {
+    const done = await api("/issues/dismiss", "POST", { ids: entries.map((x) => x.id), shown: Object.fromEntries(entries.map((x) => [x.id, x.created])) });
+    if (done.newer) toast(`${done.newer === 1 ? "1 entry was" : `${done.newer} entries were`} found again after this page was drawn and ${done.newer === 1 ? "stays" : "stay"} listed.`);
+    await reload();
+  };
   const when = (ts) => new Date(ts * 1000).toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
   const row = (x) => h("tr", {},
     h("td", { class: "mono jobno", style: "font-size:13px" }, x.job || "–"),   // the number the log and the exports name this entry by
@@ -1285,7 +1308,7 @@ function viewIssues() {
     h("td", { class: "mono", style: "font-size:13px;white-space:nowrap" }, when(x.created), h("div", { class: "msg" }, `version ${x.version}`)),
     h("td", {}, h("div", { class: "actions" },
       x.job ? h("button", { class: "quiet small", onclick: () => showJob(x.job) }, "Details") : null,
-      h("button", { need: "operator", class: "quiet small", onclick: guard(async () => { await api("/issues/dismiss", "POST", { ids: [x.id] }); await reload(); }) }, "Dismiss"))));
+      h("button", { need: "operator", class: "quiet small", onclick: guard(() => dismiss([x])) }, "Dismiss"))));
   // Two lists, as History shows a result in red or in yellow: errors (the job failed with it) first, then warnings (the job went on).
   const part = (severity, title, cls, note, none) => {
     const mine = list.filter((x) => x.severity === severity);
@@ -1294,7 +1317,7 @@ function viewIssues() {
         h("span", {}, h("span", { class: `st ${cls}` }, `${severity === "error" ? "✗" : "▲"} ${title} · ${mine.length}`), " ", h("span", { class: "msg" }, note)),
         mine.length ? h("button", { need: "operator", class: "quiet small", onclick: guard(async () => {
           if (!confirm(`Dismiss all ${mine.length} ${title.toLowerCase()}? They leave this list; the jobs and the log keep their records.`)) return;
-          await api("/issues/dismiss", "POST", { ids: mine.map((x) => x.id) }); await reload();
+          await dismiss(mine);
         }) }, `Dismiss these ${mine.length}`) : null),
       mine.length ? h("div", { class: "scroll" }, h("table", { style: "min-width:880px" },
         h("thead", {}, h("tr", {}, ["Job", "File", "Kind", "What happened", "Found", ""].map((t) => h("th", { scope: "col" }, t)))),
@@ -1306,7 +1329,7 @@ function viewIssues() {
         list.length ? h("a", { class: "btn-link", href: "/api/issues/export", download: "", title: "File and folder names are replaced with codes" }, "Export redacted list") : null,
         list.length ? h("button", { need: "operator", class: "quiet", onclick: guard(async () => {
           if (!confirm(`Dismiss all ${list.length} entries? They leave this list; the jobs and the log keep their records.`)) return;
-          await api("/issues/dismiss", "POST", {}); await reload();
+          await dismiss(list);
         }) }, "Dismiss all") : null)),
     h("div", { class: "msg issuesintro", style: "padding:0 12px 12px" }, "Files whose result points at something the program should handle better. To have them addressed, export the redacted list and take it back to Claude. ",
       h("details", { class: "more" }, h("summary", {}, "More"), h("p", {}, "Listed are: an encoder that stopped answering to the quality level, a header that disagrees with what the file decodes to, an encoder or tool error, a stalled step, a whole-file quality miss. A file whose output name already belongs to another file is listed too: that one is yours to settle by renaming one of the two. A damaged file, or a file that simply could not be made smaller, is not listed. An entry is an error when its job failed and a warning when its job went on and finished. An entry leaves the list when it is dismissed or when a later run of the same file finishes."))),
@@ -1841,7 +1864,7 @@ const SHORT = {
   audio_mode: ["Automatic re-encodes lossless tracks only when it saves enough."],
   cpu_limit_pct: ["Share of the server's threads for video work. 100 means no limit."],
   concurrency: ["Searches run ahead of the one encode and one verification."],
-  queue_order: ["Ranks the queue only. Every file is still measured."],
+  queue_order: ["Ranks the queue only. Every file is still measured.", "A file you press Retry on runs next, whatever the order is. Several retried files run in the order you pressed them."],
   vmaf_floor: ["Protects difficult scenes that an average would hide.", "VMAF floor (worst 1%)"],
   max_attempts: ["Retries after a whole file misses the target."],
   learned_start: ["Saves search time on files like ones already done.", "Start from similar earlier files"],
@@ -2297,6 +2320,17 @@ const RANGE_NAMES = { sdr: "SDR", hdr10: "HDR10", hdr10plus: "HDR10+", hlg: "HLG
 const CODEC_NAMES = { h264: "H.264", hevc: "HEVC", av1: "AV1", mpeg4: "MPEG-4", mpeg2video: "MPEG-2", vc1: "VC-1", vp9: "VP9" };
 const CONTENT_NAMES = { animation: "Animation", live_action: "Live action" };
 
+// Under the space saved total: what the waiting files may still save, the sum of the figures the Rundown shows
+// file by file (the owner's pick of four drawings: a second, smaller figure in the text colour, so that it is
+// not read as space already saved). Nothing is drawn for an empty queue or before any waiting file has a figure.
+function queueSavings(q) {
+  if (!q || !q.files || q.unread >= q.files) return null;
+  const files = `${q.files.toLocaleString()} file${q.files === 1 ? "" : "s"}`;
+  return h("span", { class: "possible", id: "queue-savings", title: "The possible savings of the waiting files, added up. A rough figure: it is the sum of what the Rundown shows for each file, and a file likely to be left untouched counts as nothing. Reset counters does not change it." },
+    h("b", {}, `+ ${bytes(q.bytes)}`),
+    h("span", {}, `possible savings from ${files} in the queue${q.unread ? ` (${q.unread.toLocaleString()} not yet read)` : ""}`));
+}
+
 /* Space saved per day: one series, so one colour and no legend. Columns grow from a single
    baseline, are capped at 24px wide and have a rounded top. Hover shows the day's figures. */
 function dayChart(days) {
@@ -2522,6 +2556,7 @@ function viewStats() {
         h("div", { class: "between" }, h("span", { class: "label" }, "Space saved"),
           h("button", { need: "admin", class: "quiet small", onclick: reset("counters", "Reset the statistics counters? Totals, breakdowns and the space-saved figure start again from zero. The files already processed and the learned quality settings are kept, so no file is looked at again.", "Statistics counters reset.") }, "Reset counters")),
         h("div", { class: "saved" }, h("b", {}, bytes(t.saved_bytes)),
+          queueSavings(st.queue),
           h("span", {}, t.converted ? `${t.saved_pct}% of ${bytes(t.source_bytes)} converted` : "Nothing converted yet"),
           h("span", {}, `${t.processed.toLocaleString()} processed: ${t.converted.toLocaleString()} converted${t.retried ? ` (${t.retried} needed a second encode)` : ""}, ${t.kept.toLocaleString()} kept, ${t.failed.toLocaleString()} failed`),
           h("span", {}, `${span(t.processing_seconds)} of processing${t.video_seconds ? ` for ${span(t.video_seconds)} of video` : ""}`),

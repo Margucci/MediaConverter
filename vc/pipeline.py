@@ -16,10 +16,10 @@ from dataclasses import replace
 from . import (__version__, audio, audiocheck, catalog, classify, config, cpu, folders, hardware, health, issues, learn, locations, mpeg4,
                quality, telemetry, testprofile)
 from .db import ACTIVE
-from .encoders import SPECS, Candidate, candidates, fmt_q, frames_on_gpu, rate_limit, video_args
+from .encoders import SPECS, Candidate, candidates, even_size, fmt_q, frames_on_gpu, odd_sized, rate_limit, video_args
 from .log import log
 from .redact import quote
-from .probe import TAG_MARKER, MediaInfo, disposition_args, probe, unlabelled_wide_colour, use_picture_colours
+from .probe import RGB_LABEL, TAG_MARKER, MediaInfo, disposition_args, probe, stores_rgb, unlabelled_wide_colour, use_picture_colours
 from .quality import whole
 from .tools import (FFPROBE, Cancelled, ErrorLines, Stalled, ToolError, Work, encoding, named_reason, out_of_video_memory, run, run_ffmpeg,
                     working)
@@ -69,7 +69,12 @@ LOWEST_MOMENTS, LOWEST_APART = 3, 10.0
 LONG_FILE_SECONDS = 1800
 EXTRA_SAMPLE_MARGIN = 2.0
 EXTRA_SAMPLES = 25
-EXTRA_ROUNDS = 3
+# How often the setting is lowered and the further samples scored again. Three until 0.19.0: of the owner's
+# files that went through this step, most ended after one or two rounds, a few after three, and one ran out
+# a few hundredths under the target while the setting it had reached still promised to save over half of the
+# file (docs/tuning.md). A conversion cannot go on in vain: a round that misses at a setting whose predicted
+# saving is below the minimum ends the step (see _extra_samples).
+EXTRA_ROUNDS = 6
 # Free space asked for in the output folder before an encode starts while other outputs wait there:
 # the predicted output and a little more.
 SPACE_FACTOR, SPACE_RESERVE = 1.1, 512 * 1024 * 1024
@@ -127,6 +132,10 @@ def check_supported(info: MediaInfo, s: dict, test: bool = False) -> None:
         raise Skip(f"The picture size could not be read from the file (it states {info.width}x{info.height}), so it cannot be converted; original kept")
     if info.converted_by and not test:
         raise Skip(f"Already converted by MediaConverter {info.converted_by}")
+    if stores_rgb(info):
+        # Not ordinary video with a wrong label (probe.mislabelled_rgb, which is converted): the planes are red, green and blue.
+        raise Skip(f"The video stores its pictures as RGB ({info.pix_fmt}), not as the brightness and colour planes a video normally has. "
+                   "A conversion would have to change every colour value, so the original is kept")
     if info.hdr != "sdr":
         # Not a setting: the quality measure (VMAF) is built on SDR, so an HDR result could not be trusted.
         raise Skip(f"{HDR_NAMES.get(info.hdr, 'HDR')} source; HDR is not converted, because the quality measure is not proven for HDR. Original kept")
@@ -495,7 +504,7 @@ def shown_alike(info: MediaInfo, out: MediaInfo, copied: bool) -> tuple[bool, st
 
 def source_facts(info: MediaInfo) -> dict:
     return {
-        "codec": info.codec, "width": info.width, "height": info.height, "bit_depth": info.bit_depth,
+        "codec": info.codec, "width": info.width, "height": info.height, "bit_depth": info.bit_depth, "pix_fmt": info.pix_fmt,
         "fps": round(info.fps, 3), "duration": round(info.duration, 2), "video_bitrate": info.video_bitrate,
         "hdr": info.hdr, "encoder_tag": info.video_encoder, "audio_tracks": len(info.audio), "subtitle_tracks": len(info.subtitles),
         "attachments": info.attachments, "chapters": info.chapters,
@@ -828,6 +837,23 @@ class Pipeline:
             log.info("Job %d: the picture is stored turned (%d degrees, stored %dx%d, shown %dx%d); it is decoded into memory so that "
                      "every step sees it as shown, and the output is stored upright", self.job["id"], info.rotation,
                      info.stored_width, info.stored_height, info.width, info.height)
+        if odd_sized(info):
+            # The encoders take even sizes only: the last column or row is left out (encoders.even_picture), in
+            # memory, and the picture is decoded on the CPU so that the encode and every score see the same one.
+            info.gpu_decode = info.gpu_measure = info.gpu_frames = info.gpu_select = False
+            width, height = even_size(info)
+            self.detail["even_picture"] = {"source": f"{info.width}x{info.height}", "output": f"{width}x{height}"}
+            log.info("Job %d: the picture is %dx%d, and an encoder takes even sizes only; a conversion leaves out its last %s "
+                     "(%dx%d) and the quality is scored without it too. Decoded on the CPU", self.job["id"], info.width, info.height,
+                     " and ".join(part for part, odd in (("column", info.width % 2), ("row", info.height % 2)) if odd), width, height)
+        if info.relabelled:
+            # Ordinary video whose header calls its colours RGB (probe.mislabelled_rgb). The label is set right by a
+            # filter on frames in memory (encoders.relabel), so nothing of this file is decoded on or kept on the GPU.
+            info.gpu_decode = info.gpu_measure = info.gpu_frames = info.gpu_select = False
+            self.detail["rgb_label"] = {"header": RGB_LABEL, "used": info.relabelled, "pix_fmt": info.pix_fmt}
+            log.info("Job %d: the header calls the colours RGB (%s), but the pictures are stored as ordinary video (%s). They are read and "
+                     "stored as %s, the standard for this picture size; no colour value is changed. Decoded on the CPU",
+                     self.job["id"], RGB_LABEL, info.pix_fmt, info.relabelled)
         if tested["applicable"]:
             self.detail["decode"] = {"encode": "GPU" if info.gpu_decode else "CPU", "measure": "GPU" if info.gpu_measure else "CPU",
                                      "select_on_gpu": info.gpu_select, "encode_frames": "kept on the GPU" if info.gpu_frames else "through memory",
@@ -1825,7 +1851,10 @@ class Pipeline:
             spent = {"encode": 0.0, "score": 0.0}
             try:
                 for number in range(EXTRA_ROUNDS):
-                    self.report(progress=0.2 + 0.8 * number / EXTRA_ROUNDS, message=f"Scoring {len(more)} more samples at q {fmt_q(q)} before the long encode")
+                    # Most files end in the first or second round, so the bar moves by what a round is of the rounds likely
+                    # to come (half, then half of the rest), not by a sixth: it never stands near the start of a step that is almost over.
+                    self.report(progress=0.2 + 0.8 * (1 - 0.5 ** number),
+                                message=f"Scoring {len(more)} more samples at q {fmt_q(q)} before the long encode" + (f" (round {number + 1} of up to {EXTRA_ROUNDS})" if number else ""))
                     frames, size, _ = quality.run_trial(more, cand, q, info, self.workdir, spent, None, self.cancel,
                                                         state=self._trial_state, measuring=self.measuring)
                     score = quality.pool(frames)
@@ -1897,7 +1926,9 @@ class Pipeline:
         tol = max(0.5, info.duration * 0.001)
         check("duration", abs(out.duration - info.duration) <= tol, f"{out.duration:.2f}s vs {info.duration:.2f}s")
         check("video codec", out.codec == CODEC_NAMES[s["codec"]], out.codec)
-        check("resolution", (out.width, out.height) == (info.width, info.height), f"{out.width}x{out.height}")
+        # an encode of an odd-sized picture is the source without its last column or row, and nothing else
+        check("resolution", (out.width, out.height) == even_size(info),
+              f"{out.width}x{out.height}" + (f" (the source's {info.width}x{info.height} without its last column or row)" if odd_sized(info) else ""))
         if info.display_matrix or out.display_matrix:
             check("rotation", *shown_alike(info, out, copied=False))
         # The frame rate and the frame count are held against what the source decodes to: the pictures the
