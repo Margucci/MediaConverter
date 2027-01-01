@@ -417,9 +417,10 @@ class Manager:
                      self.finish["waiting"], self.finish["work_seconds"] / 3600, self.finish["at_once"], self.finish["seconds"] / 3600, self.finish["from"])
 
     def queue_finish(self, settings: dict) -> dict | None:
-        """The estimate the pages show: none while the queue is paused, since nothing says when it goes on."""
+        """The estimate the pages show. While the queue is paused the page draws the time that is left and no date:
+        nothing says when the queue goes on."""
         found = self.finish
-        return None if found is None or settings.get("paused") else {"seconds": found["seconds"], "at": found["at"]}
+        return None if found is None else {"seconds": found["seconds"], "at": found["at"]}
 
     def _run_job(self, job: dict, settings: dict, cancel: threading.Event) -> None:
         try:

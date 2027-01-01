@@ -11,8 +11,9 @@ the count coloured (vc/eta.py).
     has not been read, and with a few seconds when the settings would leave it alone;
   * the steps that ran at the same time are measured on the newest finished jobs, within bounds;
   * a daily schedule stretches the time;
-  * the whole estimate, from a real database; the status carries it, and not while the queue is paused;
-  * the page draws it behind the count, in the normal text colour.
+  * the whole estimate, from a real database; the status carries it, also while the queue is paused;
+  * the page draws it behind the count, in the normal text colour; while the queue is paused it draws the
+    time that is left and no date (the owner's wish: a heading without any figure looked broken).
 Every figure is made up. What each test checks is stated in its first line.
 """
 import json
@@ -136,8 +137,8 @@ def test_without_history_there_is_no_estimate(client):
     assert c.get("/api/status").json()["finish"] is None
 
 
-def test_the_status_carries_it_and_not_while_the_queue_is_paused(client):
-    """What it tests: the worker's figure reaches /api/status as seconds and the time it was made; a paused queue has none."""
+def test_the_status_carries_it_also_while_the_queue_is_paused(client):
+    """What it tests: the worker's figure reaches /api/status as seconds and the time it was made, paused or not; it is worked out at most once a minute."""
     c, media = client
     fill(api.db, media)
     api.manager._finish_at = 0.0
@@ -147,18 +148,20 @@ def test_the_status_carries_it_and_not_while_the_queue_is_paused(client):
     shown = c.get("/api/status").json()["finish"]
     assert shown == {"seconds": 1203, "at": api.manager.finish["at"]}
     api.db.update_settings({"paused": True})
-    assert c.get("/api/status").json()["finish"] is None
+    assert c.get("/api/status").json()["finish"] == shown, "a paused queue still has time left"
     before = api.manager.finish
     api.manager._finish_estimate(api.db.settings())
     assert api.manager.finish is before, "worked out at most once a minute"
 
 
 def test_the_page_draws_it_behind_the_count_in_the_normal_text_colour():
-    """What it tests: the heading keeps "N in queue" as its coloured part; the estimate follows as "· Estimated … remaining · Done around …", days, hours and minutes, and is not drawn while paused or without a figure."""
+    """What it tests: the heading keeps "N in queue" as its coloured part; the estimate follows as "· Estimated … remaining · Done around …", days, hours and minutes; while paused only the time left is drawn; nothing is drawn without a figure."""
     heading = PAGE[PAGE.index('id: "rundown-title"'):PAGE.index('"Resume queue" : "Pause queue"')]
     assert "`${waiting.toLocaleString()} in queue`),\n          waiting ? queueFinish(st) : null)," in heading
     draw = PAGE[PAGE.index("function finishParts(seconds) {"):PAGE.index("function viewQueue() {")]
-    assert "if (!f || st.settings.paused) return null;" in draw
+    assert "if (!f) return null;" in draw
+    paused = draw[draw.index("if (st.settings.paused) {"):draw.index("const done = f.at + f.seconds")]
+    assert "` · Estimated ${finishParts(f.seconds)} remaining`);" in paused and "Done around" not in paused, "paused: the time left as worked out, no date"
     assert "` · Estimated ${finishParts(left)} remaining · Done around ${around}`" in draw
     assert '[d ? `${d.toLocaleString()}D` : "", d || hrs ? `${hrs}H` : "", `${m}M`].filter(Boolean).join(", ")' in draw
     assert 'class: "msg queuefinish", id: "rundown-finish"' in draw

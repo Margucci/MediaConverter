@@ -261,8 +261,9 @@ Decided after a run in which the encoder was idle for a third of the time while 
 - The Rundown's heading says when the queue will be done, behind the count: "N in queue · Estimated #D,
   #H, #M remaining · Done around <date>", with only the count coloured (0.18.1, the owner's wish and
   wording). It is to be worked out from the information the app has gathered about each file, not from
-  a rate of files per hour (the owner's wish). The developer's reading, open to change: no figure while
-  the queue is paused or before five files have been worked on; the time of day is added to the date
+  a rate of files per hour (the owner's wish). While the queue is paused the heading shows the time that is
+  left and no date (after 0.18.1, the owner's wish; 0.18.1 showed nothing then). The developer's reading,
+  open to change: no figure before five files have been worked on; the time of day is added to the date
   when less than a day is left.
 - A source in which two neighbouring pictures carry one time is converted with the second moved by one
   tick, instead of failing its frame times (0.18.1, approved by the owner). The developer's reading,
