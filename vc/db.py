@@ -676,13 +676,36 @@ class Database:
         """
         self._exec("UPDATE issues SET severity='error' WHERE job=? AND severity='warning' AND dismissed IS NULL AND resolved IS NULL", (job_id,))
 
-    def dismiss_issues(self, ids: list[int] | None = None) -> int:
-        """Dismiss the given entries, or every open one."""
+    def dismiss_issues(self, ids: list[int] | None = None, shown: dict[int, float] | None = None) -> int:
+        """Dismiss the given entries, or every open one.
+
+        There is one entry per file and kind, and a later run writes it anew under the same number. `shown`
+        gives, for an entry, when it was found as the page drew it: an entry found again since then is
+        another one, which nobody has seen, and is left open. Without a time an entry is dismissed as it is.
+        """
         now = time.time()
         if ids is None:
             return self._exec("UPDATE issues SET dismissed=? WHERE dismissed IS NULL AND resolved IS NULL", (now,)).rowcount
+        done = 0
+        for issue_id in ids:
+            seen = (shown or {}).get(issue_id)
+            if seen is None:
+                done += self._exec("UPDATE issues SET dismissed=? WHERE dismissed IS NULL AND resolved IS NULL AND id=?", (now, issue_id)).rowcount
+            else:   # the time went to the page and came back as a number: the same to well under a millisecond
+                done += self._exec("UPDATE issues SET dismissed=? WHERE dismissed IS NULL AND resolved IS NULL AND id=? AND ABS(created - ?) < 0.001",
+                                   (now, issue_id, float(seen))).rowcount
+        return done
+
+    def open_issues_among(self, ids: list[int]) -> int:
+        """How many of these entries are open."""
+        if not ids:
+            return 0
         marks = ",".join("?" * len(ids))
-        return self._exec(f"UPDATE issues SET dismissed=? WHERE dismissed IS NULL AND resolved IS NULL AND id IN ({marks})", (now, *ids)).rowcount if ids else 0
+        return self._exec(f"SELECT COUNT(*) FROM issues WHERE dismissed IS NULL AND resolved IS NULL AND id IN ({marks})", tuple(ids)).fetchone()[0]
+
+    def clear_issues_of(self, path: str) -> int:
+        """The file is run again on request: its open entries leave the list. If the run meets the problem again, `add_issue` shows the entry anew."""
+        return self._exec("UPDATE issues SET dismissed=? WHERE path=? AND dismissed IS NULL AND resolved IS NULL", (time.time(), path)).rowcount
 
     def resolve_issues(self, path: str, before_job: int) -> int:
         """A run of this file passed: close what earlier runs recorded for it."""

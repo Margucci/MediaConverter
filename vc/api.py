@@ -678,7 +678,11 @@ def retry(job_id: int):
         raise HTTPException(404, "source file no longer exists")
     db.update_job(job_id, status="queued", place=None, start_now=0, progress=0, message="", detail={}, output_size=0, output_path="",
                   source_size=st.st_size, source_mtime=st.st_mtime, started=None, finished=None)
-    return {"ok": True}
+    # The owner's wish: a file that is run again leaves the Issues list at once. If the run meets the problem again, it is listed anew.
+    cleared = db.clear_issues_of(found["path"])
+    if cleared:
+        log.log.info("Job %d: run again on request; %d Issues entr%s of the file cleared", job_id, cleared, "y" if cleared == 1 else "ies")
+    return {"ok": True, "issues_cleared": cleared}
 
 
 @app.delete("/api/jobs/{job_id}")
@@ -829,6 +833,7 @@ def tests_clear():
 
 class IssueIds(BaseModel):
     ids: list[int] | None = None   # None dismisses every open entry
+    shown: dict[int, float] | None = None   # per entry, when it was found as the page drew it: one found again since stays open
 
 
 @app.get("/api/issues")
@@ -839,9 +844,15 @@ def issue_list():
 
 @app.post("/api/issues/dismiss")
 def issue_dismiss(body: IssueIds, request: Request):
-    count = db.dismiss_issues(body.ids)
+    count = db.dismiss_issues(body.ids, body.shown)
     log.log.info("Issues dismissed by %s: %d", request.state.user["username"], count)
-    return {"dismissed": count}
+    if body.shown is None or body.ids is None:
+        return {"dismissed": count}
+    # Of the entries the page named, those that were found again after it was drawn: still listed, and the page says so.
+    newer = db.open_issues_among([i for i in body.ids if i in body.shown])
+    if newer:
+        log.log.info("Issues: %d entries were found again after the page was drawn and stay listed", newer)
+    return {"dismissed": count, "newer": newer}
 
 
 @app.get("/api/issues/export")

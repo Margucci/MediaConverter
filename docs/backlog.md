@@ -24,6 +24,9 @@ New requests go here with the date; nothing is built until the owner says so.
 - **Statistics: the queue's possible savings under the space saved total** (2027-01-01, the owner's wish
   and pick). Prepared on the holding branch (`Database.queue_savings`, `queueSavings` in `web/app.js`).
   Waits for the build word.
+- **Issues: Retry clears the file's entries, and a dismissal leaves a newer entry alone** (2027-01-01,
+  the owner's wish and approval). Prepared on the holding branch (`Database.clear_issues_of`,
+  `dismiss_issues(ids, shown)`, `dismiss` in `web/app.js`). Waits for the build word.
 
 ## Next data to collect
 

@@ -484,6 +484,11 @@ Release checklist:
   records a warning, a failure an error, and `Database.issues_of_failed_job` turns a failed job's
   warnings into errors. The page lists the two apart and the tab counts them apart
   (`Database.issue_counts`). A new way to record an entry states its severity; the default is "error".
+- There is one Issues row per file and kind, and a later run writes it anew under the same number
+  (`Database.add_issue`). So the page dismisses by number together with the time the entry was found as
+  it shows it (`shown` on `POST /api/issues/dismiss`), and an entry found again since stays open. A new
+  button that dismisses goes through the page's `dismiss(entries)`. A Retry clears the file's open
+  entries (`Database.clear_issues_of`): the owner's wish.
 - The job number (`jobs.id`) is what the log, the redacted exports and the pages name an entry by. Keep
   it in every list a person may have to match with an export: the details' first line, History's and
   Issues' first column.

@@ -545,7 +545,7 @@ function jobTable(jobs, settings) {
     h("td", {}, statusCell(job), warningLine(job), job.status !== "done" || job.kind === "check" ? h("div", { class: "msg", style: "max-width:340px" }, job.message) : null),
     h("td", { class: "mono finished", style: "font-size:13px;white-space:nowrap", title: job.finished ? `Finished ${new Date(job.finished * 1000).toLocaleString()}` : null }, finishedAt(job)),
     h("td", {}, h("div", { class: "actions" },
-      h("button", { need: "operator", class: "quiet small", onclick: guard((e) => { e.stopPropagation(); return api(`/jobs/${job.id}/retry`, "POST").then(refresh); }) }, "Retry"),
+      h("button", { need: "operator", class: "quiet small", onclick: guard((e) => { e.stopPropagation(); return api(`/jobs/${job.id}/retry`, "POST").then(() => { state.issues = null; return refresh(); }); }) }, "Retry"),
       h("button", { need: "operator", class: "quiet small", "aria-label": "Remove from history", onclick: guard((e) => { e.stopPropagation(); return api(`/jobs/${job.id}`, "DELETE").then(refresh); }) }, "Remove")))));
   return h("div", { class: "scroll" }, h("table", {},
     h("thead", {}, h("tr", {}, ["Job", "File", "Conversion", "Quality", "Size", "Status", "Finished", ""].map((t) => h("th", { scope: "col" }, t)))),
@@ -1102,8 +1102,9 @@ const showJob = guard(async (id) => {
   // otherwise the file at that place is the app's own output.
   const retryable = ["failed", "skipped", "cancelled"].includes(job.status) || (job.status === "done" && orig.state === "restored");
   const retry = !retryable ? null : h("button", { need: "operator", id: "retry-job", class: "small quiet", onclick: guard(async () => {
-    await api(`/jobs/${job.id}/retry`, "POST");
-    $("#dialog").close(); toast("Back in line."); refresh();
+    const again = await api(`/jobs/${job.id}/retry`, "POST");
+    state.issues = null;   // its Issues entries were cleared with it: the list is read anew
+    $("#dialog").close(); toast(again.issues_cleared ? `Back in line. ${again.issues_cleared === 1 ? "Its Issues entry was" : `Its ${again.issues_cleared} Issues entries were`} cleared.` : "Back in line."); refresh();
   }) }, "Retry");
   const head = { title: base(job.path), mono: true, actions: [sideBySide, ...origActions, retry], note: [pairNote, origNote].filter(Boolean).join(" ") || null };
   // The window opens with the result: four figures for a converted file, the reason for a file that was kept or failed.
@@ -1290,6 +1291,13 @@ function viewIssues() {
   }
   const list = state.issues.issues;
   const reload = async () => { state.issues = await api("/issues"); await refresh(); render(); };
+  // Dismissing names each entry with the time it was found as this page shows it. One entry stands for a file and a kind,
+  // and a later run writes it anew: such an entry is one nobody has seen, so it stays listed and the page says so.
+  const dismiss = async (entries) => {
+    const done = await api("/issues/dismiss", "POST", { ids: entries.map((x) => x.id), shown: Object.fromEntries(entries.map((x) => [x.id, x.created])) });
+    if (done.newer) toast(`${done.newer === 1 ? "1 entry was" : `${done.newer} entries were`} found again after this page was drawn and ${done.newer === 1 ? "stays" : "stay"} listed.`);
+    await reload();
+  };
   const when = (ts) => new Date(ts * 1000).toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
   const row = (x) => h("tr", {},
     h("td", { class: "mono jobno", style: "font-size:13px" }, x.job || "–"),   // the number the log and the exports name this entry by
@@ -1299,7 +1307,7 @@ function viewIssues() {
     h("td", { class: "mono", style: "font-size:13px;white-space:nowrap" }, when(x.created), h("div", { class: "msg" }, `version ${x.version}`)),
     h("td", {}, h("div", { class: "actions" },
       x.job ? h("button", { class: "quiet small", onclick: () => showJob(x.job) }, "Details") : null,
-      h("button", { need: "operator", class: "quiet small", onclick: guard(async () => { await api("/issues/dismiss", "POST", { ids: [x.id] }); await reload(); }) }, "Dismiss"))));
+      h("button", { need: "operator", class: "quiet small", onclick: guard(() => dismiss([x])) }, "Dismiss"))));
   // Two lists, as History shows a result in red or in yellow: errors (the job failed with it) first, then warnings (the job went on).
   const part = (severity, title, cls, note, none) => {
     const mine = list.filter((x) => x.severity === severity);
@@ -1308,7 +1316,7 @@ function viewIssues() {
         h("span", {}, h("span", { class: `st ${cls}` }, `${severity === "error" ? "✗" : "▲"} ${title} · ${mine.length}`), " ", h("span", { class: "msg" }, note)),
         mine.length ? h("button", { need: "operator", class: "quiet small", onclick: guard(async () => {
           if (!confirm(`Dismiss all ${mine.length} ${title.toLowerCase()}? They leave this list; the jobs and the log keep their records.`)) return;
-          await api("/issues/dismiss", "POST", { ids: mine.map((x) => x.id) }); await reload();
+          await dismiss(mine);
         }) }, `Dismiss these ${mine.length}`) : null),
       mine.length ? h("div", { class: "scroll" }, h("table", { style: "min-width:880px" },
         h("thead", {}, h("tr", {}, ["Job", "File", "Kind", "What happened", "Found", ""].map((t) => h("th", { scope: "col" }, t)))),
@@ -1320,7 +1328,7 @@ function viewIssues() {
         list.length ? h("a", { class: "btn-link", href: "/api/issues/export", download: "", title: "File and folder names are replaced with codes" }, "Export redacted list") : null,
         list.length ? h("button", { need: "operator", class: "quiet", onclick: guard(async () => {
           if (!confirm(`Dismiss all ${list.length} entries? They leave this list; the jobs and the log keep their records.`)) return;
-          await api("/issues/dismiss", "POST", {}); await reload();
+          await dismiss(list);
         }) }, "Dismiss all") : null)),
     h("div", { class: "msg issuesintro", style: "padding:0 12px 12px" }, "Files whose result points at something the program should handle better. To have them addressed, export the redacted list and take it back to Claude. ",
       h("details", { class: "more" }, h("summary", {}, "More"), h("p", {}, "Listed are: an encoder that stopped answering to the quality level, a header that disagrees with what the file decodes to, an encoder or tool error, a stalled step, a whole-file quality miss. A file whose output name already belongs to another file is listed too: that one is yours to settle by renaming one of the two. A damaged file, or a file that simply could not be made smaller, is not listed. An entry is an error when its job failed and a warning when its job went on and finished. An entry leaves the list when it is dismissed or when a later run of the same file finishes."))),

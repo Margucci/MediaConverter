@@ -270,6 +270,13 @@ Decided after a run in which the encoder was idle for a third of the time while 
   smaller figure in the text colour, "+ <size> possible savings from N files in the queue" (queued
   after 0.19.0, the owner's wish and his pick of four drawings). It is the sum of the figures the
   Rundown shows file by file; files not read yet are named as such; nothing is shown for an empty queue.
+- Retry takes the file's open entries, warnings and errors, off the Issues list and out of the tab's
+  counts at once; if the new run meets the problem again, it is listed anew (queued after 0.19.0, the
+  owner's wish). The developer's reading: this holds for the Retry buttons (History and the details),
+  not for queuing the file again from the Library.
+- Dismissing an Issues entry removes the entry the page showed and never a newer one that a later run
+  wrote in its place; the page says when an entry stayed for that reason (queued after 0.19.0, approved
+  by the owner after a new warning vanished that way).
 - A job number typed into History's filter box lists that job, beside the files whose path holds the
   same digits (queued after 0.19.0, the owner's wish; the box matched the path only).
 - A page that was open while the app was updated says "Version X is installed" above every page, with a
