@@ -21,6 +21,9 @@ New requests go here with the date; nothing is built until the owner says so.
 - **"Done around" with the hour** (2027-01-01, the owner's wish and wording): the hour alone today,
   "tomorrow at 8 PM", "Mar 5 at 8 PM", to the nearest hour. Prepared on the holding branch
   (`doneAround` in `web/app.js`). Waits for the build word.
+- **Statistics: the queue's possible savings under the space saved total** (2027-01-01, the owner's wish
+  and pick). Prepared on the holding branch (`Database.queue_savings`, `queueSavings` in `web/app.js`).
+  Waits for the build word.
 
 ## Next data to collect
 

@@ -2311,6 +2311,17 @@ const RANGE_NAMES = { sdr: "SDR", hdr10: "HDR10", hdr10plus: "HDR10+", hlg: "HLG
 const CODEC_NAMES = { h264: "H.264", hevc: "HEVC", av1: "AV1", mpeg4: "MPEG-4", mpeg2video: "MPEG-2", vc1: "VC-1", vp9: "VP9" };
 const CONTENT_NAMES = { animation: "Animation", live_action: "Live action" };
 
+// Under the space saved total: what the waiting files may still save, the sum of the figures the Rundown shows
+// file by file (the owner's pick of four drawings: a second, smaller figure in the text colour, so that it is
+// not read as space already saved). Nothing is drawn for an empty queue or before any waiting file has a figure.
+function queueSavings(q) {
+  if (!q || !q.files || q.unread >= q.files) return null;
+  const files = `${q.files.toLocaleString()} file${q.files === 1 ? "" : "s"}`;
+  return h("span", { class: "possible", id: "queue-savings", title: "The possible savings of the waiting files, added up. A rough figure: it is the sum of what the Rundown shows for each file, and a file likely to be left untouched counts as nothing. Reset counters does not change it." },
+    h("b", {}, `+ ${bytes(q.bytes)}`),
+    h("span", {}, `possible savings from ${files} in the queue${q.unread ? ` (${q.unread.toLocaleString()} not yet read)` : ""}`));
+}
+
 /* Space saved per day: one series, so one colour and no legend. Columns grow from a single
    baseline, are capped at 24px wide and have a rounded top. Hover shows the day's figures. */
 function dayChart(days) {
@@ -2536,6 +2547,7 @@ function viewStats() {
         h("div", { class: "between" }, h("span", { class: "label" }, "Space saved"),
           h("button", { need: "admin", class: "quiet small", onclick: reset("counters", "Reset the statistics counters? Totals, breakdowns and the space-saved figure start again from zero. The files already processed and the learned quality settings are kept, so no file is looked at again.", "Statistics counters reset.") }, "Reset counters")),
         h("div", { class: "saved" }, h("b", {}, bytes(t.saved_bytes)),
+          queueSavings(st.queue),
           h("span", {}, t.converted ? `${t.saved_pct}% of ${bytes(t.source_bytes)} converted` : "Nothing converted yet"),
           h("span", {}, `${t.processed.toLocaleString()} processed: ${t.converted.toLocaleString()} converted${t.retried ? ` (${t.retried} needed a second encode)` : ""}, ${t.kept.toLocaleString()} kept, ${t.failed.toLocaleString()} failed`),
           h("span", {}, `${span(t.processing_seconds)} of processing${t.video_seconds ? ` for ${span(t.video_seconds)} of video` : ""}`),

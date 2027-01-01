@@ -866,7 +866,7 @@ def statistics(days: int = 30, folder: str = ""):
     found = learn.statistics(db, max(1, min(days, 3650)), folder, list(config.MEDIA_ROOTS), [w["path"] for w in db.watches()])
     # "Why files were kept or failed" is counted from the library's files, as the list behind each bar is (files.reasons).
     return {**found, "reasons": files.reasons(files.snapshot(db), folder, float(found["since"] or 0.0)),
-            "library": catalog.summary(db, folder)}
+            "library": catalog.summary(db, folder), "queue": db.queue_savings(folder)}
 
 
 # The file list behind the Statistics rings. A file is named by a key from the list, never by a path: the key is

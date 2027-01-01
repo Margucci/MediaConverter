@@ -266,6 +266,10 @@ Decided after a run in which the encoder was idle for a third of the time while 
   the owner's pick; the other way was to keep every such file as it is). The details say so, the
   quality is scored against the source without that column or row, and the check "resolution" expects
   the even size. A video copy keeps the exact size.
+- Statistics shows, right under the space saved total, what the waiting files may still save: a second,
+  smaller figure in the text colour, "+ <size> possible savings from N files in the queue" (queued
+  after 0.19.0, the owner's wish and his pick of four drawings). It is the sum of the figures the
+  Rundown shows file by file; files not read yet are named as such; nothing is shown for an empty queue.
 - A job number typed into History's filter box lists that job, beside the files whose path holds the
   same digits (queued after 0.19.0, the owner's wish; the box matched the path only).
 - A page that was open while the app was updated says "Version X is installed" above every page, with a

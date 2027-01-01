@@ -517,6 +517,20 @@ class Database:
                     self._conn.execute("COMMIT")
         return len(fill)
 
+    def queue_savings(self, folder: str = "") -> dict:
+        """The possible savings of the waiting conversions, added up: the figures the Rundown shows file by file.
+
+        `files` wait, `unread` of them have no figure yet (their header has not been read), and `bytes` is
+        the sum over the others; a file likely to be left untouched counts as nothing. `folder` narrows it
+        to one library folder, as it narrows the page's other figures. One statement over the waiting rows.
+        """
+        where, args = "status='queued' AND kind='convert'", []
+        if folder:
+            where += " AND path LIKE ? ESCAPE '\\'"
+            args.append(_like(folder.rstrip("/") + "/") + "%")
+        row = self._exec(f"SELECT COUNT(*) n, COALESCE(SUM(estimate), 0) b, COALESCE(SUM(estimate IS NULL), 0) u FROM jobs WHERE {where}", tuple(args)).fetchone()
+        return {"files": row["n"], "unread": row["u"], "bytes": row["b"]}
+
     def set_estimates(self, estimates: dict[int, int]) -> None:
         """Possible savings in bytes per job id, written in one transaction."""
         with self._lock:
