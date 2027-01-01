@@ -73,6 +73,7 @@ class MediaInfo:
     stored_width: int = 0                # the picture as stored, before the turn
     stored_height: int = 0
     pix_fmt: str = ""
+    relabelled: str = ""                 # the matrix used in place of a header that calls ordinary video RGB ("gbr"); "" otherwise
     bit_depth: int = 8
     fps: float = 0.0
     fps_nominal: float = 0.0             # the rate the stream is labelled with (r_frame_rate); differs from fps on variable frame rate
@@ -212,6 +213,12 @@ def probe(path: str) -> MediaInfo:
             info.interlaced = s.get("field_order", "progressive") not in ("progressive", "unknown", "")
             info.color_range = s.get("color_range", "")
             info.color_space = s.get("color_space", "")
+            if mislabelled_rgb(info):
+                # Ordinary video whose header calls its colours RGB. An encoder refuses that label, and
+                # anything that converts such pictures takes them through RGB and changes every value.
+                # They get the matrix their size implies (the rule of the compare page), and every step
+                # that decodes the file says so to its filters first (encoders.relabel).
+                info.color_space = info.relabelled = "bt709" if min(info.width, info.height) >= 720 else "smpte170m"
             info.color_transfer = s.get("color_transfer", "")
             info.color_primaries = s.get("color_primaries", "")
             info.video_bitrate = _int(s.get("bit_rate")) or _int(_tag(tags, "BPS"))
@@ -296,6 +303,20 @@ def unlabelled_wide_colour(info: MediaInfo) -> bool:
             and (info.color_primaries in WIDE_COLOUR or info.color_space in WIDE_COLOUR))
 
 
+RGB_LABEL = "gbr"   # ffprobe's name for the matrix "identity": the three planes are green, blue and red
+RGB_FORMATS = ("gbr", "rgb", "bgr", "argb", "abgr", "0rgb", "0bgr", "rgba", "bgra", "x2rgb", "x2bgr")
+
+
+def mislabelled_rgb(info: MediaInfo) -> bool:
+    """Whether the header calls the colours RGB while the pictures are stored the way ordinary video is (luma and two colour planes)."""
+    return info.color_space == RGB_LABEL and info.pix_fmt.startswith("yuv")
+
+
+def stores_rgb(info: MediaInfo) -> bool:
+    """Whether the pictures are really stored as red, green and blue."""
+    return info.pix_fmt.startswith(RGB_FORMATS)
+
+
 PICTURE_LABELS = ("color_range", "color_space")   # the two an encode converts the picture data for
 FIRST_PACKETS = 40   # one packet is not enough: H.264 in MP4 gives no picture for "%+#1"
 
@@ -324,6 +345,8 @@ def use_picture_colours(info: MediaInfo) -> dict:
     changed = {}
     for name in PICTURE_LABELS:
         header, picture = getattr(info, name), str(first.get(name) or "")
+        if name == "color_space" and info.relabelled:
+            continue   # the pictures repeat the header's wrong RGB label: the corrected one stays
         if header not in UNLABELLED and picture not in UNLABELLED and header != picture:
             setattr(info, name, picture)
             changed[name] = (header, picture)

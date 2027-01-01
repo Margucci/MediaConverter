@@ -219,7 +219,9 @@ def _input(f: dict, t: float, back: float, decode: tuple = ()) -> tuple[list[str
     cut = f["first"] + t - back            # between two pictures, so rounding to milliseconds cannot matter
     early = EARLY if f["path"].lower().endswith(TS) else 0.0
     seek = max(0.0, cut - f["start"] - early)   # -ss counts from the container's start, trim uses the file's clock
-    return [*decode, "-ss", f"{seek:.6f}", "-i", f["path"]], f"settb=1/90000,trim=start={cut:.6f},setpts=PTS-{f['first'] + t:.6f}/TB"
+    # Ordinary video whose header calls it RGB says its real matrix first, or every filter after converts it through RGB (encoders.relabel).
+    label = f"setparams=colorspace={f['relabel']}," if f.get("relabel") else ""
+    return [*decode, "-ss", f"{seek:.6f}", "-i", f["path"]], f"{label}settb=1/90000,trim=start={cut:.6f},setpts=PTS-{f['first'] + t:.6f}/TB"
 
 
 def stream(src: dict, out: dict, t: float, back: float, audio: int | None = 0, gpu: bool = False, matrix: str = "") -> list[str]:
@@ -395,6 +397,7 @@ class Player:
             try:
                 src_info, out_info = probe(found["original"]), probe(found["optimized"])
                 src, out = facts(found["original"]), facts(found["optimized"])
+                src["relabel"], out["relabel"] = src_info.relabelled, out_info.relabelled
             except Exception as exc:
                 raise Refused(422, f"The files could not be read for playing: {str(exc)[:200]}", "unreadable") from None
         fps = src_info.fps or src_info.fps_nominal or 24.0
@@ -466,7 +469,8 @@ class Player:
         view = self._held(job, settings, session, t)
         if audio is not None and (audio not in (0, 1) or not view["audio"][audio]):
             audio = None
-        on_gpu = self.gpu(settings) and not view.get("turned")
+        # Not for a source whose colour label is set right by a filter in memory (encoders.relabel): unproven on frames kept on the GPU.
+        on_gpu = self.gpu(settings) and not view.get("turned") and not view["src"].get("relabel")
         ways = [(gpu, sound) for gpu in ((True, False) if on_gpu else (False,)) for sound in dict.fromkeys((audio, None))]
         work = self._work(settings)
         for gpu, sound in ways:

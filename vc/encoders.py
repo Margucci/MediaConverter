@@ -189,7 +189,24 @@ def frames_on_gpu(cand: Candidate, info: MediaInfo) -> bool:
     decoder's handling of an odd size has not been proven to give the same pictures.
     """
     return (cand.encoder in ("hevc_nvenc", "av1_nvenc") and bool(info.gpu_decode and info.gpu_frames)
-            and not info.display_matrix and not odd_sized(info))
+            and not info.display_matrix and not in_memory_only(info))
+
+
+def relabel(info: MediaInfo) -> list[str]:
+    """The filter that tells every later filter the real matrix of ordinary video whose header calls it RGB; nothing otherwise.
+
+    It changes no picture data, only what the frames say about themselves, and it must come first
+    in every chain that decodes the source or a sample cut from it: the encode, the reference of a
+    quality score, the samples of the one-process method. Leaving it out, or only asking the encoder
+    for another label, makes ffmpeg convert the pictures through RGB: every value changes and the
+    scores fall (measured on a stand-in: a correct encode scored 52 instead of 63).
+    """
+    return [f"setparams=colorspace={info.relabelled}"] if getattr(info, "relabelled", "") else []
+
+
+def in_memory_only(info: MediaInfo) -> bool:
+    """Whether every picture of this file has to pass through memory: an odd size or a corrected colour label is set right by a filter there."""
+    return odd_sized(info) or bool(getattr(info, "relabelled", ""))
 
 
 def odd_sized(info: MediaInfo) -> bool:
@@ -228,7 +245,7 @@ def video_args(cand: Candidate, q: float, info: MediaInfo, measuring: bool = Fal
     enc = cand.encoder
     gop = str(max(24, min(600, int(round(sane_fps(info) * 10)))))
     pre: list[str] = []
-    vf: list[str] = even_picture(info)   # first: every later filter and the encoder see the even picture
+    vf: list[str] = [*relabel(info), *even_picture(info)]   # first: every later filter and the encoder see the right label and the even picture
     a: list[str] = ["-c:v:0", enc]
 
     if enc in ("hevc_nvenc", "av1_nvenc"):
@@ -240,7 +257,7 @@ def video_args(cand: Candidate, q: float, info: MediaInfo, measuring: bool = Fal
             # the caller falls back to that path when a file does not decode on the GPU.
             pre += GPU_FRAMES
             vf += [GPU_FRAME_FILTER]
-        elif info.gpu_decode and not odd_sized(info):
+        elif info.gpu_decode and not in_memory_only(info):
             # Decoded on the GPU and handed back as ordinary frames. A codec or profile the card
             # cannot decode falls back to the CPU decoder by itself, so every source still works.
             pre += GPU_DECODE

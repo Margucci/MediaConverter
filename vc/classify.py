@@ -31,6 +31,7 @@ from __future__ import annotations
 import re
 import subprocess
 
+from .encoders import relabel
 from .probe import MediaInfo
 from .tools import FFMPEG, run
 
@@ -93,7 +94,9 @@ def measure(info: MediaInfo, points: int = 16) -> dict:
     """Median flat ratio and grain, and the share of held frames, over points spread through the file."""
     size = W * H
     # One picture per frame: the 320x180 reduction on top, an unscaled centre crop below.
-    graph = (f"split[a][b];[a]scale={W}:{H}:flags=area[s];"
+    # Ordinary video whose header calls it RGB says its real matrix first: read as RGB, its grey picture is another one (encoders.relabel).
+    lead = "".join(f + "," for f in relabel(info))
+    graph = (f"{lead}split[a][b];[a]scale={W}:{H}:flags=area[s];"
              f"[b]crop='min(iw,{W})':'min(ih,{H})',scale={W}:{H}:flags=neighbor[c];[s][c]vstack,format=gray")
     ratios, grains = [], []
     held = pairs = 0

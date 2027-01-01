@@ -24,6 +24,10 @@ New requests go here with the date; nothing is built until the owner says so.
 - **Statistics: the queue's possible savings under the space saved total** (2027-01-01, the owner's wish
   and pick). Prepared on the holding branch (`Database.queue_savings`, `queueSavings` in `web/app.js`).
   Waits for the build word.
+- **Ordinary video wrongly labelled as RGB is converted with the standard label** (2027-01-01, approved by
+  the owner). Prepared on the holding branch (`probe.mislabelled_rgb`, `encoders.relabel`,
+  `in_memory_only`). Not proven on a GPU: such a file is decoded on the CPU, and NVENC has not encoded
+  one. Waits for the build word.
 - **A retried file runs next, whatever the queue order** (2027-01-01, the owner's wish). Prepared on the
   holding branch: column `jobs.front`, `Database.retry_job`, `db.QUEUE_ORDER`. Waits for the build word.
 - **Up to six rounds of further samples** (2027-01-01, approved by the owner; `pipeline.EXTRA_ROUNDS`).

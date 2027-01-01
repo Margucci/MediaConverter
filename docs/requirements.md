@@ -270,6 +270,10 @@ Decided after a run in which the encoder was idle for a third of the time while 
   smaller figure in the text colour, "+ <size> possible savings from N files in the queue" (queued
   after 0.19.0, the owner's wish and his pick of four drawings). It is the sum of the figures the
   Rundown shows file by file; files not read yet are named as such; nothing is shown for an empty queue.
+- A video whose header calls its colours RGB while its pictures are stored as ordinary video is converted
+  with the standard colour label for its picture size, and no colour value is changed; a video whose
+  pictures really are RGB is kept with its reason (queued after 0.19.0, approved by the owner after such
+  a file failed on the encoder's refusal of the label).
 - A file that is retried runs next, whatever the queue order setting is: it stands at the front of the
   line, behind a file that was started and behind files retried before it, and waits there while the
   queue is paused (queued after 0.19.0, the owner's wish). A file moved to the top afterwards is ahead of

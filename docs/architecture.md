@@ -276,6 +276,10 @@ drops the video's source, which ends the server's process. Leaving the address c
   recorded only if it does not end "done"; kinds in `issues.JOB_ONLY` are never recorded. `severity`
   (0.18.0) is "error" when the entry's job failed and "warning" when it went on and finished; a job
   that fails turns its own warnings into errors. Rows of earlier versions are given a side at start.
+- `MediaInfo.relabelled` (queued after 0.19.0): the matrix used in place of a header that calls ordinary
+  video RGB. `encoders.relabel(info)` is the filter every decoding chain starts with for such a file;
+  `detail.rgb_label` tells the details page; `detail.source.pix_fmt` records the stored format of every
+  source from then on.
 - `jobs.front` (queued after 0.19.0): the time of a press on Retry. It stands in `db.QUEUE_ORDER` after
   `start_now` and ahead of `place`, so a retried file runs next in either queue order and several run in
   the order pressed. Written by `Database.retry_job`; a move to the top sets it ahead of the waiting

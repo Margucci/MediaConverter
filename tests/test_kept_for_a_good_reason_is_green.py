@@ -45,7 +45,7 @@ WARNING = {
     "The picture size could not be read from the file (it states 0x0), so it cannot be converted; original kept": "Other",
 }
 # Decided as warnings: a new kept reason must be added to one of the two lists, here and in learn.
-WARNING_LABELS = {"Possibly HDR without a label", "Interlaced video", "Unsupported bit depth", "More than one video stream",
+WARNING_LABELS = {"Possibly HDR without a label", "Interlaced video", "Unsupported bit depth", "More than one video stream", "RGB video",
                   "Damaged source", "Cannot be written to Matroska", "Picture times step back in the source"}
 
 

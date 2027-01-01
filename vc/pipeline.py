@@ -19,7 +19,7 @@ from .db import ACTIVE
 from .encoders import SPECS, Candidate, candidates, even_size, fmt_q, frames_on_gpu, odd_sized, rate_limit, video_args
 from .log import log
 from .redact import quote
-from .probe import TAG_MARKER, MediaInfo, disposition_args, probe, unlabelled_wide_colour, use_picture_colours
+from .probe import RGB_LABEL, TAG_MARKER, MediaInfo, disposition_args, probe, stores_rgb, unlabelled_wide_colour, use_picture_colours
 from .quality import whole
 from .tools import (FFPROBE, Cancelled, ErrorLines, Stalled, ToolError, Work, encoding, named_reason, out_of_video_memory, run, run_ffmpeg,
                     working)
@@ -132,6 +132,10 @@ def check_supported(info: MediaInfo, s: dict, test: bool = False) -> None:
         raise Skip(f"The picture size could not be read from the file (it states {info.width}x{info.height}), so it cannot be converted; original kept")
     if info.converted_by and not test:
         raise Skip(f"Already converted by MediaConverter {info.converted_by}")
+    if stores_rgb(info):
+        # Not ordinary video with a wrong label (probe.mislabelled_rgb, which is converted): the planes are red, green and blue.
+        raise Skip(f"The video stores its pictures as RGB ({info.pix_fmt}), not as the brightness and colour planes a video normally has. "
+                   "A conversion would have to change every colour value, so the original is kept")
     if info.hdr != "sdr":
         # Not a setting: the quality measure (VMAF) is built on SDR, so an HDR result could not be trusted.
         raise Skip(f"{HDR_NAMES.get(info.hdr, 'HDR')} source; HDR is not converted, because the quality measure is not proven for HDR. Original kept")
@@ -500,7 +504,7 @@ def shown_alike(info: MediaInfo, out: MediaInfo, copied: bool) -> tuple[bool, st
 
 def source_facts(info: MediaInfo) -> dict:
     return {
-        "codec": info.codec, "width": info.width, "height": info.height, "bit_depth": info.bit_depth,
+        "codec": info.codec, "width": info.width, "height": info.height, "bit_depth": info.bit_depth, "pix_fmt": info.pix_fmt,
         "fps": round(info.fps, 3), "duration": round(info.duration, 2), "video_bitrate": info.video_bitrate,
         "hdr": info.hdr, "encoder_tag": info.video_encoder, "audio_tracks": len(info.audio), "subtitle_tracks": len(info.subtitles),
         "attachments": info.attachments, "chapters": info.chapters,
@@ -842,6 +846,14 @@ class Pipeline:
             log.info("Job %d: the picture is %dx%d, and an encoder takes even sizes only; a conversion leaves out its last %s "
                      "(%dx%d) and the quality is scored without it too. Decoded on the CPU", self.job["id"], info.width, info.height,
                      " and ".join(part for part, odd in (("column", info.width % 2), ("row", info.height % 2)) if odd), width, height)
+        if info.relabelled:
+            # Ordinary video whose header calls its colours RGB (probe.mislabelled_rgb). The label is set right by a
+            # filter on frames in memory (encoders.relabel), so nothing of this file is decoded on or kept on the GPU.
+            info.gpu_decode = info.gpu_measure = info.gpu_frames = info.gpu_select = False
+            self.detail["rgb_label"] = {"header": RGB_LABEL, "used": info.relabelled, "pix_fmt": info.pix_fmt}
+            log.info("Job %d: the header calls the colours RGB (%s), but the pictures are stored as ordinary video (%s). They are read and "
+                     "stored as %s, the standard for this picture size; no colour value is changed. Decoded on the CPU",
+                     self.job["id"], RGB_LABEL, info.pix_fmt, info.relabelled)
         if tested["applicable"]:
             self.detail["decode"] = {"encode": "GPU" if info.gpu_decode else "CPU", "measure": "GPU" if info.gpu_measure else "CPU",
                                      "select_on_gpu": info.gpu_select, "encode_frames": "kept on the GPU" if info.gpu_frames else "through memory",

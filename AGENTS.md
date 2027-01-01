@@ -268,6 +268,14 @@ Release checklist:
   error and an import lists it) or, when it lives on as a choice for one job only, into
   `config.JOB_ONLY` with its default. A removed choice of a setting that stays is mapped in
   `config.carried_over`. A test profile that names a removed setting is refused with the reason.
+- Ordinary video whose header calls its colours RGB (matrix "gbr" with a `yuv...` pixel format) is read with
+  the matrix its size implies (`probe.mislabelled_rgb`, `MediaInfo.relabelled`), and `encoders.relabel`
+  must stand first in every chain that decodes the source or a sample of it: the encode, the reference of
+  a score, the joined samples, the animation look, the compare page. Never only change the encoder's
+  `-colorspace`: the decoded pictures still carry the label, and from 720 lines up ffmpeg then converts
+  them through another matrix (a stand-in's score fell by 12 points). Such a file is decoded on the CPU
+  (`encoders.in_memory_only`, which also holds for an odd size). A video whose pictures really are RGB
+  (`probe.stores_rgb`) is kept with its reason.
 - A file somebody pressed Retry on runs next, whatever the queue order is (the owner's wish): `jobs.front`
   holds the time of the press and stands in `db.QUEUE_ORDER` ahead of `place` and the chosen order, after
   `start_now`. Several retried files run in the order of the presses. `Database.retry_job` is the only

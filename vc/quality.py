@@ -9,7 +9,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, replace
 
-from .encoders import FRACTIONAL, GPU_DECODE, GPU_FRAMES, NVENC_PRESET, Candidate, even_picture, odd_sized, video_args
+from .encoders import FRACTIONAL, GPU_DECODE, GPU_FRAMES, NVENC_PRESET, Candidate, even_picture, in_memory_only, relabel, video_args
 from .learn import large_picture
 from .probe import MediaInfo
 from .tools import (FFMPEG_VMAF, FFPROBE, Cancelled, Stalled, ToolError, carried, named_reason, out_of_video_memory, run, run_encode_into_score, run_ffmpeg,
@@ -180,12 +180,14 @@ def vmaf_frames(distorted: str, reference: str, info: MediaInfo, workdir: str,
     cut = trim_filter(ref_start) + "," if ref_start else ""
     # An odd-sized source was encoded without its last column or row: the reference is compared without it too.
     even = "".join(f + "," for f in even_picture(info))
+    # Ordinary video whose header calls it RGB: the reference says its real matrix first, as the encode did (encoders.relabel).
+    marks = "".join(f + "," for f in relabel(info))
 
     def graph(select: str, get_d: str = "", get_r: str = "") -> str:
         # n_threads is read here, when the run starts: it is this job's share of the scoring CPUs at that moment.
         opts = f"log_fmt=json:log_path={_esc(log)}:n_threads={scoring_threads()}:n_subsample={step}{model}"
         return (f"[0:v:0]{select}{get_d}{retime},format=yuv420p10le[d];"
-                f"[1:{ref_stream}]{cut}{select}{get_r}{even}{retime},format=yuv420p10le[r];"
+                f"[1:{ref_stream}]{marks}{cut}{select}{get_r}{even}{retime},format=yuv420p10le[r];"
                 f"[d][r]libvmaf={opts}")
 
     def score(decode: list[str], lavfi: str) -> None:
@@ -195,13 +197,13 @@ def vmaf_frames(distorted: str, reference: str, info: MediaInfo, workdir: str,
 
     # decoders are exact, so the scores do not depend on where they run; an odd-sized picture is decoded on the
     # CPU all the same: the GPU decoder hands back a picture of the next even size
-    decode = GPU_DECODE if info.gpu_measure and not odd_sized(info) else []
+    decode = GPU_DECODE if info.gpu_measure and not in_memory_only(info) else []
     try:
         if grouped:
             select = f"select='{group_select(subsample)}',"
             # Not for a file with a display matrix: frames that stay on the GPU are not turned, so a source
             # stored on its side would be compared as stored, and an output that lost the turn would pass.
-            on_gpu = info.gpu_select and info.gpu_measure and not ref_start and not info.display_matrix and not odd_sized(info)
+            on_gpu = info.gpu_select and info.gpu_measure and not ref_start and not info.display_matrix and not in_memory_only(info)
             if on_gpu:
                 # The frames stay on the GPU until the unwanted ones are dropped, so only one frame in
                 # spacing / 3 is copied to memory and converted. The output is always 10-bit; the
@@ -905,9 +907,14 @@ def said_why(exc: BaseException, paths: tuple = ()) -> str:
     return named_reason(own or said, "", paths)
 
 
-def _segments(first_input: int, samples: list[Sample]) -> str:
-    """Filter chains that cut each sample to its span and join them into one picture sequence, ending in an open pad."""
-    chains = [f"[{first_input + i}:v:0]{trim_filter(s.cut_at) + ',' if s.cut_at else ''}setpts=PTS-STARTPTS[s{i}]" for i, s in enumerate(samples)]
+def _segments(first_input: int, samples: list[Sample], first: list[str] | tuple = ()) -> str:
+    """Filter chains that cut each sample to its span and join them into one picture sequence, ending in an open pad.
+
+    `first`: filters every sample passes before anything else (encoders.relabel: a sample is a copy of
+    the source's stream and carries its labels).
+    """
+    lead = "".join(f + "," for f in first)
+    chains = [f"[{first_input + i}:v:0]{lead}{trim_filter(s.cut_at) + ',' if s.cut_at else ''}setpts=PTS-STARTPTS[s{i}]" for i, s in enumerate(samples)]
     return ";".join(chains) + ";" + "".join(f"[s{i}]" for i in range(len(samples))) + f"concat=n={len(samples)}:v=1:a=0"
 
 
@@ -924,7 +931,7 @@ def _trial_combined(samples: list[Sample], cand: Candidate, q: float, info: Medi
     encode = list(va.pre_input)
     for s in samples:
         encode += ["-i", s.path]
-    encode += ["-filter_complex", _segments(0, samples) + "".join("," + f for f in va.filters) + "[v]", "-map", "[v]",
+    encode += ["-filter_complex", _segments(0, samples, relabel(info)) + "".join("," + f for f in va.filters) + "[v]", "-map", "[v]",
                *va.codec, "-fps_mode", "passthrough", "-an", "-sn", "-f", "matroska", "pipe:1"]
 
     log = os.path.join(workdir, f"vmaf_{os.getpid()}_{abs(hash((cand.label, q, samples[0].path))) % 10**8}.json")
@@ -932,9 +939,9 @@ def _trial_combined(samples: list[Sample], cand: Candidate, q: float, info: Medi
     retime = "settb=AVTB,setpts=N*40000,format=yuv420p10le"
     # shortest: scoring ends with the shorter side, so a missing picture on either side shows in the count
     even = "".join(f + "," for f in even_picture(info))   # the reference without the column or row the encode left out
-    graph = (f"[0:v:0]{retime}[d];{_segments(1, samples)},{even}{retime}[r];"
+    graph = (f"[0:v:0]{retime}[d];{_segments(1, samples, relabel(info))},{even}{retime}[r];"
              f"[d][r]libvmaf=log_fmt=json:log_path={_esc(log)}:n_threads={scoring_threads()}:n_subsample=1{model}:shortest=1")
-    score = [*(GPU_DECODE if info.gpu_measure and not odd_sized(info) else []), "-f", "matroska", "-i", "pipe:0"]
+    score = [*(GPU_DECODE if info.gpu_measure and not in_memory_only(info) else []), "-f", "matroska", "-i", "pipe:0"]
     for s in samples:
         score += ["-i", s.path]
     score += ["-lavfi", graph, "-f", "null", "-"]

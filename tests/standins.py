@@ -303,3 +303,23 @@ def odd_sized(path, size="321x181", seconds=24, rate=24):
                     "-i", f"testsrc2=s={width + 3 + width % 2}x{height + 3 + height % 2}:r={rate}:d={seconds},noise=alls=6:allf=t,crop={width}:{height}:0:0:exact=1",
                     "-c:v", "mpeg4", "-q:v", "3", "-pix_fmt", "yuv420p", str(path)], check=True)
     return str(path)
+
+
+def plain_video(path, size="320x180", seconds=24, rate=24, matrix="smpte170m", crf=10):
+    """Ordinary video (H.264, brightness and two colour planes) that states its colour matrix."""
+    subprocess.run([FFMPEG, "-v", "error", "-y", "-f", "lavfi", "-i", f"testsrc2=s={size}:r={rate}:d={seconds},format=yuv420p,noise=alls=6:allf=t",
+                    "-c:v", "libx264", "-preset", "veryfast", "-crf", str(crf), "-g", str(2 * rate), "-colorspace", matrix, str(path)], check=True)
+    return str(path)
+
+
+def called_rgb(src, path):
+    """A copy of `src` whose video stream calls its colours RGB (matrix "gbr"). Only the label is rewritten: every picture is the same."""
+    subprocess.run([FFMPEG, "-v", "error", "-y", "-i", str(src), "-c", "copy", "-bsf:v", "h264_metadata=matrix_coefficients=0", str(path)], check=True)
+    return str(path)
+
+
+def real_rgb(path, size="320x180", seconds=24, rate=24):
+    """A video whose pictures really are stored as red, green and blue planes."""
+    subprocess.run([FFMPEG, "-v", "error", "-y", "-f", "lavfi", "-i", f"testsrc2=s={size}:r={rate}:d={seconds},noise=alls=6:allf=t",
+                    "-c:v", "libx264rgb", "-preset", "veryfast", "-crf", "16", str(path)], check=True)
+    return str(path)

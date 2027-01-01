@@ -26,6 +26,7 @@ CATEGORIES = (  # first match wins
     ("skipped", "Already converted by", "Already converted by this app"),
     ("skipped", "may be HDR that is not labelled", "Possibly HDR without a label"),
     ("skipped", "HDR is not converted", "HDR left untouched"),
+    ("skipped", "stores its pictures as RGB", "RGB video"),
     ("skipped", "Interlaced", "Interlaced video"),
     ("skipped", "-bit video", "Unsupported bit depth"),
     ("skipped", "Source is AV1", "Already AV1"),
