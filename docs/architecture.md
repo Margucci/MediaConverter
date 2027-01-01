@@ -276,6 +276,10 @@ drops the video's source, which ends the server's process. Leaving the address c
   recorded only if it does not end "done"; kinds in `issues.JOB_ONLY` are never recorded. `severity`
   (0.18.0) is "error" when the entry's job failed and "warning" when it went on and finished; a job
   that fails turns its own warnings into errors. Rows of earlier versions are given a side at start.
+- `jobs.front` (queued after 0.19.0): the time of a press on Retry. It stands in `db.QUEUE_ORDER` after
+  `start_now` and ahead of `place`, so a retried file runs next in either queue order and several run in
+  the order pressed. Written by `Database.retry_job`; a move to the top sets it ahead of the waiting
+  retried files, a move to the bottom and the app's own re-check clear it.
 - `jobs.place` and `jobs.start_now` (0.14.0): a move to the top or bottom of the queue, and a press on
   Start while the queue is paused. `db.QUEUE_ORDER` is the one order the list and the worker read;
   `db.claim_next(order, started_only)` takes only started files while the queue is paused. Both marks

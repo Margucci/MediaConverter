@@ -69,7 +69,12 @@ LOWEST_MOMENTS, LOWEST_APART = 3, 10.0
 LONG_FILE_SECONDS = 1800
 EXTRA_SAMPLE_MARGIN = 2.0
 EXTRA_SAMPLES = 25
-EXTRA_ROUNDS = 3
+# How often the setting is lowered and the further samples scored again. Three until 0.19.0: of the owner's
+# files that went through this step, most ended after one or two rounds, a few after three, and one ran out
+# a few hundredths under the target while the setting it had reached still promised to save over half of the
+# file (docs/tuning.md). A conversion cannot go on in vain: a round that misses at a setting whose predicted
+# saving is below the minimum ends the step (see _extra_samples).
+EXTRA_ROUNDS = 6
 # Free space asked for in the output folder before an encode starts while other outputs wait there:
 # the predicted output and a little more.
 SPACE_FACTOR, SPACE_RESERVE = 1.1, 512 * 1024 * 1024
@@ -1834,7 +1839,10 @@ class Pipeline:
             spent = {"encode": 0.0, "score": 0.0}
             try:
                 for number in range(EXTRA_ROUNDS):
-                    self.report(progress=0.2 + 0.8 * number / EXTRA_ROUNDS, message=f"Scoring {len(more)} more samples at q {fmt_q(q)} before the long encode")
+                    # Most files end in the first or second round, so the bar moves by what a round is of the rounds likely
+                    # to come (half, then half of the rest), not by a sixth: it never stands near the start of a step that is almost over.
+                    self.report(progress=0.2 + 0.8 * (1 - 0.5 ** number),
+                                message=f"Scoring {len(more)} more samples at q {fmt_q(q)} before the long encode" + (f" (round {number + 1} of up to {EXTRA_ROUNDS})" if number else ""))
                     frames, size, _ = quality.run_trial(more, cand, q, info, self.workdir, spent, None, self.cancel,
                                                         state=self._trial_state, measuring=self.measuring)
                     score = quality.pool(frames)

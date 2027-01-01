@@ -268,6 +268,11 @@ Release checklist:
   error and an import lists it) or, when it lives on as a choice for one job only, into
   `config.JOB_ONLY` with its default. A removed choice of a setting that stays is mapped in
   `config.carried_over`. A test profile that names a removed setting is refused with the reason.
+- A file somebody pressed Retry on runs next, whatever the queue order is (the owner's wish): `jobs.front`
+  holds the time of the press and stands in `db.QUEUE_ORDER` ahead of `place` and the chosen order, after
+  `start_now`. Several retried files run in the order of the presses. `Database.retry_job` is the only
+  writer of a Retry; a job that is put back in line by the app itself (`recheck`) clears `front`. Move to
+  top puts a file ahead of waiting retried files too, Move to bottom gives the place up.
 - The order of the waiting files is one SQL string, `db.QUEUE_ORDER`, read by the list (`db.jobs`) and
   by the worker (`db.claim_next`). Change the order there and nowhere else, or the Rundown stops
   showing what runs next. `place` holds a move to the top or bottom, `start_now` a press on Start.

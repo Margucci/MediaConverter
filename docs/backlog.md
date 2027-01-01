@@ -24,6 +24,12 @@ New requests go here with the date; nothing is built until the owner says so.
 - **Statistics: the queue's possible savings under the space saved total** (2027-01-01, the owner's wish
   and pick). Prepared on the holding branch (`Database.queue_savings`, `queueSavings` in `web/app.js`).
   Waits for the build word.
+- **A retried file runs next, whatever the queue order** (2027-01-01, the owner's wish). Prepared on the
+  holding branch: column `jobs.front`, `Database.retry_job`, `db.QUEUE_ORDER`. Waits for the build word.
+- **Up to six rounds of further samples** (2027-01-01, approved by the owner; `pipeline.EXTRA_ROUNDS`).
+  Prepared on the holding branch. Not built, only noted: taking the slope for the next setting from the
+  further samples' own rounds once there are two (the first samples' slope made the steps too short on
+  the file that ran out); it would save rounds and needs the owner's word.
 - **Redacted exports code the app backup folder** (2027-01-01, approved by the owner). The settings file
   of a redacted log export showed it in plain text. Prepared on the holding branch: one list of the
   user's folders (`redact.user_roots`, now with the app backup folder and chosen storage locations),
