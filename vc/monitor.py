@@ -322,7 +322,7 @@ class Strict:
 
     def __init__(self, redactor: redact.Redactor, names: list[str] | None = None):
         self.redactor = redactor
-        self.accounts = redact.Accounts(names, numbers=False)
+        self.accounts = redact.Accounts(names)
 
     @staticmethod
     def _url(match: re.Match) -> str:

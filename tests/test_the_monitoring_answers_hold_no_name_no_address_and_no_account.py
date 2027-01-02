@@ -383,6 +383,8 @@ def test_what_is_left_over_from_a_stopped_answer_is_removed_at_the_next_start(ho
     ("Restore by Someone.Else from the backup of 2027-01-01", "Restore by (user) from the backup of 2027-01-01"),
     ("Start: restored settings from the backup, as asked by ab", "Start: restored settings from the backup, as asked by (user)"),
     ("Already converted by MediaConverter 0.20.0", "Already converted by MediaConverter 0.20.0"),
+    ("q 25 missed the mean by 0.42 and the 1% low by 1.3 on the whole file", "q 25 missed the mean by 0.42 and the 1% low by 1.3 on the whole file"),
+    ("CQ raised by 2 to 27, bitrate lowered by 12.5%", "CQ raised by 2 to 27, bitrate lowered by 12.5%"),
     ("The sample was moved by the app and scored by libvmaf, frame by frame", "The sample was moved by the app and scored by libvmaf, frame by frame"),
     ("keeper said so, and Keeper2 did not", "(user) said so, and Keeper2 did not"),
     ("time=00:01:02.50 bitrate=1234.5kbits/s speed=1.2x at 24000/1001 fps", "time=00:01:02.50 bitrate=1234.5kbits/s speed=1.2x at 24000/1001 fps"),
@@ -400,6 +402,14 @@ def test_the_stricter_pass_line_by_line(line, passed):
     """What it tests: one line through the pass that follows the ordinary redaction: account names where an account is named, addresses, tags that name content and unknown paths go; times, rates, routes, program words and coded paths stay."""
     strict = monitor.Strict(redact.Redactor(["/mnt/tank"], key=b"k" * 16), ["keeper", "ab"])
     assert strict.line(line) == passed
+
+
+def test_a_number_after_by_stays_unless_it_is_an_accounts_name():
+    """What it tests: the size of a miss stays readable in the monitoring log, while an account whose name is a number is still replaced where it acted."""
+    strict = monitor.Strict(redact.Redactor(["/mnt/tank"], key=b"k" * 16), ["keeper", "12"])
+    assert strict.line("the retry missed the 1% low by 0.8 and was raised by 2") == "the retry missed the 1% low by 0.8 and was raised by 2"
+    assert strict.line("Issues dismissed by 12: 3") == "Issues dismissed by (user): 3"
+    assert strict.line("Settings changed by keeper: paused=true") == "Settings changed by (user): paused=true"
 
 
 def test_every_log_line_that_names_an_account_has_a_shape_the_pass_knows():

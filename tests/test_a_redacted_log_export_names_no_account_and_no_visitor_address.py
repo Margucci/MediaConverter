@@ -103,7 +103,6 @@ def test_figures_and_a_tools_own_words_stay_readable():
         assert said(accounts, message) == message, message
     assert said(accounts, "  encoder         : made by SomeTool 1.2", record=False) == "  encoder         : made by SomeTool 1.2"
     assert said(Accounts(["12"]), "Issues dismissed by 12: 3") == f"Issues dismissed by {USER}: 3", "a number that is an account's name still goes"
-    assert said(Accounts([], numbers=False), "CQ raised by 2 to 27") == f"CQ raised by {USER} to 27", "the stricter pass of the monitoring keeps no number there"
 
 
 def test_the_other_redacted_exports_hold_no_account(client):

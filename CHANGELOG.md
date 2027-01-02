@@ -51,7 +51,7 @@ The version number lives in the `VERSION` file and is shown in the web UI under 
   through memory. Neither this nor the colour measurement has run on a GPU yet.
 
 ### Added
-- `vc/monitor.py` and `api._monitoring`: `GET /api/monitor/state` and `GET /api/monitor/logs`, opened by
+- `vc/monitor.py` and `api._monitoring`: `GET /api/monitor` and `GET /api/monitor/logs`, opened by
   the header `X-Monitor-Key` alone, decided before the session gate; `POST` and `DELETE
   /api/settings/monitor-key`; the card "Remote monitoring" under Settings > Users. Limits: one state
   answer in 5 seconds, one log answer in 60, 48 hours of log per request; a key ends 90 days after it
