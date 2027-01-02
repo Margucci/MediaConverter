@@ -345,7 +345,14 @@ Release checklist:
 - Page code, redraws: `render()` leaves `main` alone while a pointer is down inside it (`pressed()`)
   and draws on release; a redraw between down and up loses the click. A fold on a page that the
   refresh redraws (Queue, History, Test bench) keeps its open state in `state` (`keptFold`,
-  `state.queueOpen`); a plain `<details>` there closes by itself.
+  `state.queueOpen`); a plain `<details>` there closes by itself. Marked text outlasts a redraw:
+  `keepTyped` notes the selection and sets it again (`selectionNoted`, `selectAgain`), and a part of
+  a page that is replaced in place does it through `keepSelection(draw)`. Give text that people copy
+  an element with an `id`, so its place holds when content appears above it. A page that the refresh
+  does not draw by itself (Issues, Statistics, Settings, Library) is drawn by `refreshOnce` when its
+  data was set aside to be read anew (`state.issues = null`), or by the handler that changed it.
+- Page code, copying: a button that copies calls `copyText(text, done)`, which has a second way for
+  an app opened by a plain http address, where the browser's clipboard is closed to the page.
 - Page code, loading: data that is not there yet is shown with `loadingPanel` or, in the file list,
   by `drawFilesHead`: "Loading…", after `SLOW_LOAD` "Still loading", and a failed request with its
   reason and "Try again". Never leave a page on "Loading…" after a request failed.

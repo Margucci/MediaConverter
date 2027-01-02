@@ -76,6 +76,24 @@ function toast(text) {
   clearTimeout(toast.timer);
   toast.timer = setTimeout(() => t.classList.remove("show"), 3500);
 }
+// Puts a text on the clipboard and says so. The browser's clipboard is open to a page only on https and on
+// localhost; an app opened by its plain address in the home network gets the older way, a field that is selected
+// and copied. The field stands outside the page's content, so no redraw is held up by it. When neither way works
+// the text can still be selected by hand: a selection outlasts the page's redraws (keepSelection).
+async function copyText(text, done) {
+  try {
+    if (navigator.clipboard && window.isSecureContext) { await navigator.clipboard.writeText(text); toast(done); return true; }
+  } catch (e) { /* refused: the older way follows */ }
+  const back = document.activeElement, field = h("textarea", { readonly: "", "aria-hidden": "true", style: "position:fixed;top:0;left:0;width:1px;height:1px;opacity:0" });
+  field.value = text;
+  document.body.append(field);
+  let ok = false;
+  try { field.select(); ok = document.execCommand("copy"); } catch (e) { ok = false; }
+  field.remove();
+  if (back && back.focus) back.focus();
+  toast(ok ? done : "This browser did not allow the copy. Select the text and copy it by hand.");
+  return ok;
+}
 // A handler that asks the server. The control that was pressed shows at once that the press was taken ("busy"),
 // until the answer is in: on a slow line nothing else on the page moves before that.
 const guard = (fn) => async (...a) => {
@@ -645,8 +663,10 @@ const PREPARE_TEXT = "Finishes the files being worked on now and starts no new o
 const prepareForUpdate = guard(async () => { await api("/update/prepare", "POST"); await refresh(); render(); toast("Preparing for update: no new file starts."); });
 const cancelPrepare = guard(async () => { await api("/update/cancel", "POST"); await refresh(); render(); toast("Cancelled. The queue goes on as it was."); });
 function installSteps(image) {
+  const address = image || "ghcr.io/margucci/mediaconverter:latest";
   return h("ol", { class: "plain steps" },
-    h("li", {}, "Fetch the new image: ", h("span", { class: "mono" }, image || "ghcr.io/margucci/mediaconverter:latest"), "."),
+    h("li", {}, "Fetch the new image: ", h("span", { class: "mono", id: "image-address" }, address), ". ",
+      h("button", { type: "button", class: "quiet small copy", id: "copy-image-address", title: "Copy the image's address", onclick: () => copyText(address, "The address was copied.") }, "Copy URL")),
     h("li", {}, "Start the app again from it. On TrueNAS: open the app under Apps and choose Update, or Edit and Save to redeploy it. With Docker Compose: ", h("span", { class: "mono" }, "docker compose pull"), ", then ", h("span", { class: "mono" }, "docker compose up -d"), "."),
     h("li", {}, "Reload this page. The start ends the preparation, and the queue goes on by itself unless you had paused it before."));
 }
@@ -831,7 +851,7 @@ function historyList() {
 function histRedraw() {
   const list = $("#hist-list"), count = $("#hist-count");
   if (state.view !== "history" || !list || !count || gated() || "gate" in main.dataset) return false;
-  list.replaceChildren(...historyList().filter(Boolean)); count.textContent = histCount();
+  keepSelection(() => list.replaceChildren(...historyList().filter(Boolean))); count.textContent = histCount();
   const clear = $("#hist-clear-filter"), these = $("#hist-clear-these"), sub = $("#histSub");
   if (clear) clear.hidden = !histFiltered();
   if (these) { these.hidden = !histFiltered() || !state.jobsTotal; these.textContent = `Clear these ${state.jobsTotal.toLocaleString()}`; }
@@ -1401,7 +1421,7 @@ async function refreshBrowse() {
     redrawLibrary();
     return;
   }
-  body.replaceChildren(...libRows(fresh));
+  keepSelection(() => body.replaceChildren(...libRows(fresh)));
   libSync();
 }
 
@@ -3681,6 +3701,50 @@ main.addEventListener("submit", (e) => { for (const t of (e.target && e.target.e
 // moves to the new field of the same id, with the cursor's place and the focus. So a late answer from the server, or
 // the two-second refresh, never puts a stored value back over a number half typed or empties a form half filled.
 // A committed value is not carried: after a save, also one the server refused, the field shows what is stored.
+// Text a person has marked with the pointer or the keyboard is theirs as well: a redraw replaces the elements the
+// selection stood in, and the browser drops it, so an address could not be marked and copied on a page that is drawn
+// every two seconds. The selection is noted as two places (the nearest element with an id above each end, the way
+// down from it, the offset) and set again on the new elements, with its direction. It is set again only when the
+// same text is selected afterwards: where the content under it has changed, it is dropped as before. A selection
+// inside a text field is the field's own and is carried by keepTyped.
+function selectionPlace(node, offset) {
+  const path = [];
+  let at = node;
+  while (at !== main && !(at.nodeType === 1 && at.id)) {
+    const up = at.parentNode;
+    if (!up) return null;
+    path.unshift(Array.prototype.indexOf.call(up.childNodes, at));
+    at = up;
+  }
+  return { id: at === main ? "" : at.id, path, offset };
+}
+function selectionNode(place) {
+  let at = place.id ? document.getElementById(place.id) : main;
+  for (const i of place.path) at = at && at.childNodes[i];
+  if (!at || !main.contains(at)) return null;
+  return place.offset <= (at.nodeType === 3 ? at.length : at.childNodes.length) ? at : null;
+}
+function selectionNoted() {
+  const sel = window.getSelection ? window.getSelection() : null;
+  if (!sel || !sel.rangeCount || sel.isCollapsed || !main.contains(sel.anchorNode) || !main.contains(sel.focusNode)) return null;
+  const from = selectionPlace(sel.anchorNode, sel.anchorOffset), to = selectionPlace(sel.focusNode, sel.focusOffset);
+  return from && to ? { from, to, text: String(sel) } : null;
+}
+function selectAgain(noted) {
+  if (!noted) return;
+  const a = selectionNode(noted.from), b = selectionNode(noted.to), sel = window.getSelection();
+  if (!a || !b) return;
+  try {
+    sel.setBaseAndExtent(a, noted.from.offset, b, noted.to.offset);
+    if (String(sel) !== noted.text) sel.removeAllRanges();
+  } catch (e) { /* a place that no longer takes a selection */ }
+}
+// For a redraw of one part of a page in place (History's list, the Library's rows).
+function keepSelection(draw) {
+  const noted = selectionNoted();
+  draw();
+  selectAgain(noted);
+}
 function keepTyped(draw) {
   const active = document.activeElement, focus = active && active.id && main.contains(active) ? active.id : "";
   const kept = [...main.querySelectorAll("[data-typed='1'][id]")].map((el) => {
@@ -3688,7 +3752,9 @@ function keepTyped(draw) {
     if (el === active) { try { k.start = el.selectionStart; k.end = el.selectionEnd; } catch (e) { /* a field without a text cursor */ } }
     return k;
   });
+  const marked = selectionNoted();
   draw();
+  selectAgain(marked);
   for (const k of kept) {
     const again = document.getElementById(k.id);
     if (!again || again.tagName !== k.tag || again.type !== k.type) continue;
@@ -3751,7 +3817,10 @@ async function refreshOnce() {
     if (state.view === "library" && state.libraryView !== "watched" && state.browse && state.browse.root && Date.now() - (state.browseAt || 0) >= BROWSE_EVERY) asked.push(refreshBrowse());
     await Promise.all(asked);
     reloadBar(state.status);
-    if (state.view === "issues" && state.issues && state.issues.issues.length !== state.status.issues) { state.issues = await api("/issues"); render(); }
+    // The Issues page is not drawn every two seconds, so it is drawn here when its list was emptied to be read anew
+    // (a Retry pressed in the details window over it clears the file's entries) or when the count has moved.
+    if (state.view === "issues" && !state.issues) render();
+    else if (state.view === "issues" && state.issues.issues.length !== state.status.issues) { state.issues = await api("/issues"); render(); }
     if (state.view === "stats") {
       if (Date.now() - state.statsAt > 15000) loadStats();   // slow-moving figures: every 15 seconds is enough
       if (!state.stats || !state.stats.library) render();    // still on its first load: the line that says how long it has taken

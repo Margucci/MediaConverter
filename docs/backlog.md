@@ -7,7 +7,19 @@ item here when it ships. Nothing is built until the owner says so (see AGENTS.md
 
 New requests go here with the date; nothing is built until the owner says so.
 
-Nothing is queued. Everything listed here until 2027-01-01 shipped in 0.20.0.
+Everything listed here until 2027-01-01 shipped in 0.20.0. Queued since:
+
+- **Marked text stays marked when a page is drawn again** (2027-01-01, the owner's report: the image's
+  address in the install steps could not be marked and copied on the Queue page, which is drawn every
+  two seconds). Prepared on the holding branch: `selectionNoted`, `selectAgain`, `keepSelection` in
+  `web/app.js`, used by every redraw of a page and by History's list and the Library's rows.
+  Waits for the build word.
+- **A button that copies the image's address in the install steps** (2027-01-01, the owner's wish), on
+  the Queue page's notice and in Settings. Prepared on the holding branch (`copyText`, which also
+  works on a plain http address). Waits for the build word.
+- **The Issues page is drawn again after a Retry in the details window** (2027-01-01, the owner's
+  report on 0.20.0: the cleared entries stayed listed until the page was opened again). Prepared on
+  the holding branch (`refreshOnce`). Waits for the build word.
 
 Noted, not approved:
 - Taking the slope for the next setting of the further samples from their own rounds once there are two

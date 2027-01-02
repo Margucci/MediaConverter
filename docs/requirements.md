@@ -288,6 +288,14 @@ Decided after a run in which the encoder was idle for a third of the time while 
   counts at once; if the new run meets the problem again, it is listed anew (0.20.0, the
   owner's wish). The developer's reading: this holds for the Retry buttons (History and the details),
   not for queuing the file again from the Library.
+- After a Retry the Issues page shows its list without the file's entries at once, also when Retry was
+  pressed in the details window opened from that page (queued after 0.20.0, the owner's report:
+  the entries stayed listed until the page was opened again).
+- Text marked on a page stays marked while the page is drawn again, so that it can be copied; it is
+  dropped only where the text under it has changed (queued after 0.20.0, the owner's report).
+- The install steps have a button behind the image's address that copies it, on the Queue page and in
+  Settings; it works on https, on localhost and on a plain address in the home network (queued after
+  0.20.0, the owner's wish).
 - Dismissing an Issues entry removes the entry the page showed and never a newer one that a later run
   wrote in its place; the page says when an entry stayed for that reason (0.20.0, approved
   by the owner after a new warning vanished that way).

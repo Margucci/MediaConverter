@@ -508,6 +508,7 @@ button.iconbtn{width:36px;padding:0;display:inline-flex;align-items:center;justi
 .changes{margin-top:8px;font-size:13px}
 ol.steps{margin:8px 0 0;padding-left:22px;font-size:13px;color:var(--text)}
 ol.steps li{margin:4px 0}
+ol.steps button.copy{min-height:26px;margin-left:6px;vertical-align:baseline}
 /* Library: the three views, the action bar, the watch mark */
 .libviews{display:flex;gap:6px;flex-wrap:wrap}
 .libviews a{display:inline-flex;align-items:center;min-height:40px;padding:0 14px;border:2px solid var(--border);border-radius:2px;color:var(--sec);font-weight:700;font-size:13px;letter-spacing:.6px;text-transform:uppercase;text-decoration:none;white-space:nowrap}
