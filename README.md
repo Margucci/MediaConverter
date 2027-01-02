@@ -59,7 +59,9 @@ before it is kept.
 - A converted file gets the date of its original plus one minute, so it keeps its place in a library sorted by date and a media server still sees that it changed.
 - The colours of every conversion are measured beside its quality score (VMAF looks at brightness only) and recorded in the details. The figures decide nothing yet.
 - Full-range 8-bit video (the "yuvj420p" of phones and cameras) is scored against exactly the pictures the encoder got; files kept for a score that was out by this are queued again once, at the front.
-- Read-only monitoring for an outside program, off by default: one key opens two addresses that give the queue's state and the redacted log, and nothing else. See "Read-only monitoring" below.
+- Monitoring for an outside program, off by default: one key opens two addresses that give the queue's state and the redacted log. Two permissions, each off until an Admin switches it on, let the same key pause the queue and run finished files again by job number; nothing else. The card carries step-by-step directions and a text for an AI agent. See "Read-only monitoring" below.
+- The queue pauses itself at a serious error (storage missing or not writable, the graphics card no longer encodes, three files in a row failing for the same reason) and shows the reason; a single failed file never pauses it.
+- A clip trimmed by copying is converted without the sound it hides before its beginning, and every conversion is checked for a first picture that comes late.
 - The redacted log export replaces account names with "(user)" and visitors' addresses with "(address)", and drops what was typed as the name at a failed sign-in.
 - History and Issues fit a half-width window (row buttons side by side), History turns its pages from above the list too, and on a phone History is a list with each file's whole name, result, time and sizes. Remove and both Clear buttons ask first; a converted file has no Retry in History.
 - Current version: see `VERSION` and [CHANGELOG.md](CHANGELOG.md).
@@ -74,6 +76,10 @@ before it is kept.
 | Read-only monitoring (0.21.0) | Automated tests of the key, the two addresses and every text they give out, and an attack run with raw requests against a local copy (wrong and malformed keys, every other route, every method, timing). Not run behind a reverse proxy or a tunnel |
 | Queue page with three fixed places and three lists, History on a phone, page buttons above History, the wider day chart, "Go back" (0.21.0) | Automated tests of the page's source and of one function, and browser checks in headless Chromium at 3,040, 1,691 and 390 pixels wide with made-up data. Not seen in Firefox or Safari or on a real phone |
 | Statistics figures worked out beside the pages (0.21.0) | Automated tests with made-up libraries, and timed on a made-up library of tens of thousands of files. Not yet timed on a real server |
+| Trimmed clips without their hidden sound, and the check "start" (0.22.0) | Whole conversions of a generated trimmed clip on both ffmpeg builds of the image with a CPU encoder; a recording cut between two keyframes and a file with a hidden subtitle by hand. Not run with NVENC or GPU decoding, and not yet on a real phone clip |
+| Pause at a serious error (0.22.0) | Automated tests with made-up failures and folders. The retest of a GPU encoder has run against stand-ins only |
+| Pause and requeue with the monitoring key (0.22.0) | Automated tests of both addresses: every refusal byte for byte, every other route and method, crafted addresses and bodies, the limits. Not run behind a reverse proxy here |
+| Statistics four panels to a row, the Retry mark, the monitoring card's directions (0.22.0) | Headless Chromium with made-up data at about 3,040, 1,691 and 390 pixels wide, dark theme. Not checked in the light theme, Firefox, Safari or on a real phone |
 | Weekly check for newer ffmpeg builds (0.21.0) | The choice of releases, the rewritten files and the issue's text are tested on made-up release lists. It has not run on GitHub yet: the first scheduled or manual run shows that |
 | Pipeline (analyze, sample, encode, verify, finalize) | Implemented, covered by automated tests on CPU encoders |
 | NVIDIA, Intel and AMD GPU encoding | HEVC on NVIDIA (NVENC) verified on real hardware. Intel, AMD and AV1 not yet tested on real hardware |
@@ -268,7 +274,7 @@ user name and password right after installing.
 
 Off by default. An Admin can create one key under Settings > Users > "Remote monitoring". The key is shown
 once, is stored only as a hash, ends after 90 days, and can be replaced or turned off at any time. An
-outside program that sends it in the header `X-Monitor-Key` may read two addresses and nothing else:
+outside program that sends it in the header `X-Monitor-Key` may read two addresses:
 
 - `GET /api/monitor`: the queue's state in figures (waiting, in work, finished, failed and kept since a
   time, open issues, the system's load, the version), without a file name, a folder, an account or an
@@ -277,9 +283,22 @@ outside program that sends it in the header `X-Monitor-Key` may read two address
   and waiting, redacted more strictly than the redacted log export: lines that name an account are left
   out, and a line that could still hold a path is withheld and counted. At most one answer a minute.
 
-The key opens no other route, no other method than GET, and no parameter turns the redaction off. A
-request without the right key gets the same answer as any route without a session, so the two addresses
-cannot be told from ones that do not exist. Send the key only in the header, never in an address: a web
+Two more addresses change one thing each, and each answers only while an Admin has switched its own
+permission on, on the same card. Both are off by default and neither needs the other:
+
+- `POST /api/monitor/pause` with `{"reason": "a few words"}`: the queue is paused, as by "Pause queue".
+  Files in work go on. The reason is shown on the Queue page and written to the log. It cannot resume
+  the queue. At most one request every 30 seconds.
+- `POST /api/monitor/requeue` with `{"jobs": [1, 2], "reason": "a few words"}`: each named finished file
+  is put back in line exactly as the Retry button does, and is refused what Retry is refused (a finished
+  conversion is never run again). The answer lists each number as requeued or refused with a fixed word.
+  At most 20 numbers a request, one request every 30 seconds, and 100 files in 24 hours.
+
+The key opens no other route and no other method, it cannot add, cancel or delete a file or change a
+setting, and no parameter turns the redaction off. A request without the right key gets the same answer
+as any route without a session, so these addresses cannot be told from ones that do not exist. The card
+has step-by-step directions (in the app, without a tunnel, with a Cloudflare tunnel, with another reverse
+proxy) and a text to hand to an AI agent; the text never holds the key. Send the key only in the header, never in an address: a web
 server writes addresses to its own log. A full app backup does not hold the key's record, and after a
 restore of the whole database the monitoring is off until a new key is made.
 

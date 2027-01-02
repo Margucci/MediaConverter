@@ -3,6 +3,86 @@
 All notable changes are recorded here. Versions follow [Semantic Versioning](https://semver.org/).
 The version number lives in the `VERSION` file and is shown in the web UI under About and Settings.
 
+## [0.22.0] - 2027-01-02
+
+### Highlights
+- **A trimmed clip begins where its source does.** A clip cut by copying (an MP4 or MOV trimmed on a
+  phone) keeps the sound from the keyframe before the cut and hides it. A copied audio track took that
+  sound along, so the converted file began with sound the source never plays and showed its first
+  picture that much later. A short clip failed its verification for its length; a long one passed.
+  The hidden sound is now left out, and a new check "start" fails any conversion whose first picture
+  comes more than a tenth of a second later than the source's, whatever the length.
+- **The queue pauses itself at a serious error and says why.** When the storage a file must be written
+  to is missing or not writable, when the graphics card can no longer encode, or when three files in a
+  row fail for the same reason, the app pauses the queue and the Queue page shows the reason in red. A
+  single failed file never pauses it. On by default, under Settings > General > Safeguard.
+- **The monitoring key can do two things, each only when you allow it.** Pause the queue, with a short
+  reason that the Queue page shows; and run finished files again by job number, exactly as the Retry
+  button does, which is meant for files whose fault an update has fixed. Both are off until an Admin
+  switches them on under Settings > Users > Remote monitoring, neither needs the other, and the key
+  still cannot add, cancel or delete a file, resume the queue or change a setting.
+- **Step-by-step directions on the Remote monitoring card.** Written for somebody who has never set it
+  up: in the app, the way in from outside without a tunnel, with a Cloudflare tunnel and with another
+  reverse proxy, and a text to hand to any AI agent, with a button that copies it. The text holds the
+  addresses, the header names and the limits, and never the key.
+- **A file that came back into the queue is marked on its line.** "Retry" when someone pressed Retry,
+  "App retry" when the app queued it again after a fix, "Agent retry" when the monitoring key did.
+- **Statistics: four panels to a row, every entry on one line.** The ring panels stand four to a row on
+  a wide window, a long name is cut with its full text on hover, and sizes are given to three figures
+  with the exact size on hover.
+
+### Upgrade notes
+- Every conversion's checks have a new row, "start". It compares how long after its beginning each
+  file shows its first picture. A recording that begins between two keyframes is measured by decoding
+  before it is judged, so it is not failed for its own late picture.
+- A clip that hides sound before its beginning loses the hidden packets of a copied audio track, and
+  with them the one packet an AAC decoder uses to settle before the first sample. Files that hide
+  nothing, or only that lead-in, are written exactly as before. A subtitle that begins before the file
+  does is not dropped: such a file fails the check "start" and its original is kept.
+- "Pause the queue at a serious error" is on after the update. A pause by the app never ends by itself:
+  resume the queue on the Queue page once the cause is gone.
+- Both permissions of the monitoring key are off after the update. They live in the key's own record:
+  in no backup and no export, kept when the key is replaced, ended when the monitoring is turned off.
+- The answer of `GET /api/monitor` gains `may_pause`, `may_requeue`, `requeue_left` and
+  `queue.paused_by` (who paused, which kind, when; never the reason's text). Its `schema` stays 1.
+  `/api/status` gains `pause`. A job's record gains `again`, and its details `before_start`.
+- The monitoring's log no longer turns a number after "by" into "(user)". An account whose name is a
+  number is still replaced.
+- The panel "Dates of converted files" is gone with its two addresses; it was for the one repair after
+  0.21.0. New conversions get their original's date plus one minute as before.
+- Files that were retried before this update carry no mark: nothing recorded how they came back.
+- Not run on a graphics card: the retest of the encoder before a pause, and a trimmed clip's encode.
+
+### Added
+- `pipeline.stored_before_start`, `Pipeline._sound_before_start` (`-copypriorss:a 0` on the full
+  encode, the copy of the video and the rebuild with the source's own audio), `detail.before_start`.
+- The check "start": `pipeline.starts_late`, `pipeline.first_shown`, `MediaInfo.start` and `v_start`.
+- `vc/serious.py`: the three serious errors, the pause with its reason (`queue_pause`), and the setting
+  `pause_on_serious_error`. `Database.last_ended`, `hardware.test_encoder`.
+- `POST /api/monitor/pause` and `POST /api/monitor/requeue` (`monitor.WRITES`), each under its own
+  permission (`PUT /api/settings/monitor-key/pause` and `.../requeue`, Admin). A pause takes a reason of
+  at most 200 plain characters, once in 30 seconds. A requeue takes up to 20 job numbers and a reason,
+  once in 30 seconds, at most 100 files in 24 hours, and answers each number with "requeued" or a fixed
+  word for the refusal.
+- `api.run_again`: the one function behind the Retry button and the monitoring's requeue.
+- The column `jobs.again` ("retry", "app", "agent") and the tag before a file's name in the Rundown,
+  the two waiting lists and the card of a file in work.
+- The directions and the text for an agent on the Remote monitoring card (`monitorSetup`, `agentText`).
+
+### Changed
+- Statistics: the ring panels stand four to a row from 1,500 pixels, the legend is one grid of colour,
+  name, share and figure, and the brackets are gone. File counts stay exact.
+- `redact.Accounts` keeps a number after "by" everywhere.
+- The Remote monitoring card says what the key may change, and lists the files queued again in the
+  last 24 hours once that permission is on.
+
+### Removed
+- The repair of file dates of 0.21.0: `GET` and `POST /api/settings/file-dates`, the panel, and the
+  warning about it before "Clear history" and "Remove". Its code is at the tag `v0.21.0`.
+
+### Fixed
+- The changelog of 0.21.0 named the state address `/api/monitor/state`; it is `GET /api/monitor`.
+
 ## [0.21.0] - 2027-01-02
 
 ### Highlights

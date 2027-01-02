@@ -76,7 +76,7 @@ updates weekly as pull requests; `tests/test_dependencies.py` checks the files s
 - CI (`.github/workflows/build.yml`) runs the tests and builds the image on pushes to `main` and
   `develop`, on version tags and on pull requests. Other branches build nothing. A pull request builds
   the image without publishing it. After the image of `main` is pushed, the job tags the commit with the
-  version (`v0.21.0`); the app's update notice announces a version only once that tag exists, so never
+  version (`v0.22.0`); the app's update notice announces a version only once that tag exists, so never
   make such a tag by hand before the image is out.
 
 Release checklist:
@@ -207,12 +207,34 @@ Release checklist:
   the database where they are needed. The library is read in pieces of `db.READ_ROWS`; a new statement
   over a whole table of the library's size belongs in pieces too, because every request waits for the
   connection's lock while one runs.
-- **The two monitoring addresses** (`monitor.PATHS`) are decided in `api._monitoring` alone, before the
-  session gate. Add nothing else under `/api/monitor`, no other method, and no parameter that turns
-  redaction off or widens an answer. Every text they give out goes through `monitor.Strict`. A refusal
-  there must stay byte for byte what any route answers without a session. The key's record is never in
-  an app backup or an export (`set_meta(..., wiped=True)`, `appbackup.make`). Never log the key or a
-  request's address with its query.
+- **The monitoring addresses** are decided in `api._monitoring` alone, before the session gate: two
+  that read (`monitor.PATHS`, GET) and two that each change one thing (`monitor.WRITES`, POST: pause the
+  queue, put finished files back in line). Add no parameter that turns redaction off or widens an
+  answer, and no other method. Every text the reading ones give out goes through `monitor.Strict`. A
+  refusal without the key must stay byte for byte what any route answers without a session. The key's
+  record is never in an app backup or an export (`set_meta(..., wiped=True)`, `appbackup.make`). Never
+  log the key or a request's address with its query.
+- **A monitoring address that changes something** needs the owner's word first, and then all of this:
+  a permission of its own in the key's record (`monitor.PERMISSIONS`; off by default, switched by an
+  Admin on the card, independent of the others), POST only, a body of stated length under
+  `monitor.MAX_BODY` that is refused unless it has exactly the expected shape, a limit on how often it
+  answers, a log line for every use, and no text of the sender's in any answer. It must do its work
+  through the function the page's own button uses (`serious.pause`, `api.run_again`), so the key can
+  never do what a signed-in person is refused, and it must not be able to undo itself or another (the
+  pause cannot resume). It takes job numbers at most, never a path. Each has a test file of its own
+  that walks every other route with the key; write that file with the address.
+- **The app pauses the queue only for the errors named in `vc/serious.py`** (storage, encoder, three
+  alike in a row), checked in `serious.after` once a job has failed and left the running lists. A single
+  failed file never pauses. A pause is written by `serious.pause` alone (the reason in the note
+  `queue_pause`), it never ends by itself, and `serious.follow` forgets the note once somebody resumes.
+  The app's own pause and the monitoring key's are independent: neither switch may read the other.
+- **Sound a file stores before its beginning is not copied** (`pipeline.stored_before_start`,
+  `Pipeline._sound_before_start`): a command that copies audio from the source into a kept file carries
+  `*self._prior`. Keep the option to files that hide more than `BEFORE_START`; on any other file it
+  would take away the lead-in packet every AAC track stores. The check "start" (`pipeline.starts_late`)
+  holds the result: it compares waits, never absolute times, takes a file's beginning from its earliest
+  track (`MediaInfo.start`), and decodes the source's first picture before it fails anything
+  (`first_shown`), because a recording's first packets may hold no picture.
 - **A log line that names an account or a visitor's address** is written in a shape `redact.Accounts`
   knows (`redact.NAMED`, `WHO`, `BY`, `TYPED`, `FROM`), so the redacted log export can replace the name
   and the monitoring can drop the line. A static test walks every log call that is given an account
@@ -323,7 +345,7 @@ Release checklist:
   writer of a Retry; the first pass of `recheck` puts a job back in line without `front`, the full-range
   pass with it. Move to top puts a file ahead of waiting retried files too, Move to bottom gives the
   place up. How a job came back is kept apart in `jobs.again` ("retry" for a press, "app" for a pass of
-  the app's own; `Database.retry_job(by_app=)`), which the queue's lines show as a tag before the name
+  the app's own, "agent" for the monitoring key; `Database.retry_job(by_app=, by_agent=)`), which the queue's lines show as a tag before the name
   (`againTag`) while the job waits and runs: never read `front` for that, since Move to top writes it too.
 - The order of the waiting files is one SQL string, `db.QUEUE_ORDER`, read by the list (`db.jobs`) and
   by the worker (`db.claim_next`). Change the order there and nowhere else, or the Rundown stops
@@ -517,7 +539,9 @@ Release checklist:
   new kept reason is a warning until it is named there, and `tests/test_kept_for_a_good_reason_is_green.py`
   makes every reason of `learn.CATEGORIES` take a side. Jobs carry `kept_ok`, library rows and the file
   list too, the reasons panel `good`. "Kept original" is a square, never a check mark. The Statistics
-  rings keep their own colours (the owner's choice). Red is also kept for a line that announces a step
+  rings keep their own colours (the owner's choice). Their legends are one grid of colour, name, share
+  and figure, one line each: a name that does not fit is cut with its full text as the tooltip, never
+  wrapped (`ringCard`, `.legend.lg`). Red is also kept for a line that announces a step
   that deletes for good (`.dangerline`).
 - A class of `web/app.css` states its text colour once: a second rule with the same name recoloured
   every list's warning line for five versions. `tests/test_a_warning_has_one_colour_everywhere.py` reads
