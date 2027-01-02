@@ -23,7 +23,7 @@ From 0.21.0, on the owner's server:
   convert. None of this has run with NVENC or with frames decoded on the graphics card.
 - The colour figures of every conversion (`detail.colour`: the two colour planes and the lowest 1% of
   pictures, in dB). A limit is to be set from these, and only then may a file fail on its colours.
-- File dates: whether the media server notices a repaired file and a new conversion, and that `utime`
+- File dates: whether the media server notices a new conversion's date, and that `utime`
   works on the datasets (`detail.file_date`; "File dates: ..." in the log).
 - The Statistics page: "slow answer" lines for it should be gone.
 - The weekly ffmpeg check's first run on GitHub, and what its issue looks like.

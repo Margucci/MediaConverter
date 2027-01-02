@@ -56,7 +56,7 @@ before it is kept.
 - Learns from finished files: the quality search for a new file starts where similar earlier files ended, which saves trial encodes. The result is still measured per file.
 - Settings > About with version, license and changelog. Settings > System with the log export, optionally with file and folder names redacted. The log export holds the whole stored log and every finished file, and comes in parts of about 20 MB when it is large.
 - Log size and age limits, with the current size shown and a purge, under Settings > System.
-- A converted file gets the date of its original plus one minute, so it keeps its place in a library sorted by date and a media server still sees that it changed. Files converted by earlier versions can be given that date under Settings > Quality and files: one file first, then the rest.
+- A converted file gets the date of its original plus one minute, so it keeps its place in a library sorted by date and a media server still sees that it changed.
 - The colours of every conversion are measured beside its quality score (VMAF looks at brightness only) and recorded in the details. The figures decide nothing yet.
 - Full-range 8-bit video (the "yuvj420p" of phones and cameras) is scored against exactly the pictures the encoder got; files kept for a score that was out by this are queued again once, at the front.
 - Read-only monitoring for an outside program, off by default: one key opens two addresses that give the queue's state and the redacted log, and nothing else. See "Read-only monitoring" below.
@@ -69,7 +69,7 @@ before it is kept.
 | Area | State |
 |---|---|
 | Full-range 8-bit video scored against what the encoder got, and the one-time requeue of kept full-range files (0.21.0) | The difference was found in the owner's results and reproduced exactly with both ffmpeg builds on a CPU encoder; with the change every path gives identical values. Not yet run with NVENC or with frames decoded on a GPU |
-| File dates, with the repair of earlier conversions (0.21.0) | Whole conversions on a CPU encoder in both output modes, the repair on made-up records and files, and the panel clicked through in a browser. Not yet run on ZFS datasets, and no media server has been watched noticing the date |
+| File dates (0.21.0) | Whole conversions on a CPU encoder in both output modes. The repair of earlier conversions, which 0.21.0 alone held, ran on the owner's ZFS datasets |
 | Colour measurement, recorded only (0.21.0) | A right encode and a tinted one told apart on generated clips with a CPU encoder, with unchanged VMAF values. Not yet run beside frame selection on a GPU; no limit is set until real results are in |
 | Read-only monitoring (0.21.0) | Automated tests of the key, the two addresses and every text they give out, and an attack run with raw requests against a local copy (wrong and malformed keys, every other route, every method, timing). Not run behind a reverse proxy or a tunnel |
 | Queue page with three fixed places and three lists, History on a phone, page buttons above History, the wider day chart, "Go back" (0.21.0) | Automated tests of the page's source and of one function, and browser checks in headless Chromium at 3,040, 1,691 and 390 pixels wide with made-up data. Not seen in Firefox or Safari or on a real phone |

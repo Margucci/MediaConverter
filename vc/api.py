@@ -15,7 +15,7 @@ from pydantic import BaseModel
 
 import threading
 
-from . import (__version__, about, appbackup, audio, audiocheck, auth, catalog, classify, compare, config, filedates, files, folders, hardware, issues, learn, logexport,
+from . import (__version__, about, appbackup, audio, audiocheck, auth, catalog, classify, compare, config, files, folders, hardware, issues, learn, logexport,
                locations, log, monitor, scanner, storage, telemetry, testbench, testprofile, tools, update)
 from .db import ACTIVE, FINISHED, NO_BACKUP_ACK, Database
 from .probe import probe
@@ -66,7 +66,6 @@ async def lifespan(app: FastAPI):
     manager.start()
     sampler.start()
     yield
-    filedates.stop()
     compare.player.close()
     sampler.stop()
     manager.stop()
@@ -1719,30 +1718,6 @@ def monitor_key_remove(request: Request):
     if monitor.turn_off(db):
         log.log.warning("Remote monitoring: turned off by %s. The key was removed.", request.state.user["username"])
     return monitor.state(db)
-
-
-class FileDates(BaseModel):
-    job: int | None = None    # one file: this job's; without it the newest conversion whose date can be set
-    everything: bool = False  # every converted file that has no date on record yet
-
-
-@app.get("/api/settings/file-dates")
-def file_dates_state():
-    """How many converted files still carry the date of their conversion, what the repair does now and what it did last. Reads no file."""
-    return filedates.state(db)
-
-
-@app.post("/api/settings/file-dates")
-def file_dates_set(body: FileDates, request: Request):
-    """Give files converted by earlier versions the date of their original plus one minute: one file (the first step), or all the
-    others in the background. Admins only. Nothing else about a file is changed, and a file that is not as the app left it is left alone."""
-    who = request.state.user["username"]
-    if body.everything:
-        if not filedates.run(db, who):
-            raise HTTPException(409, "The dates are being set already.")
-        return filedates.state(db)
-    done = filedates.try_one(db, who, body.job)
-    return {**filedates.state(db), "done": done}
 
 
 if os.path.isdir(WEB_DIR):

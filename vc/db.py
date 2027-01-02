@@ -689,32 +689,6 @@ class Database:
         return [self._job(r) for r in self._exec("SELECT * FROM jobs WHERE kind='convert' AND status='skipped' AND id > ? AND finished < ? ORDER BY id LIMIT ?",
                                                  (after, before, limit))]
 
-    # for the date of converted files (vc/filedates.py)
-    def conversion_into(self, path: str, before: int) -> dict | None:
-        """The newest finished conversion before job `before` whose output is this file."""
-        row = self._exec("SELECT * FROM jobs WHERE kind='convert' AND status='done' AND output_path=? AND id < ? ORDER BY id DESC LIMIT 1", (path, before)).fetchone()
-        return self._job(row) if row else None
-
-    def job_in_line(self, path: str) -> bool:
-        """Whether a job waits for this file or works on it."""
-        marks = ",".join("?" * (len(ACTIVE) + 1))
-        return self._exec(f"SELECT 1 FROM jobs WHERE path=? AND status IN ({marks}) LIMIT 1", (path, "queued", *ACTIVE)).fetchone() is not None
-
-    def conversions_without_date(self, count: bool = False):
-        """Finished conversions whose output has no note about its date yet, the newest job of each output only: their numbers
-        in rising order, or how many. Reads rows only."""
-        sql = ("SELECT j.id AS id FROM jobs j WHERE j.id IN (SELECT MAX(id) FROM jobs WHERE kind='convert' AND status='done' AND output_path != '' "
-               "GROUP BY output_path) AND instr(j.detail, '\"file_date\"') = 0")
-        if count:
-            return self._exec(f"SELECT COUNT(*) AS n FROM ({sql})").fetchone()["n"]
-        return sorted(r["id"] for r in self._exec(sql))
-
-    def file_redated(self, path: str, size: int, was: float, now: float) -> None:
-        """The app gave its own file another date: its records of the file follow, so the file is not taken for a changed one."""
-        with self._lock:
-            self._conn.execute("UPDATE ledger SET mtime=? WHERE path=? AND size=? AND ABS(mtime - ?) < 2", (now, path, size, was))
-            self._conn.execute("UPDATE catalog SET mtime=? WHERE path=? AND size=? AND ABS(mtime - ?) < 2", (now, path, size, was))
-
     def later_job(self, path: str, job_id: int) -> bool:
         """Whether this file got another job after this one, of any kind but a test."""
         return self._exec("SELECT 1 FROM jobs WHERE path=? AND id > ? AND kind != 'test' LIMIT 1", (path, job_id)).fetchone() is not None

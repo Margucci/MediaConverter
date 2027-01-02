@@ -374,8 +374,8 @@ Decided after a run in which the encoder was idle for a third of the time while 
 
 - A converted file gets the date of its original plus one minute (0.21.0). Keeping the original's date
   was proposed; the minute is the owner's idea, so that a media server notices the changed file. Files
-  converted earlier can be given that date afterwards. The owner tries it on one file first: the repair
-  never starts by itself, and the page offers the rest only after one file was tried.
+  converted earlier could be given that date afterwards in 0.21.0, one file first and the rest after a
+  look at it. Once that repair had run, the owner had its panel removed in the next version.
 - The colours of a conversion are checked as well as its brightness (0.21.0, approved after the owner
   asked what it adds to the processing time: about 3% of the scoring). For now the result is recorded
   and shown only; a limit, and with it a failed file, comes after real results.

@@ -544,8 +544,8 @@ function recentPanel() {
 }
 
 // One click used to delete an entry, and one click a whole list: each asks first now, and says what goes with it.
-const confirmRemove = (job) => confirm(`Remove job ${job.id} from History?\n\nThe entry goes with its scores and details${job.kind === "convert" && job.status === "done" ? ", and with the original's date, which the repair of file dates needs" : ""}. No video file is touched.`);
-const confirmClearHistory = () => confirm(`Clear the whole History${state.jobsAll ? ` (${state.jobsAll.toLocaleString()} ${state.jobsAll === 1 ? "entry" : "entries"})` : ""}?\n\nEvery finished entry goes with its scores and details, and with them the buttons to view side by side and to put an original back, and the original's date, which the repair of file dates needs (Settings > Quality and files). No video file is touched. This cannot be undone.`);
+const confirmRemove = (job) => confirm(`Remove job ${job.id} from History?\n\nThe entry goes with its scores and details. No video file is touched.`);
+const confirmClearHistory = () => confirm(`Clear the whole History${state.jobsAll ? ` (${state.jobsAll.toLocaleString()} ${state.jobsAll === 1 ? "entry" : "entries"})` : ""}?\n\nEvery finished entry goes with its scores and details, and with them the buttons to view side by side and to put an original back. No video file is touched. This cannot be undone.`);
 const confirmClearWaiting = (waiting) => confirm(`Take ${waiting ? `all ${waiting.toLocaleString()} waiting ${waiting === 1 ? "file" : "files"}` : "every waiting file"} out of the queue?\n\nFiles in work go on. No video file is touched; a watched folder queues its files again at its next scan.`);
 
 // History on a phone: one entry below the other, each with its file name in full, its result, the time it finished and
@@ -584,7 +584,7 @@ function jobTable(jobs, settings) {
     h("td", { class: "mono finished", style: "font-size:13px;white-space:nowrap", title: job.finished ? `Finished ${new Date(job.finished * 1000).toLocaleString()}` : null }, finishedAt(job)),
     h("td", {}, h("div", { class: "actions rowbtns" },
       // No Retry on a converted file: the file at that place is the app's own output, and a Retry would clear the entry's
-      // scores and the original's date (which the repair of file dates needs). The details offer it once the original is back.
+      // scores and the original's date on record. The details offer it once the original is back.
       job.kind === "convert" && job.status === "done" ? null :
       h("button", { need: "operator", class: "quiet small", onclick: guard((e) => { e.stopPropagation(); return api(`/jobs/${job.id}/retry`, "POST").then(() => { state.issues = null; toast("Next in line."); return refresh(); }); }) }, "Retry"),
       h("button", { need: "operator", class: "quiet small", "aria-label": "Remove from history", onclick: guard((e) => { e.stopPropagation(); if (!confirmRemove(job)) return null; return api(`/jobs/${job.id}`, "DELETE").then(refresh); }) }, "Remove")))));
@@ -1832,47 +1832,6 @@ function monitorPanel() {
         m.on ? h("button", { type: "button", class: "quiet", id: "monitor-off", onclick: off }, "Turn off") : null)));
 }
 
-// The date of converted files (vc/filedates.py), under Settings > Quality and files. New conversions get the original's date
-// plus one minute by themselves; files converted by earlier versions get it here, one file first, then the rest. Admin only.
-const FILE_DATE_WHY = { right: "had the date already", gone: "no longer there", changed: "changed since the app made them", busy: "waiting for a job or in work",
-  unknown: "without a date on record", failed: "refused by the file system", none: "no file left to set" };
-function fileDatesPanel() {
-  if (!can("admin")) return null;
-  const redraw = () => (state.view === "settings" ? redrawSettings() : render());
-  const load = () => api("/settings/file-dates").then((d) => { state.fileDates = d; redraw(); }).catch((e) => toast(e.message));
-  if (!state.fileDates) { load(); return null; }
-  const d = state.fileDates, last = d.last || {}, run = d.running;
-  const when = (ts) => (ts ? new Date(ts * 1000).toLocaleString([], { dateStyle: "medium", timeStyle: "short" }) : "unknown");
-  if (run) { clearTimeout(state.fileDatesTimer); state.fileDatesTimer = setTimeout(() => { if (state.view === "settings" && state.settingsPage === "quality") load(); else state.fileDates = null; }, 2000); }
-  const one = guard(async () => {
-    const got = await api("/settings/file-dates", "POST", {});
-    state.fileDates = got;
-    const done = got.done || {};
-    toast(done.state === "set" ? `Job ${done.job}: the date was set.` : done.state === "failed" ? `Job ${done.job}: the date could not be set (${done.error || "refused"}).` : "No converted file was found whose date can be set.");
-    redraw();
-  });
-  const all = guard(async () => {
-    if (!confirm(`Set the date on the other ${d.open.toLocaleString()} converted files?\n\nEach gets the date of its original plus one minute. Nothing else about a file is changed, and a file that is not exactly as the app left it is left alone. This cannot be undone by the app.`)) return;
-    state.fileDates = await api("/settings/file-dates", "POST", { everything: true }); redraw();
-  });
-  const left = (counts) => Object.entries(counts || {}).map(([k, n]) => `${n.toLocaleString()} ${FILE_DATE_WHY[k] || k}`).join(", ");
-  const tried = last.tried, ran = last.run;
-  return h("section", { class: "panel block", id: "file-dates-panel" },
-    h("h2", { class: "label", style: "margin:0" }, "Dates of converted files"),
-    h("div", { class: "monitorbody" },
-      h("p", { class: "msg", style: "margin:0" }, "A converted file gets the date of its original plus one minute: it keeps its place when a library is sorted by date, and a media server still sees that the file changed. "
-        + "Files converted by earlier versions carry the date of their conversion. They can be given the original's date here: one file first, so you can check it where you use it, then the rest."),
-      h("div", { id: "file-dates-facts" }, kv([["Converted files without a date on record", d.open.toLocaleString()],
-        ["Tried on", tried ? `Job ${tried.job}: now ${when(tried.to)}, was ${when(tried.from)}` : null],
-        ["Running", run ? `${run.seen.toLocaleString()} of ${run.total.toLocaleString()} looked at, ${run.set.toLocaleString()} set` : null],
-        ["Last run", ran && !run ? `${when(ran.finished)}: ${ran.set.toLocaleString()} of ${ran.total.toLocaleString()} set`
-          + (left(ran.left) ? `; left as they are: ${left(ran.left)}` : "") + (ran.stopped ? "; stopped before the end" : "") : null]])),
-      h("div", { class: "actions" },
-        h("button", { type: "button", class: tried ? "quiet" : "", id: "file-dates-one", disabled: !!run || !d.open, onclick: one }, tried ? "Try on another file" : "Try on one file"),
-        h("button", { type: "button", class: "quiet", id: "file-dates-all", disabled: !!run || !d.open || !tried,
-          title: tried ? null : "Try one file first", onclick: all }, `Set the date on the other ${d.open.toLocaleString()} files`))));
-}
-
 function usersPanel() {
   if (!can("admin")) return null;
   if (!state.users) { api("/users").then((u) => { state.users = u; render(); }).catch((e) => toast(e.message)); return null; }
@@ -2431,7 +2390,6 @@ function viewSettings() {
   else if (page.id === "hardware") body = [group(page.groups[0]), locationsPanel(), group(page.groups[1])];
   else {
     body = page.groups.map(group);
-    if (page.id === "quality") body.push(fileDatesPanel());
     if (page.note) body.push(h("section", { class: "panel block" }, h("h2", { class: "label", style: "margin:0" }, page.note[0]), h("div", { class: "msg" }, page.note[1])));
   }
   return [
@@ -3994,7 +3952,6 @@ function route() {
   if (state.view === "compare") state.compareId = Number(page) || 0;
   if (state.view === "settings") state.settingsPage = SETTINGS_ALIAS[page] || page || "common";   // each settings page has its own address, so a reload keeps it
   state.monitor = null;       // the monitoring card reads its figures anew when its page is opened
-  state.fileDates = null;     // so does the panel for the dates of converted files
   state.monitorKey = null;    // a key just made is shown once: it is gone from the page when the page is left
   state.jobs = []; state.jobsTotal = 0;
   if (state.view === "library") { state.libraryView = page === "watched" ? "watched" : "folders"; state.watches = null; }

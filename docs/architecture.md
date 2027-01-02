@@ -181,7 +181,7 @@ the handles (`Manager.pause`, `resume`, `paused_ids`); the routes are `POST /api
 | `about.py`, `redact.py` | About data; the plain settings file (its route stays, and its list of changes is what a restore of the settings part shows and applies); redaction of exports (the log is redacted file by file with a carried state) |
 | `log.py` | Log files limited by size and age, usage figure, purge |
 | `monitor.py` | Read-only monitoring for an outside program (0.21.0): the key (made, checked, ended), the two addresses' answers, how often they answer, and `Strict`, the filter every text of those answers passes |
-| `filedates.py` | The date of a converted file (0.21.0): the original's plus one minute, stamped on the finished file before it is moved into place, and the repair of files converted by earlier versions (one file, then the rest) |
+| `filedates.py` | The date of a converted file (0.21.0): the original's plus one minute, stamped on the finished file before it is moved into place |
 | `tools.py` | Running ffmpeg and the other tools, with progress, cancellation and the stall guard; the encode-into-score pipe; a job's `Work` handle (CPU pinning, pause) |
 
 ## Two ffmpeg builds
@@ -396,16 +396,10 @@ conversions in both output modes, the video copy and a health repair; `detail.fi
 The minute is the owner's idea: the file keeps its place in a library sorted by date, and a media server
 still sees that it changed.
 
-Files converted by earlier versions carry the date of their conversion. `filedates.look` decides for
-one finished conversion whether it can be given its original's date: the file must still be exactly the
-one the app recorded (`Database.ledger_seen` with its size and date, outcome "converted") and not in the
-queue. `filedates.set_one` then sets the date and moves the record and the catalog row with it
-(`Database.file_redated`), so the app does not take its own file for a changed one. A file converted
-twice takes the first original's date (`Database.conversion_into`). `GET/POST /api/settings/file-dates`
-serve the panel under Settings > Quality and files: "Try on one file" first, then "Set the date on the
-other N files" (a thread, `filedates.run`). Nothing of this starts by itself. The original's date comes
-from the job's `source_mtime`, so clearing History before the repair loses it; the page says so where it
-asks before clearing.
+Files converted before 0.21.0 carry the date of their conversion. Version 0.21.0 alone held a repair for
+them (a panel under Settings > Quality and files, one file first and then the rest), which took the
+original's date from the job's record. It ran on the owner's server and was removed in the next version
+at the owner's word; the tag `v0.21.0` holds its code and its tests.
 
 ## Colour measurement (0.21.0)
 

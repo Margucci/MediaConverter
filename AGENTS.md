@@ -219,10 +219,10 @@ Release checklist:
   name (`tests/test_the_monitoring_answers_hold_no_name_no_address_and_no_account.py`); a new shape is
   added to `redact.py` first.
 - **File dates**: a finished file is stamped in `Pipeline._place` before it is moved (`filedates.stamp`).
-  Anything that changes the date of a file the app made moves the record with it
-  (`Database.file_redated`), or the app takes its own file for a changed one. The repair of earlier
-  conversions never starts by itself (the owner tries one file first), and leaves a file alone that is
-  not exactly as the app recorded it.
+  The record of processed files is written after it, with the date the file keeps. Anything that later
+  changes the date of a file the app made must move that record and the library scan's row with it, or
+  the app takes its own file for a changed one. (0.21.0 alone held a repair for earlier conversions;
+  its code is at the tag `v0.21.0`.)
 - **The colour figures** (`detail.colour`) are recorded and shown, and decide nothing. No verdict may
   read them until a limit has been set from real results and the owner agrees.
 - **Full-range 8-bit video**: every encode chain goes through `encoders.ten_bit` and every reference of
