@@ -9,7 +9,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, replace
 
-from .encoders import FRACTIONAL, GPU_DECODE, GPU_FRAMES, NVENC_PRESET, Candidate, even_picture, in_memory_only, relabel, video_args
+from .encoders import FRACTIONAL, GPU_DECODE, GPU_FRAMES, NVENC_PRESET, Candidate, as_limited, even_picture, full_range_8bit, in_memory_only, relabel, video_args
 from .learn import large_picture
 from .probe import MediaInfo
 from .tools import (FFMPEG_VMAF, FFPROBE, Cancelled, Stalled, ToolError, carried, named_reason, out_of_video_memory, run, run_encode_into_score, run_ffmpeg,
@@ -182,12 +182,16 @@ def vmaf_frames(distorted: str, reference: str, info: MediaInfo, workdir: str,
     even = "".join(f + "," for f in even_picture(info))
     # Ordinary video whose header calls it RGB: the reference says its real matrix first, as the encode did (encoders.relabel).
     marks = "".join(f + "," for f in relabel(info))
+    # 8-bit full-range video: the reference goes to 10 bits the way the encode did (encoders.ten_bit), read as limited
+    # range for that step. The encode is then read as limited range too, or libvmaf's two inputs would be brought
+    # to one range by a conversion of one of them.
+    level, same = "".join(f + "," for f in as_limited(info)), "setparams=range=tv," if full_range_8bit(info) else ""
 
     def graph(select: str, get_d: str = "", get_r: str = "") -> str:
         # n_threads is read here, when the run starts: it is this job's share of the scoring CPUs at that moment.
         opts = f"log_fmt=json:log_path={_esc(log)}:n_threads={scoring_threads()}:n_subsample={step}{model}"
-        return (f"[0:v:0]{select}{get_d}{retime},format=yuv420p10le[d];"
-                f"[1:{ref_stream}]{marks}{cut}{select}{get_r}{even}{retime},format=yuv420p10le[r];"
+        return (f"[0:v:0]{select}{get_d}{retime},{same}format=yuv420p10le[d];"
+                f"[1:{ref_stream}]{marks}{cut}{select}{get_r}{even}{level}{retime},format=yuv420p10le[r];"
                 f"[d][r]libvmaf={opts}")
 
     def score(decode: list[str], lavfi: str) -> None:
@@ -203,7 +207,8 @@ def vmaf_frames(distorted: str, reference: str, info: MediaInfo, workdir: str,
             select = f"select='{group_select(subsample)}',"
             # Not for a file with a display matrix: frames that stay on the GPU are not turned, so a source
             # stored on its side would be compared as stored, and an output that lost the turn would pass.
-            on_gpu = info.gpu_select and info.gpu_measure and not ref_start and not info.display_matrix and not in_memory_only(info)
+            on_gpu = (info.gpu_select and info.gpu_measure and not ref_start and not info.display_matrix and not in_memory_only(info)
+                      and not full_range_8bit(info))   # its reference is selected after decoding: the graph below has not run with the step above
             if on_gpu:
                 # The frames stay on the GPU until the unwanted ones are dropped, so only one frame in
                 # spacing / 3 is copied to memory and converted. The output is always 10-bit; the
@@ -939,7 +944,9 @@ def _trial_combined(samples: list[Sample], cand: Candidate, q: float, info: Medi
     retime = "settb=AVTB,setpts=N*40000,format=yuv420p10le"
     # shortest: scoring ends with the shorter side, so a missing picture on either side shows in the count
     even = "".join(f + "," for f in even_picture(info))   # the reference without the column or row the encode left out
-    graph = (f"[0:v:0]{retime}[d];{_segments(1, samples, relabel(info))},{even}{retime}[r];"
+    # 8-bit full-range video: both sides as in vmaf_frames (encoders.ten_bit)
+    level, same = "".join(f + "," for f in as_limited(info)), "setparams=range=tv," if full_range_8bit(info) else ""
+    graph = (f"[0:v:0]{same}{retime}[d];{_segments(1, samples, relabel(info))},{even}{level}{retime}[r];"
              f"[d][r]libvmaf=log_fmt=json:log_path={_esc(log)}:n_threads={scoring_threads()}:n_subsample=1{model}:shortest=1")
     score = [*(GPU_DECODE if info.gpu_measure and not in_memory_only(info) else []), "-f", "matroska", "-i", "pipe:0"]
     for s in samples:

@@ -67,6 +67,7 @@ class Manager:
         self._stage: dict[int, str] = {}
         self._memory_waits: set[int] = set()   # jobs whose sample trial waits for video memory (wait_for_other_work)
         self._frame_rates_done = False
+        self._full_range_done = False
         self.finish: dict | None = None                # when the queue will be done (eta.estimate), worked out by the estimate loop
         self._finish_at = self._finish_logged = 0.0
         self._encode_line: list[int] = []               # jobs waiting for the encoder, first in line first
@@ -375,6 +376,7 @@ class Manager:
                 settings = self.db.settings()
                 self._finish_estimate(settings)
                 self._frame_rates_once()
+                self._full_range_part()
                 now = tuple(settings[k] for k in ESTIMATE_BASIS)
                 if basis not in (None, now):
                     self.db.forget_estimates()
@@ -419,6 +421,18 @@ class Manager:
         self._frame_rates_done = True
         if filled or again:
             log.info("Possible savings: %d earlier results were given their frame rate; the headers of %d waiting files are read again", filled, again)
+
+    def _full_range_part(self) -> None:
+        """Once after the update that scores full-range video rightly: the files earlier versions kept after a sample
+        search have their headers read, twenty a turn of this loop, and the full-range ones run again (recheck.full_range).
+        Here and not at startup: it reads files, and the app must not wait for that."""
+        if self._full_range_done:
+            return
+        try:
+            self._full_range_done = recheck.full_range(self.db, stop=self._stop)
+        except Exception:   # a pass over old results: it must never hold up the figures this loop keeps, nor be tried for ever
+            log.exception("Files kept by an earlier version could not be looked at again")
+            self._full_range_done = True
 
     def _finish_estimate(self, settings: dict) -> None:
         """Works out anew, at most once a minute, when the queue will be done (vc/eta.py). Here, not in a request: it reads every waiting row."""

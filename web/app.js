@@ -1529,7 +1529,7 @@ function libSync() {
   if (total && b.total) total.textContent = `In this folder: ${b.total.files.toLocaleString()} file${b.total.files === 1 ? "" : "s"}, ${bytes(b.total.bytes)}${b.total.complete ? "" : " and more (some folders are still being added up)"}`;
 }
 // What the app knows of a library file, as the Statistics rings name it.
-const FILE_STATE = { new: ["wait", "○ Not looked at yet"], waiting: ["run", "◌ Waiting"], kept: ["skip", "■ Kept as is"], converted: ["ok", "✓ Converted"], failed: ["bad", "✗ Failed"] };
+const FILE_STATE = { new: ["wait", "○ Unanalyzed"], waiting: ["run", "◌ Waiting"], kept: ["skip", "■ Kept"], converted: ["ok", "✓ Converted"], failed: ["bad", "✗ Failed"] };
 function libRows(b) {
   const library = b.role === "library";
   return b.entries.map((e) => h("tr", { "data-name": e.name, hidden: libHit(e.name) ? null : "" },
@@ -2418,7 +2418,7 @@ const ago = (ts) => {
   return `${Math.round(sec / 86400)} days ago`;
 };
 const SLOT_COLOR = (slot) => (slot === "other" ? "var(--s-other)" : `var(--s${slot + 1})`);
-const LIBRARY_STATE = { new: ["Not looked at yet", "var(--border)"], kept: ["Kept as is", "var(--accent)"], converted: ["Converted", "var(--ok)"],
+const LIBRARY_STATE = { new: ["Unanalyzed", "var(--border)"], kept: ["Kept", "var(--accent)"], converted: ["Converted", "var(--ok)"],
   waiting: ["Waiting", "var(--s-other)"], failed: ["Failed", "var(--bad)"], damaged: ["Damaged", "var(--s2)"], unreadable: ["Unreadable", "var(--s4)"] };
 // How long a library scan took, in whole seconds rounded up: "took 2 s", "took 1 min 5 s".
 const took = (sec) => { const s = Math.max(1, Math.ceil(sec)); return s < 60 ? `${s} s` : `${Math.floor(s / 60)} min ${s % 60} s`; };
@@ -3591,7 +3591,7 @@ function drawFilesPanel() {
   parts.push(h("h3", {}, "Now"), h("div", { class: "fnow" }, h("i", { style: `background:${look[1]}` }), h("b", {}, look[0]),
     f.status !== "waiting" && rec ? h("span", { class: "msg" }, ` decided ${day(rec.checked)}${rec.version ? ` by version ${rec.version}` : ""}`) : null));
   if (f.status === "waiting") parts.push(h("p", { class: "msg" }, live ? (live.status === "queued" ? "It stands in the queue." : `In work now: ${live.message || live.status}.`) : "It stands in the queue."));
-  else if (f.status === "new") parts.push(h("p", { class: "msg" }, "The app has not looked at this file yet."));
+  else if (f.status === "new") parts.push(h("p", { class: "msg" }, "The app has not analyzed this file yet."));
   else if (rec && rec.reason) parts.push(h("p", { class: "freason" }, rec.reason));
   if (!info.present) parts.push(h("p", { class: "msg" }, "The file was not found where the last library scan saw it. It may have been moved, renamed or deleted since."));
   // 2. From the library scan
@@ -3629,7 +3629,7 @@ function drawFilesPanel() {
         h("button", { type: "button", class: "quiet small", onclick: () => showJob(j.id) }, "Full details")));
     } else {
       const r = e.result;
-      const what = r.kind === "check" ? `Health check: ${healthName(r.category)}` : r.status === "done" ? "Converted" : r.status === "failed" ? `Failed: ${r.category}` : `Kept as is: ${r.category}`;
+      const what = r.kind === "check" ? `Health check: ${healthName(r.category)}` : r.status === "done" ? "Converted" : r.status === "failed" ? `Failed: ${r.category}` : `Kept: ${r.category}`;
       const figures = r.kind === "convert" && r.status === "done" ? `${bytes(r.source_size)} to ${bytes(r.output_size)}${r.vmaf_mean !== null && r.vmaf_mean !== undefined ? `, VMAF ${r.vmaf_mean} / 1% low ${r.vmaf_p1}` : ""}${r.encoder ? `, ${r.encoder}` : ""}` : "";
       parts.push(h("div", { class: "fentry" },
         h("div", { class: "fwhen" }, h("span", { class: "mono msg" }, day(e.at)), h("b", {}, r.kind === "check" ? "Health check" : "Conversion"), h("span", {}, what)),

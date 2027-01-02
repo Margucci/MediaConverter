@@ -16,7 +16,7 @@ from dataclasses import replace
 from . import (__version__, audio, audiocheck, catalog, classify, config, cpu, folders, hardware, health, issues, learn, locations, mpeg4,
                quality, telemetry, testprofile)
 from .db import ACTIVE
-from .encoders import SPECS, Candidate, candidates, even_size, fmt_q, frames_on_gpu, odd_sized, rate_limit, video_args
+from .encoders import SPECS, Candidate, candidates, even_size, fmt_q, frames_on_gpu, full_range_8bit, odd_sized, rate_limit, video_args
 from .log import log
 from .redact import quote
 from .probe import RGB_LABEL, TAG_MARKER, MediaInfo, disposition_args, probe, stores_rgb, unlabelled_wide_colour, use_picture_colours
@@ -854,6 +854,13 @@ class Pipeline:
             log.info("Job %d: the header calls the colours RGB (%s), but the pictures are stored as ordinary video (%s). They are read and "
                      "stored as %s, the standard for this picture size; no colour value is changed. Decoded on the CPU",
                      self.job["id"], RGB_LABEL, info.pix_fmt, info.relabelled)
+        if full_range_8bit(info):
+            # 8-bit video that uses the full range of values: its step to 10 bits is made the same way for the encode
+            # and for every score (encoders.ten_bit), by filters on frames in memory. Decoding on the GPU stays.
+            info.gpu_frames = info.gpu_select = False
+            self.detail["full_range"] = {"pix_fmt": info.pix_fmt, "color_range": info.color_range}
+            log.info("Job %d: 8-bit full-range video (%s); the encode and the quality scores bring it to 10 bits by the same "
+                     "step, so nothing stays on the GPU between decoder and encoder", self.job["id"], info.pix_fmt)
         if tested["applicable"]:
             self.detail["decode"] = {"encode": "GPU" if info.gpu_decode else "CPU", "measure": "GPU" if info.gpu_measure else "CPU",
                                      "select_on_gpu": info.gpu_select, "encode_frames": "kept on the GPU" if info.gpu_frames else "through memory",

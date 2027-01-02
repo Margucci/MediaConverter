@@ -632,6 +632,15 @@ class Database:
         marks = ",".join("?" * len(statuses))
         return [self._job(r) for r in self._exec(f"SELECT * FROM jobs WHERE kind='convert' AND status IN ({marks}) ORDER BY id", tuple(statuses))]
 
+    def kept_conversions(self, after: int, before: float, limit: int) -> list[dict]:
+        """Conversions that ended as a kept original before the time `before`, by job number after `after`: a part of History for a pass of the app's own (vc/recheck.py)."""
+        return [self._job(r) for r in self._exec("SELECT * FROM jobs WHERE kind='convert' AND status='skipped' AND id > ? AND finished < ? ORDER BY id LIMIT ?",
+                                                 (after, before, limit))]
+
+    def later_job(self, path: str, job_id: int) -> bool:
+        """Whether this file got another job after this one, of any kind but a test."""
+        return self._exec("SELECT 1 FROM jobs WHERE path=? AND id > ? AND kind != 'test' LIMIT 1", (path, job_id)).fetchone() is not None
+
     def count_jobs(self, statuses: list[str] | None = None, kind: str | tuple | None = None, name: str = "", sub: str = "") -> int:
         """How many jobs `list_jobs` would give for the same statuses, kinds, name and second filter without a limit."""
         where, args = self._job_filter(statuses, kind, name, sub)

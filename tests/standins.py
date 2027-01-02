@@ -318,6 +318,16 @@ def called_rgb(src, path):
     return str(path)
 
 
+def range_flag(src, path, full: bool):
+    """A copy of `src` (H.264) whose video stream says that its values use the full range (0 to 255), or the limited one.
+
+    Only the flag in the stream's header is rewritten: every stored picture value is the same. A decoder
+    hands the full-range copy over as "yuvj420p".
+    """
+    subprocess.run([FFMPEG, "-v", "error", "-y", "-i", str(src), "-c", "copy", "-bsf:v", f"h264_metadata=video_full_range_flag={int(full)}", str(path)], check=True)
+    return str(path)
+
+
 def real_rgb(path, size="320x180", seconds=24, rate=24):
     """A video whose pictures really are stored as red, green and blue planes."""
     subprocess.run([FFMPEG, "-v", "error", "-y", "-f", "lavfi", "-i", f"testsrc2=s={size}:r={rate}:d={seconds},noise=alls=6:allf=t",
