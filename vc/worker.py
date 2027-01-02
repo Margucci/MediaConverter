@@ -6,7 +6,7 @@ import os
 import threading
 import time
 
-from . import appbackup, catalog, config, eta, learn, locations, recheck, scanner, storage, update
+from . import appbackup, catalog, config, eta, learn, locations, recheck, scanner, serious, storage, update
 from .log import log
 from .pipeline import Failed, HealthCheck, Pipeline, Skip, check_supported, purge_leftovers
 from .probe import probe
@@ -187,6 +187,7 @@ class Manager:
                     if appbackup.due(self.db, daily):   # the app's own data, once a day; it runs beside files in work
                         appbackup.runner.start(self.db, daily, "daily")
                 settings = self.db.settings()
+                serious.follow(self.db, settings)   # a queue that goes on again forgets why it stood
                 if self._short_of_space(settings):
                     self._stop.wait(1.0)
                     continue
@@ -476,3 +477,9 @@ class Manager:
                 self._running.pop(job["id"], None)
                 self._works.pop(job["id"], None)
                 self._stage.pop(job["id"], None)
+            if not self._stop.is_set():
+                try:
+                    # A failure the next file would meet too pauses the queue (the setting "pause_on_serious_error").
+                    serious.after(self.db, job["id"], wait=self._stop.wait)
+                except Exception:   # a safeguard must never take the queue down with it
+                    log.exception("The check after job %d could not be made", job["id"])

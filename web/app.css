@@ -375,6 +375,18 @@ button.linkbtn:disabled{opacity:.5;cursor:not-allowed}
 .cb{display:flex;flex-wrap:wrap;gap:12px 20px;align-items:center}
 .cb .ring{flex:none}
 .cb .legend{flex:1 1 150px;min-width:0}
+/* The ring panels of the Statistics page: four in a row on a wide window, and a legend whose lines never split (the owner's pick).
+   The legend is one grid; each line takes its columns from it, so names, shares and figures stand under each other. */
+@media(min-width:1500px){.wall{grid-template-columns:repeat(4,minmax(0,1fr))}}
+.cb.lined{flex-wrap:nowrap;align-items:flex-start;gap:clamp(14px,2.4vw,52px)}
+.cb.lined .legend.lg{flex:1 1 0;max-width:420px;align-self:center;display:grid;grid-template-columns:10px minmax(0,1fr) auto auto;column-gap:9px;row-gap:2px;align-items:center}
+.legend.lg .lrow,.legend.lg .lrow.still{display:grid;grid-column:1/-1;grid-template-columns:subgrid;align-items:center;gap:0 9px;min-height:24px;padding:0 4px;margin:0 -4px;border-radius:3px;box-sizing:border-box}
+.legend.lg .lrow.still{cursor:default}
+.legend.lg .lrow.still:hover{background:none}
+.legend.lg .nm{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.legend.lg .pc,.legend.lg .sz{font:13px "IBM Plex Mono",monospace;text-align:right;white-space:nowrap}
+.legend.lg .sz{color:var(--muted)}
+@media(min-width:2400px){.cb.lined .ring{width:150px;height:150px}.cb.lined .legend.lg{column-gap:22px}.legend.lg .lrow,.legend.lg .lrow.still{column-gap:22px}}
 .ring{display:block;max-width:100%;height:auto}
 .rc{font:500 19px "IBM Plex Mono",monospace;fill:var(--strong)}
 .rv{font:12px "IBM Plex Mono",monospace;fill:var(--muted)}
@@ -541,6 +553,12 @@ button.iconbtn{width:36px;padding:0;display:inline-flex;align-items:center;justi
 ol.steps{margin:8px 0 0;padding-left:22px;font-size:13px;color:var(--text)}
 ol.steps li{margin:4px 0}
 .monitorbody{display:grid;gap:12px;padding:0 12px 10px}
+.setup h3{margin:14px 0 4px;font-size:13px;color:var(--strong)}
+.setup h4{margin:10px 0 2px;font-size:13px;font-weight:600;color:var(--text)}
+.setup p.msg{margin:4px 0 0;font-size:13px}
+.setup ol.steps{margin-top:4px}
+.agenttext{margin:10px 0 0;padding:10px 12px;border:1px solid var(--border);border-radius:3px;white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px;user-select:text;max-width:100%}
+#monitor-pause-row span,#monitor-requeue-row span{font-size:13px}
 .keyonce{border:1px solid var(--border);border-radius:3px;padding:10px 12px;min-width:0}
 .keyonce .once{color:var(--warn);font-size:13px}
 .keyonce .mono{overflow-wrap:anywhere;user-select:all;margin-right:6px}

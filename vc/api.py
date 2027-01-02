@@ -15,8 +15,8 @@ from pydantic import BaseModel
 
 import threading
 
-from . import (__version__, about, appbackup, audio, audiocheck, auth, catalog, classify, compare, config, filedates, files, folders, hardware, issues, learn, logexport,
-               locations, log, monitor, scanner, storage, telemetry, testbench, testprofile, tools, update)
+from . import (__version__, about, appbackup, audio, audiocheck, auth, catalog, classify, compare, config, files, folders, hardware, issues, learn, logexport,
+               locations, log, monitor, scanner, serious, storage, telemetry, testbench, testprofile, tools, update)
 from .db import ACTIVE, FINISHED, NO_BACKUP_ACK, Database
 from .probe import probe
 from .redact import quote
@@ -66,7 +66,6 @@ async def lifespan(app: FastAPI):
     manager.start()
     sampler.start()
     yield
-    filedates.stop()
     compare.player.close()
     sampler.stop()
     manager.stop()
@@ -102,7 +101,7 @@ async def gate(request: Request, call_next):
     # The path the router will match, taken from the same place the router takes it. request.url is
     # rebuilt from the Host header, which the client chooses, so it must not decide who gets in.
     path, method = request.scope["path"], request.method
-    if path in monitor.PATHS:
+    if path in monitor.PATHS or path in monitor.WRITES:
         return await _monitoring(request, call_next, path, method)
     if not path.startswith("/api/"):
         return await call_next(request)
@@ -141,20 +140,36 @@ async def gate(request: Request, call_next):
 
 
 async def _monitoring(request: Request, call_next, path: str, method: str):
-    """The two addresses of the read-only monitoring (vc/monitor.py) are decided here and nowhere else.
+    """The addresses of the monitoring (vc/monitor.py) are decided here and nowhere else.
 
-    Only a GET that carries the key in force gets an answer. No session opens them, also not an Admin's:
-    the cookie is not looked at. The key is read from its own header and from nothing else, and no other
-    route reads that header, so it opens nothing but these two. Every refusal is the answer any route
-    gives without a session: it does not say whether monitoring is on.
+    Only a GET that carries the key in force gets an answer from the two that read, and only a POST that
+    carries it from the two that change something (monitor.WRITES: pause the queue, put finished files
+    back in line). No session opens them, also not an Admin's: the cookie is not looked at. The key is
+    read from its own header and from nothing else, and no other route reads that header, so it opens
+    nothing but these four. Every refusal without the key is the answer any route gives without a
+    session: it does not say whether monitoring is on. Only a holder of the key learns whether a
+    permission is switched on.
     """
-    if method != "GET" or not monitor.allowed(db, request.headers.get(monitor.HEADER)):
+    if method != ("POST" if path in monitor.WRITES else "GET") or not monitor.allowed(db, request.headers.get(monitor.HEADER)):
         return _refuse(401, "Sign in to continue.", "signed_out")
+    if path in monitor.WRITES:
+        if not monitor.permitted(db, path):
+            if path == monitor.PAUSE:
+                return _refuse(403, "Pausing the queue with the monitoring key is not switched on in this app's Settings.", "pause_not_allowed")
+            return _refuse(403, "Putting files back in line with the monitoring key is not switched on in this app's Settings.", "requeue_not_allowed")
+        # The body is a few words. One with no stated length, or a long one, is refused unread.
+        length = request.headers.get("content-length", "")
+        if "transfer-encoding" in request.headers or not length.isdigit():
+            return _refuse(411, "Request refused: it must state its length.")
+        if int(length) > monitor.MAX_BODY:
+            return _refuse(413, f"Request refused: larger than {monitor.MAX_BODY // 1024} KB.")
     wait = monitor.limits.enter(path)
     if wait is not None:
         return _refuse(429, "Too many requests. Try again later.", "too_many", {"Retry-After": str(int(wait) + 1)})
     refused = True
     try:
+        if path in monitor.WRITES:
+            request.state.monitor_body = await request.body()   # read here, where its length was checked; the route only looks at it
         response = await call_next(request)
         refused = response.status_code == 400
     finally:
@@ -449,7 +464,8 @@ def status():
             "locations": locations.listing(db, in_use=_library_in_use), "low_space": manager.low_space, "missing": manager.missing,
             "no_backup_ack": db.meta(NO_BACKUP_ACK) if config.deletes_originals(db.settings()) else None,
             "active": by_step([db.get_job(i) for i in manager.running_ids()]), "paused": manager.paused_ids(), "time": time.time(),
-            "update": _update_state(), "finish": manager.queue_finish(db.settings()), "version": __version__}   # the version: an open page learns that the app under it was updated
+            "update": _update_state(), "finish": manager.queue_finish(db.settings()),
+            "pause": serious.note(db, db.settings()), "version": __version__}   # the version: an open page learns that the app under it was updated
 
 
 def _update_state() -> dict:
@@ -699,28 +715,42 @@ def update_check_now():
             "notice": update.notice(db, db.settings())}
 
 
-@app.post("/api/jobs/{job_id}/retry")
-def retry(job_id: int):
+def run_again(job_id: int, by_agent: bool = False) -> int | tuple[int, str, str]:
+    """Put a finished job back in line to run next. The one way a Retry happens: the page's button and the monitoring's
+    requeue (vc/monitor.py) both come here, so neither can do what the other is refused.
+
+    Returns how many Issues entries of the file were cleared, or the refusal as (status, a fixed word for it, the text)."""
     found = db.get_job(job_id)
-    if not found or found["status"] not in FINISHED:
-        raise HTTPException(409, "only finished jobs can be retried")
+    if not found:
+        return 409, "not_found", "only finished jobs can be retried"
+    if found["status"] not in FINISHED:
+        return 409, "not_finished", "only finished jobs can be retried"
     # A finished conversion that took its original's place: the file at that place is the app's own output. A Retry would
     # clear the entry's scores and the original's date and then only find "already converted". Not once the original is back.
     placed = (found.get("detail") or {}).get("original") or {}
     if found["kind"] == "convert" and found["status"] == "done" and placed.get("replaced") and not placed.get("restored"):
-        raise HTTPException(409, "This entry is a finished conversion: the file at its place is the converted one, and a new run would only find that it is converted already.")
+        return 409, "converted", "This entry is a finished conversion: the file at its place is the converted one, and a new run would only find that it is converted already."
     try:
         st = os.stat(found["path"])
     except OSError:
-        raise HTTPException(404, "source file no longer exists")
+        return 404, "source_gone", "source file no longer exists"
     # The owner's wish: a retried file runs next, whatever the queue order is (Database.QUEUE_ORDER).
-    if not db.retry_job(job_id, st.st_size, st.st_mtime):
-        raise HTTPException(409, "only finished jobs can be retried")
+    if not db.retry_job(job_id, st.st_size, st.st_mtime, by_agent=by_agent):
+        return 409, "not_finished", "only finished jobs can be retried"
     # The owner's wish: a file that is run again leaves the Issues list at once. If the run meets the problem again, it is listed anew.
     cleared = db.clear_issues_of(found["path"])
-    if cleared:
-        log.log.info("Job %d: run again on request; %d Issues entr%s of the file cleared", job_id, cleared, "y" if cleared == 1 else "ies")
-    return {"ok": True, "issues_cleared": cleared}
+    if cleared or by_agent:
+        log.log.info("Job %d: run again %s; %d Issues entr%s of the file cleared", job_id,
+                     "from outside with the monitoring key" if by_agent else "on request", cleared, "y" if cleared == 1 else "ies")
+    return cleared
+
+
+@app.post("/api/jobs/{job_id}/retry")
+def retry(job_id: int):
+    done = run_again(job_id)
+    if isinstance(done, tuple):
+        raise HTTPException(done[0], done[2])
+    return {"ok": True, "issues_cleared": done}
 
 
 @app.delete("/api/jobs/{job_id}")
@@ -1697,6 +1727,54 @@ def monitor_logs(request: Request):
     return StreamingResponse(body(), media_type="application/zip", headers={**_download(name), "Content-Length": str(size)})
 
 
+@app.post("/api/monitor/pause")
+def monitor_pause(request: Request):
+    """The one thing the monitoring key may change: pause the queue, with a reason. Files in work go on. It cannot
+    resume the queue. The gate has checked the key, the permission and the length."""
+    try:
+        reason = monitor.reason_text(getattr(request.state, "monitor_body", b""))
+    except monitor.Bad as exc:
+        raise HTTPException(400, str(exc))
+    changed = serious.pause(db, "monitor", "remote", reason)
+    if changed:
+        log.log.warning("Remote monitoring: the queue was paused from outside with the monitoring key. Reason given: %s. "
+                        "Files in work go on; no new file starts until someone resumes the queue.", json.dumps(reason, ensure_ascii=False))
+    else:
+        log.log.info("Remote monitoring: a pause was asked for from outside while the queue was paused already. Nothing changed.")
+    return {"paused": True, "changed": changed}
+
+
+@app.post("/api/monitor/requeue")
+def monitor_requeue(request: Request):
+    """The other thing the monitoring key may change, under a permission of its own: put finished files back in line, by
+    job number, exactly as the page's Retry does (`run_again`). The gate has checked the key, the permission and the length.
+    The answer names each number as queued or refused with a fixed word; it holds no file name and none of the sender's text."""
+    try:
+        jobs, reason = monitor.requeue_request(getattr(request.state, "monitor_body", b""))
+    except monitor.Bad as exc:
+        raise HTTPException(400, str(exc))
+    room = monitor.requeue_room(db)
+    queued, refused = [], []
+    for job_id in jobs:
+        if len(queued) >= room:
+            refused.append({"job": job_id, "why": "daily_limit"})
+            continue
+        done = run_again(job_id, by_agent=True)
+        if isinstance(done, tuple):
+            refused.append({"job": job_id, "why": done[1]})
+        else:
+            queued.append(job_id)
+    monitor.note_requeued(db, len(queued))
+    said = json.dumps(reason, ensure_ascii=False)
+    if queued:
+        log.log.warning("Remote monitoring: %d file(s) put back in line from outside with the monitoring key (job%s %s); %d refused. Reason given: %s.",
+                        len(queued), "" if len(queued) == 1 else "s", ", ".join(str(n) for n in queued), len(refused), said)
+    else:
+        log.log.info("Remote monitoring: a requeue of %d job(s) was asked for from outside and none was queued (%s). Reason given: %s.",
+                     len(jobs), ", ".join(sorted({r["why"] for r in refused})), said)
+    return {"requeued": queued, "refused": refused, "left_today": max(0, room - len(queued))}
+
+
 @app.get("/api/settings/monitor-key")
 def monitor_key_state():
     """What the Settings card shows. Admins only (auth.required_role). Never the key."""
@@ -1721,28 +1799,35 @@ def monitor_key_remove(request: Request):
     return monitor.state(db)
 
 
-class FileDates(BaseModel):
-    job: int | None = None    # one file: this job's; without it the newest conversion whose date can be set
-    everything: bool = False  # every converted file that has no date on record yet
+class MayPause(BaseModel):
+    on: bool
 
 
-@app.get("/api/settings/file-dates")
-def file_dates_state():
-    """How many converted files still carry the date of their conversion, what the repair does now and what it did last. Reads no file."""
-    return filedates.state(db)
+@app.put("/api/settings/monitor-key/pause")
+def monitor_key_may_pause(body: MayPause, request: Request):
+    """Switch the permission to pause the queue with the monitoring key on or off. Admins only, like the key itself."""
+    changed = monitor.set_may_pause(db, body.on)
+    if changed is None:
+        raise HTTPException(409, "Create a key first: without one there is nothing that could pause the queue from outside.")
+    if changed:
+        log.log.warning("Remote monitoring: pausing the queue from outside was switched %s by %s. %s", "on" if body.on else "off", request.state.user["username"],
+                        "A request with the monitoring key can now pause the queue; it cannot resume it or change anything else."
+                        if body.on else "The monitoring key no longer pauses the queue.")
+    return monitor.state(db)
 
 
-@app.post("/api/settings/file-dates")
-def file_dates_set(body: FileDates, request: Request):
-    """Give files converted by earlier versions the date of their original plus one minute: one file (the first step), or all the
-    others in the background. Admins only. Nothing else about a file is changed, and a file that is not as the app left it is left alone."""
-    who = request.state.user["username"]
-    if body.everything:
-        if not filedates.run(db, who):
-            raise HTTPException(409, "The dates are being set already.")
-        return filedates.state(db)
-    done = filedates.try_one(db, who, body.job)
-    return {**filedates.state(db), "done": done}
+@app.put("/api/settings/monitor-key/requeue")
+def monitor_key_may_requeue(body: MayPause, request: Request):
+    """Switch the permission to put finished files back in line with the monitoring key on or off. Admins only."""
+    changed = monitor.set_may_requeue(db, body.on)
+    if changed is None:
+        raise HTTPException(409, "Create a key first: without one there is nothing that could queue files again from outside.")
+    if changed:
+        log.log.warning("Remote monitoring: putting finished files back in line from outside was switched %s by %s. %s", "on" if body.on else "off",
+                        request.state.user["username"],
+                        "A request with the monitoring key can now run finished files again by job number, as Retry does; it cannot add, cancel or delete a file."
+                        if body.on else "The monitoring key no longer queues files again.")
+    return monitor.state(db)
 
 
 if os.path.isdir(WEB_DIR):

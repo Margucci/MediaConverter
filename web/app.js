@@ -318,7 +318,7 @@ function programPanel(job, n, settings, paused) {
   return h("section", { class: "panel program strip" + (paused ? " held" : "") },
     h("div", { class: "line" },
       h("span", { class: "label ch" }, `${job.kind === "test" ? "Test · " : ""}Channel ${n}`, paused ? h("span", { class: "heldtag" }, "Paused") : null),
-      h("span", { class: "file mono", title: job.path }, base(job.path)),
+      h("span", { class: "file mono", title: job.path }, againTag(job), base(job.path)),
       h("div", { class: "stages" }, STAGE_LABEL.map((name, i) => h("div", { class: "stage" + (i < idx ? " done" : i === idx ? " now" : "") }, name))),
       h("span", { class: "label accent codec" }, codec)),
     h("div", { class: "line2" },
@@ -338,13 +338,23 @@ function programPanel(job, n, settings, paused) {
 // that wait at a step, worker.ENCODE_QUEUE and VERIFY_QUEUE), so nothing below it moves when a file joins or leaves.
 // A click on a name opens the file's details.
 const LINE_MAX = 5;
+// A job that was queued again says so before its name, while it waits and while it runs (the owner's wish): "Retry" after
+// someone pressed Retry, "App retry" when a pass of the app's own queued the file again (vc/recheck.py).
+const AGAIN = { retry: ["Retry", "Queued again with Retry"], app: ["App retry", "Queued again by the app itself, after a fix that changes this file's result"],
+  agent: ["Agent retry", "Queued again from outside with the monitoring key"] };
+function againTag(job) {
+  const said = AGAIN[job.again];
+  return said && job.status !== "done" && job.status !== "skipped" && job.status !== "failed" && job.status !== "cancelled"
+    ? h("span", { class: "tag again", title: said[1] }, said[0]) : null;
+}
+
 function lineList(what, title, jobs) {
   const rows = jobs.filter((job) => job.detail.waiting === what).sort((a, b) => a.id - b.id);
   return h("section", { class: "panel block linelist", id: `line-${what}` },
     h("div", { class: "between" }, h("span", { class: "label" }, `${title} · ${rows.length} of ${LINE_MAX}`)),
     h("div", { class: "linerows" }, rows.length ? rows.map((job) => h("div", { class: "linerow" },
       h("button", { type: "button", class: "file mono", title: base(job.path), "aria-label": `Details of ${base(job.path)}`, onclick: () => showJob(job.id) },
-        job.kind === "test" ? h("span", { class: "tag" }, "Test") : null, base(job.path)),
+        job.kind === "test" ? h("span", { class: "tag" }, "Test") : null, againTag(job), base(job.path)),
       h("button", { need: "operator", type: "button", class: "linkbtn", "aria-label": `Cancel ${base(job.path)}`, onclick: guard(() => api(`/jobs/${job.id}/cancel`, "POST").then(refresh)) }, "Cancel")))
       : h("div", { class: "empty" }, "No file is waiting")));
 }
@@ -544,8 +554,8 @@ function recentPanel() {
 }
 
 // One click used to delete an entry, and one click a whole list: each asks first now, and says what goes with it.
-const confirmRemove = (job) => confirm(`Remove job ${job.id} from History?\n\nThe entry goes with its scores and details${job.kind === "convert" && job.status === "done" ? ", and with the original's date, which the repair of file dates needs" : ""}. No video file is touched.`);
-const confirmClearHistory = () => confirm(`Clear the whole History${state.jobsAll ? ` (${state.jobsAll.toLocaleString()} ${state.jobsAll === 1 ? "entry" : "entries"})` : ""}?\n\nEvery finished entry goes with its scores and details, and with them the buttons to view side by side and to put an original back, and the original's date, which the repair of file dates needs (Settings > Quality and files). No video file is touched. This cannot be undone.`);
+const confirmRemove = (job) => confirm(`Remove job ${job.id} from History?\n\nThe entry goes with its scores and details. No video file is touched.`);
+const confirmClearHistory = () => confirm(`Clear the whole History${state.jobsAll ? ` (${state.jobsAll.toLocaleString()} ${state.jobsAll === 1 ? "entry" : "entries"})` : ""}?\n\nEvery finished entry goes with its scores and details, and with them the buttons to view side by side and to put an original back. No video file is touched. This cannot be undone.`);
 const confirmClearWaiting = (waiting) => confirm(`Take ${waiting ? `all ${waiting.toLocaleString()} waiting ${waiting === 1 ? "file" : "files"}` : "every waiting file"} out of the queue?\n\nFiles in work go on. No video file is touched; a watched folder queues its files again at its next scan.`);
 
 // History on a phone: one entry below the other, each with its file name in full, its result, the time it finished and
@@ -584,7 +594,7 @@ function jobTable(jobs, settings) {
     h("td", { class: "mono finished", style: "font-size:13px;white-space:nowrap", title: job.finished ? `Finished ${new Date(job.finished * 1000).toLocaleString()}` : null }, finishedAt(job)),
     h("td", {}, h("div", { class: "actions rowbtns" },
       // No Retry on a converted file: the file at that place is the app's own output, and a Retry would clear the entry's
-      // scores and the original's date (which the repair of file dates needs). The details offer it once the original is back.
+      // scores and the original's date on record. The details offer it once the original is back.
       job.kind === "convert" && job.status === "done" ? null :
       h("button", { need: "operator", class: "quiet small", onclick: guard((e) => { e.stopPropagation(); return api(`/jobs/${job.id}/retry`, "POST").then(() => { state.issues = null; toast("Next in line."); return refresh(); }); }) }, "Retry"),
       h("button", { need: "operator", class: "quiet small", "aria-label": "Remove from history", onclick: guard((e) => { e.stopPropagation(); if (!confirmRemove(job)) return null; return api(`/jobs/${job.id}`, "DELETE").then(refresh); }) }, "Remove")))));
@@ -632,7 +642,7 @@ function rundownTable(jobs, st) {
     const cancel = (cls) => h("button", { need: "operator", type: "button", class: cls, onclick: act(job, "cancel") }, "Cancel");
     return h("tr", { class: "click", "data-job": job.id, onclick: () => showJob(job.id) },
       h("td", { class: "mono", style: "font-size:13px" }, pad(first + i + 1)),
-      h("td", { class: "name" }, job.kind === "test" ? h("span", { class: "tag" }, "Test") : job.kind === "check" ? h("span", { class: "tag", title: conversion(job, settings) }, "Check") : null, name),
+      h("td", { class: "name" }, job.kind === "test" ? h("span", { class: "tag" }, "Test") : job.kind === "check" ? h("span", { class: "tag", title: conversion(job, settings) }, "Check") : null, againTag(job), name),
       h("td", { class: "msg folder" }, folderOf(job.path)),
       h("td", { class: "mono", style: "font-size:13px;white-space:nowrap" }, bytes(job.source_size),
         // What similar earlier files saved, applied to this file's size: a rough figure, shown in either queue order.
@@ -666,6 +676,7 @@ function queueNotices(st) {
         onclick: guard(async () => { await api("/settings/acknowledge-no-backup", "POST"); await refresh(); toast("Warning dismissed. Originals are still deleted once their new file has passed all checks."); }) },
         "I understand, dismiss")));
   }
+  if (st.pause) out.push(pauseNotice(st));
   if (st.low_space) {
     out.push(h("div", { class: "st bad notice", role: "alert" },
       h("b", {}, "The queue is on hold: low space. "),
@@ -679,6 +690,22 @@ function queueNotices(st) {
   }
   out.push(...locationNotices());
   return [...updateNotices(st), ...out];
+}
+
+// Why the queue stands, when the app paused it at a serious error (red) or the monitoring agent asked for the pause
+// (yellow). A pause somebody pressed has no notice: the Rundown's button says it. The text of an agent's reason is the
+// sender's and is drawn as text.
+function pauseNotice(st) {
+  const p = st.pause, remote = p.by === "monitor";
+  const when = new Date(p.at * 1000).toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
+  const resume = guard(() => drawnAhead((now) => { now.settings.paused = false; now.pause = null; }, api("/settings", "PUT", { paused: false })));
+  return h("div", { class: `st ${remote ? "skip" : "bad"} notice`, role: "alert", id: "pause-reason" },
+    h("b", {}, remote ? "The queue was paused by the monitoring agent. " : "The queue was paused by the app: a serious error. "),
+    h("span", { id: "pause-text" }, remote ? `Reason given: ${p.text}` : p.text), " ",
+    h("span", { class: "msg" }, `Paused ${when}. Files in work go on; no new file starts until the queue is resumed. `,
+      remote ? null : "Put right what the message names first, or the next file fails the same way. ",
+      remote ? h("a", { href: "#settings/users" }, "The permission is under Settings > Users") : h("a", { href: "#settings/common" }, "This safeguard is under Settings > General"), "."),
+    h("button", { need: "operator", type: "button", id: "pause-resume", class: "quiet small", onclick: resume }, "Resume queue"));
 }
 
 // "Prepare for update" as its button explains it, in one place for the Queue page and for Settings.
@@ -1795,7 +1822,87 @@ function passwordDialog() {
   if (!$("#dialog").open) $("#dialog").showModal();
 }
 
-// Read-only monitoring for an outside program, under Settings > Users. Admin only. Off until a key is made here;
+// The text an Admin hands to an AI agent (any) that is to watch this installation: the addresses, the header names and
+// the limits, from what the server states. Never the key: that goes into the agent's secret store.
+function agentText(m) {
+  const at = location.origin, l = m.limits || {};
+  const ends = m.on && m.expires ? new Date(m.expires * 1000).toLocaleDateString([], { dateStyle: "long" }) : "";
+  return [
+    "You are to keep an eye on a Media Converter installation. It converts a video library file by file and verifies every result.",
+    "",
+    `Base address: ${at}`,
+    "Send the header X-Monitor-Key on every request. Its value is the key I gave you as a secret.",
+    "If the address is behind Cloudflare Access, also send the headers CF-Access-Client-Id and CF-Access-Client-Secret, which I gave you as secrets too.",
+    "Never print, log or repeat these values, and never put them into an address.",
+    "",
+    `State: GET ${at}/api/monitor?since=<time>`,
+    "  JSON: what runs, what waits, what finished, failed or was kept since that time, open Issues, how many warnings and errors the log holds, the machine's load.",
+    `  Without since it covers the last 24 hours; since may lie at most ${l.max_back_days} days back. At most one request every ${l.state_every} seconds.`,
+    `Log: GET ${at}/api/monitor/logs?since=<time>&until=<time>`,
+    `  One zip with the redacted log data of a period of at most ${l.max_period_hours} hours. At most one request every ${l.logs_every} seconds. Read it only when the state shows a problem.`,
+    "",
+    "A time is seconds since 1970 in plain digits. Any other parameter is refused with 400.",
+    "429 carries Retry-After: wait that long. 401 means the key is missing, wrong or expired, or monitoring is off: stop and tell me, and do not try again in a loop.",
+    "Files are named by job number only. You see no file name, no folder and no account name; do not ask for them.",
+    "",
+    ...(m.may_pause ? [
+      `You may pause the queue when, in your judgement, going on would do harm: POST ${at}/api/monitor/pause with the JSON body {"reason": "a few words"} (at most ${l.max_reason} characters, at most one request every ${l.pause_every} seconds).`,
+      "Files in work go on, no new file starts, and only I resume the queue. Tell me at once when you have paused it, and why.",
+    ] : []),
+    ...(m.may_requeue ? [
+      `You may run finished files again by job number: POST ${at}/api/monitor/requeue with the JSON body {"jobs": [1, 2], "reason": "a few words"} (at most ${l.max_requeue_jobs} numbers a request, at most one request every ${l.requeue_every} seconds, at most ${l.requeue_per_day} files in 24 hours).`,
+      "  It does what the Retry button does: the file runs next. Use it for files that failed or were kept for a fault that a newer version has fixed, after that version is installed (the state names the version), and only for job numbers I gave you or that the state shows as failed.",
+      "  The answer lists each number as requeued or refused with a word: not_found, not_finished, converted (a finished conversion is never run again), source_gone, daily_limit. Do not ask again for a refused number. Tell me which files you queued again.",
+    ] : []),
+    ...(m.may_pause || m.may_requeue ? ["That is all you can change. You cannot add, cancel or delete a file, resume the queue or change a setting."]
+      : ["You can read only. You cannot change, start, pause or delete anything."]),
+    ...(ends ? ["", `The key ends on ${ends}. Remind me two weeks before.`] : []),
+  ].join("\n");
+}
+
+// Step by step, for somebody who has never set it up: in the app, the way in from outside (with and without a
+// Cloudflare tunnel), and what to hand to an AI agent. Names no installation: the address is the one this page has.
+function monitorSetup(m) {
+  const code = (text) => h("span", { class: "mono" }, text);
+  const text = agentText(m);
+  return keptFold("monitor-setup", "How to set it up, step by step",
+    h("div", { class: "setup", id: "monitor-setup" },
+      h("h3", {}, "1. In this app"),
+      h("ol", { class: "plain steps" },
+        h("li", {}, "Press ", h("b", {}, "Create key"), ". The key is shown once. Copy it straight into the secret store of the program that will read (step 3). Never paste it into a chat, a prompt, an address or a file that is shared."),
+        h("li", {}, "Optional: switch on ", h("b", {}, "Let the outside program pause the queue"), " or ", h("b", {}, "Let the outside program run finished files again"), ". Each is off until you switch it on, and neither needs the other. Without them the key reads only."),
+        h("li", {}, "A key ends after ", String(m.lifetime_days), " days. ", h("b", {}, "Replace key"), " makes a new one and ends the old one at once; ", h("b", {}, "Turn off"), " removes it.")),
+      h("h3", {}, "2. The way in from outside"),
+      h("p", { class: "msg" }, "The key is a secret that travels in a header. Across the internet it must travel over HTTPS only. Never open this app's port to the internet, and never send the key over plain http outside your own network."),
+      h("h4", {}, "Without a tunnel: same network or VPN"),
+      h("ol", { class: "plain steps" },
+        h("li", {}, "Run the program on a machine in the same network as this server, or give it a VPN into that network (WireGuard, Tailscale or the like)."),
+        h("li", {}, "It then uses this app's own address, the server's name or number with the port, such as ", code("http://192.0.2.10:7645"), ". Plain http is acceptable there, because the request never leaves your network or the VPN.")),
+      h("h4", {}, "With a Cloudflare tunnel"),
+      h("p", { class: "msg" }, "For an app that is already published through a Cloudflare tunnel with Cloudflare Access in front of it. A program cannot pass the sign-in page, so it gets a service token, and only for the monitoring addresses. The names are those of the Cloudflare dashboard in January 2027 and may have moved since."),
+      h("ol", { class: "plain steps" },
+        h("li", {}, "Zero Trust > Access controls > Service credentials > Service Tokens > ", h("b", {}, "Create Service Token"), ". Give it a name and a duration of one year, not \"Non-expiring\"."),
+        h("li", {}, "Press ", h("b", {}, "Generate token"), ". ", h("b", {}, "Stay on the page that follows:"), " it shows the Client ID and the Client Secret, and the secret is never shown again. Copy both into the program's secret store first."),
+        h("li", {}, "Zero Trust > Access controls > Applications > ", h("b", {}, "Create new application"), " > Self-hosted. Add a public hostname: the hostname of this app, and the path ", code("api/monitor"), ". The path must not stay empty; it covers the addresses below it as well."),
+        h("li", {}, "Give the application one policy. Set its action to ", h("b", {}, "Service Auth"), ": the form opens with \"Allow\", which would send the program to a sign-in page. Include: Service Token, the token of step 1."),
+        h("li", {}, "On the application's tab ", h("b", {}, "Additional settings"), ", switch on ", h("b", {}, "401 Response for Service Auth policies"), ", so a request without the token gets a plain refusal."),
+        h("li", {}, "Check: the app's main address still asks for your sign-in, and ", code("/api/monitor"), " without the token is refused."),
+        h("li", {}, "The program then sends three headers on every request: ", code("CF-Access-Client-Id"), ", ", code("CF-Access-Client-Secret"), " and ", code("X-Monitor-Key"), ".")),
+      h("h4", {}, "With another reverse proxy"),
+      h("ol", { class: "plain steps" },
+        h("li", {}, "Publish only the path ", code("/api/monitor"), " and what lies below it, over HTTPS with a valid certificate (Caddy, nginx, Traefik or the like). Leave the rest of the app unpublished, or behind the proxy's own sign-in."),
+        h("li", {}, "Where the proxy can, allow only the address the program calls from. The key stays the gate either way.")),
+      h("h3", {}, "3. Connect an AI agent"),
+      h("ol", { class: "plain steps" },
+        h("li", {}, "Store the key (and, behind Cloudflare, the Client ID and Client Secret) in the agent's secret store, as headers that are added to its requests to this address. If the form puts a word such as \"Bearer\" in front of a value, empty that: the headers carry the bare values."),
+        h("li", {}, "Allow the agent's network to reach this address, if it works from a list of allowed hosts."),
+        h("li", {}, "Give the agent the text below. It holds the addresses, the header names and the limits as this app states them, and no secret. ",
+          h("button", { type: "button", class: "quiet small copy", id: "copy-agent-text", onclick: () => copyText(text, "The text was copied.") }, "Copy text")),
+        h("li", {}, "Ask the agent to read the state once. An answer with \"schema\" and \"queue\" means it works; the card above then shows the time under Last used.")),
+      h("pre", { class: "agenttext mono", id: "agent-text" }, text)));
+}
+
+// Monitoring for an outside program, under Settings > Users. Admin only. Off until a key is made here;
 // the key is shown once, right after it is made, and is never sent to the page again.
 function monitorPanel() {
   if (!can("admin")) return null;
@@ -1809,8 +1916,19 @@ function monitorPanel() {
     state.monitorKey = made.key; delete made.key; state.monitor = made; redraw();
   });
   const off = guard(async () => {
-    if (!confirm("Turn remote monitoring off?\n\nThe key is removed and the two monitoring addresses stop answering.")) return;
+    if (!confirm("Turn remote monitoring off?\n\nThe key is removed, the monitoring addresses stop answering, and the permissions to pause the queue and to run files again end with it.")) return;
     state.monitor = await api("/settings/monitor-key", "DELETE"); state.monitorKey = null; toast("Remote monitoring is off."); redraw();
+  });
+  // The one thing the key may change, and only while this is switched on: pause the queue. Saved when it is changed.
+  const mayPause = guard(async (e) => {
+    const on = e.target.checked;
+    try { state.monitor = await api("/settings/monitor-key/pause", "PUT", { on }); toast(on ? "The outside program may now pause the queue." : "The outside program no longer pauses the queue."); }
+    finally { redraw(); }
+  });
+  const mayRequeue = guard(async (e) => {
+    const on = e.target.checked;
+    try { state.monitor = await api("/settings/monitor-key/requeue", "PUT", { on }); toast(on ? "The outside program may now run finished files again." : "The outside program no longer queues files again."); }
+    finally { redraw(); }
   });
   const shown = key ? h("div", { class: "keyonce", id: "monitor-key-box" },
     h("p", { class: "once", style: "margin:0 0 6px" }, "This is the key. It is shown this once: store it now where the outside program reads it."),
@@ -1821,56 +1939,28 @@ function monitorPanel() {
     h("div", { class: "between" }, h("h2", { class: "label", style: "margin:0" }, "Remote monitoring"),
       m.on ? h("span", { class: m.expired ? "st skip" : "st ok", id: "monitor-state" }, m.expired ? "Key expired" : "On") : h("span", { class: "msg", id: "monitor-state" }, "Off")),
     h("div", { class: "monitorbody" },
-      h("p", { class: "msg", style: "margin:0" }, "Lets an outside program read the queue's state and the redacted log. It cannot change, start or delete anything, and sees no file names. "
+      h("p", { class: "msg", style: "margin:0" }, "Lets an outside program read the queue's state and the redacted log. It sees no file names and cannot add or delete anything; it can change two things, each only if you allow it below: pause the queue, and run finished files again. "
         + "It answers only to its key, sent in the header X-Monitor-Key to /api/monitor and /api/monitor/logs. "
         + `A key ends after ${m.lifetime_days} days.`),
       shown,
+      m.on ? h("label", { class: "field check", id: "monitor-pause-row" },
+        h("input", { type: "checkbox", id: "monitor-may-pause", checked: m.may_pause ? "" : null, onchange: mayPause }),
+        h("span", {}, h("b", {}, "Let the outside program pause the queue. "),
+          "Off unless you switch it on. With it, a request with the key to /api/monitor/pause pauses the queue and gives a reason, which the Queue page shows. Files in work go on. "
+          + "It cannot resume the queue or change anything else; resuming is yours. This is apart from the app's own pause at a serious error (Settings > General): either works without the other.")) : null,
+      m.on ? h("label", { class: "field check", id: "monitor-requeue-row" },
+        h("input", { type: "checkbox", id: "monitor-may-requeue", checked: m.may_requeue ? "" : null, onchange: mayRequeue }),
+        h("span", {}, h("b", {}, "Let the outside program run finished files again. "),
+          `Off unless you switch it on. With it, a request with the key to /api/monitor/requeue names job numbers and a reason, and each of those files is put back in line as by Retry: it runs next, and the queue's line marks it "Agent retry". `
+          + `It is refused what Retry is refused: a finished conversion is never run again. It cannot add, cancel or delete a file. At most ${(m.limits || {}).max_requeue_jobs} files a request and ${(m.limits || {}).requeue_per_day} in 24 hours. `
+          + "Meant for running files again after an update that fixes their fault. It does not depend on the permission to pause.")) : null,
       m.on ? kv([["Key created", `${when(m.created)}${m.created_by ? ` by ${m.created_by}` : ""}`], [m.expired ? "Ended" : "Ends", when(m.expires)], ["Last used", when(m.last_used)],
-        ["Requests in the last 24 hours", (m.used_24h || 0).toLocaleString()], ["Refused requests", (m.refused || 0).toLocaleString()]]) : null,
+        ["Requests in the last 24 hours", (m.used_24h || 0).toLocaleString()], ["Refused requests", (m.refused || 0).toLocaleString()],
+        ...(m.may_requeue || m.requeued_24h ? [["Files queued again in the last 24 hours", (m.requeued_24h || 0).toLocaleString()]] : [])]) : null,
       h("div", { class: "actions" },
         h("button", { type: "button", class: m.on ? "quiet" : "", id: "monitor-create", onclick: create }, m.on ? "Replace key" : "Create key"),
-        m.on ? h("button", { type: "button", class: "quiet", id: "monitor-off", onclick: off }, "Turn off") : null)));
-}
-
-// The date of converted files (vc/filedates.py), under Settings > Quality and files. New conversions get the original's date
-// plus one minute by themselves; files converted by earlier versions get it here, one file first, then the rest. Admin only.
-const FILE_DATE_WHY = { right: "had the date already", gone: "no longer there", changed: "changed since the app made them", busy: "waiting for a job or in work",
-  unknown: "without a date on record", failed: "refused by the file system", none: "no file left to set" };
-function fileDatesPanel() {
-  if (!can("admin")) return null;
-  const redraw = () => (state.view === "settings" ? redrawSettings() : render());
-  const load = () => api("/settings/file-dates").then((d) => { state.fileDates = d; redraw(); }).catch((e) => toast(e.message));
-  if (!state.fileDates) { load(); return null; }
-  const d = state.fileDates, last = d.last || {}, run = d.running;
-  const when = (ts) => (ts ? new Date(ts * 1000).toLocaleString([], { dateStyle: "medium", timeStyle: "short" }) : "unknown");
-  if (run) { clearTimeout(state.fileDatesTimer); state.fileDatesTimer = setTimeout(() => { if (state.view === "settings" && state.settingsPage === "quality") load(); else state.fileDates = null; }, 2000); }
-  const one = guard(async () => {
-    const got = await api("/settings/file-dates", "POST", {});
-    state.fileDates = got;
-    const done = got.done || {};
-    toast(done.state === "set" ? `Job ${done.job}: the date was set.` : done.state === "failed" ? `Job ${done.job}: the date could not be set (${done.error || "refused"}).` : "No converted file was found whose date can be set.");
-    redraw();
-  });
-  const all = guard(async () => {
-    if (!confirm(`Set the date on the other ${d.open.toLocaleString()} converted files?\n\nEach gets the date of its original plus one minute. Nothing else about a file is changed, and a file that is not exactly as the app left it is left alone. This cannot be undone by the app.`)) return;
-    state.fileDates = await api("/settings/file-dates", "POST", { everything: true }); redraw();
-  });
-  const left = (counts) => Object.entries(counts || {}).map(([k, n]) => `${n.toLocaleString()} ${FILE_DATE_WHY[k] || k}`).join(", ");
-  const tried = last.tried, ran = last.run;
-  return h("section", { class: "panel block", id: "file-dates-panel" },
-    h("h2", { class: "label", style: "margin:0" }, "Dates of converted files"),
-    h("div", { class: "monitorbody" },
-      h("p", { class: "msg", style: "margin:0" }, "A converted file gets the date of its original plus one minute: it keeps its place when a library is sorted by date, and a media server still sees that the file changed. "
-        + "Files converted by earlier versions carry the date of their conversion. They can be given the original's date here: one file first, so you can check it where you use it, then the rest."),
-      h("div", { id: "file-dates-facts" }, kv([["Converted files without a date on record", d.open.toLocaleString()],
-        ["Tried on", tried ? `Job ${tried.job}: now ${when(tried.to)}, was ${when(tried.from)}` : null],
-        ["Running", run ? `${run.seen.toLocaleString()} of ${run.total.toLocaleString()} looked at, ${run.set.toLocaleString()} set` : null],
-        ["Last run", ran && !run ? `${when(ran.finished)}: ${ran.set.toLocaleString()} of ${ran.total.toLocaleString()} set`
-          + (left(ran.left) ? `; left as they are: ${left(ran.left)}` : "") + (ran.stopped ? "; stopped before the end" : "") : null]])),
-      h("div", { class: "actions" },
-        h("button", { type: "button", class: tried ? "quiet" : "", id: "file-dates-one", disabled: !!run || !d.open, onclick: one }, tried ? "Try on another file" : "Try on one file"),
-        h("button", { type: "button", class: "quiet", id: "file-dates-all", disabled: !!run || !d.open || !tried,
-          title: tried ? null : "Try one file first", onclick: all }, `Set the date on the other ${d.open.toLocaleString()} files`))));
+        m.on ? h("button", { type: "button", class: "quiet", id: "monitor-off", onclick: off }, "Turn off") : null),
+      monitorSetup(m)));
 }
 
 function usersPanel() {
@@ -1960,6 +2050,7 @@ const SETTING_FIELDS = [
     ["audio_offer_pct", "Audio saving threshold (% of file)", "number", null, "Automatic applies the audio change at or above this saving. Copy mode only reports it in the job details."],
   ]],
   ["Schedule and appearance", [
+    ["pause_on_serious_error", "Pause the queue at a serious error", "checkbox", null, "A single failed file never pauses the queue: its original stays and the next file starts. The queue is paused when a file has failed and the app then finds something the next file would meet too: the output folder, the backup folder or the folder for temporary files is missing or cannot be written to; the graphics card's encoder, which worked when the app started, fails three test encodes in a row; or the last three files all failed for the same reason (files that were deleted while they waited do not count). Files in work go on, no new file starts, the Queue page says why, and the queue stands until someone presses Resume queue. Low space and a library folder that is not mounted are handled apart: the queue waits for those and goes on by itself."],
     ["schedule_enabled", "Only run between these times", "checkbox", null, "New files start only in these hours. A file in progress finishes."],
     ["schedule_start", "Start", "time", null, ""],
     ["schedule_end", "End", "time", null, ""],
@@ -2003,6 +2094,7 @@ const SHORT = {
   cpu_limit_pct: ["Share of the server's threads for video work. 100 means no limit."],
   concurrency: ["Searches run ahead of the one encode and one verification."],
   queue_order: ["Ranks the queue only: every file is still measured. A file you press Retry on runs next."],
+  pause_on_serious_error: ["Storage that is missing or not writable, an encoder that stopped working, or three files in a row failing alike. A single failed file never pauses."],
   vmaf_floor: ["Protects difficult scenes that an average would hide.", "VMAF floor (worst 1%)"],
   max_attempts: ["Retries after a whole file misses the target."],
   learned_start: ["Saves search time on files like ones already done.", "Start from similar earlier files"],
@@ -2030,6 +2122,7 @@ const SETTINGS_PAGES = [
     ["Quality", ["vmaf_target", "search_depth", "verify_subsample"]],
     ["Savings and audio", ["min_savings_pct", "audio_mode"]],
     ["Speed", ["cpu_limit_pct", "concurrency", "queue_order"]],
+    ["Safeguard", ["pause_on_serious_error"]],
     ["Schedule and appearance", ["schedule_enabled", "schedule_start", "schedule_end", "theme"]]] },
   { id: "quality", title: "Quality and files", groups: [
     ["Quality details", ["vmaf_floor", "max_attempts", "learned_start"]],
@@ -2431,7 +2524,6 @@ function viewSettings() {
   else if (page.id === "hardware") body = [group(page.groups[0]), locationsPanel(), group(page.groups[1])];
   else {
     body = page.groups.map(group);
-    if (page.id === "quality") body.push(fileDatesPanel());
     if (page.note) body.push(h("section", { class: "panel block" }, h("h2", { class: "label", style: "margin:0" }, page.note[0]), h("div", { class: "msg" }, page.note[1])));
   }
   return [
@@ -2564,21 +2656,33 @@ const HEALTH_LOOK = { healthy: ["Healthy", "var(--ok)"], repaired: ["Repaired", 
 // parts without bytes (health checks) are always counted in files. The figure in brackets beside each share follows
 // the page's switch: the part's size when the page counts by size, its files otherwise. `inBrackets` ("size" or
 // "files") says so for a ring that is always drawn by size (space saved by folder).
-function ringCard(title, parts, bySize, extra, inBrackets) {
+// A size to three figures ("33.7 TB", "102 GB"), for a column where every line must fit on one line. The exact size is in the line's tooltip.
+function bytes3(n) {
+  if (!n) return "0 B";
+  const units = ["B", "KB", "MB", "GB", "TB"];
+  let i = Math.min(units.length - 1, Math.floor(Math.log(Math.abs(n)) / Math.log(1024))), v = n / 1024 ** i;
+  if (Math.abs(v) >= 999.5 && i < units.length - 1) { v /= 1024; i += 1; }
+  return `${i === 0 || Math.abs(v) >= 99.5 ? v.toFixed(0) : Math.abs(v) >= 9.95 ? v.toFixed(1) : v.toFixed(2)} ${units[i]}`;
+}
+// One ring with its legend. The legend is one grid of four columns (colour, name, share, figure), so the figures of all
+// lines stand under each other and no line splits in two (the owner's pick: four wide panels per row). The figure is
+// the part's size to three figures when the page counts by size, and its exact number of files otherwise (`figureAs`
+// says which for a ring that is always drawn by size). A name that does not fit is cut, with the whole line as tooltip.
+function ringCard(title, parts, bySize, extra, figureAs) {
   const sized = bySize && parts.every((p) => p.bytes !== undefined);
-  const sizeInBrackets = (inBrackets ? inBrackets === "size" : sized) && parts.every((p) => p.bytes !== undefined);
-  const bracket = (p) => (sizeInBrackets ? bytes(p.bytes) : p.files.toLocaleString());
+  const inSize = (figureAs ? figureAs === "size" : sized) && parts.every((p) => p.bytes !== undefined);
+  const figure = (p) => (inSize ? bytes3(p.bytes) : p.files.toLocaleString());
   const value = (p) => (sized ? p.bytes : p.files);
   const total = parts.reduce((a, p) => a + value(p), 0), files = parts.reduce((a, p) => a + p.files, 0);
   const say = (p) => `${p.name}: ${p.files.toLocaleString()} file${p.files === 1 ? "" : "s"}${p.bytes !== undefined ? `, ${bytes(p.bytes)}` : ""}, ${share(value(p), total)}`;
   const big = sized ? bytes(total).split(" ") : [files.toLocaleString(), files === 1 ? "file" : "files"];
   return h("section", { class: "panel card" }, h("span", { class: "label" }, title),
-    h("div", { class: "cb" },
+    h("div", { class: "cb lined" },
       ring(title, parts.map((p) => ({ ...p, value: value(p) })), big, say),
-      h("div", { class: "legend" }, parts.filter((p) => p.files > 0 || parts.length <= 5).map((p) => {
-        const inside = [h("i", { style: `background:${p.color}` }), h("span", {}, p.name), h("span", { class: "mono" }, `${share(value(p), total)} (${bracket(p)})`)];
+      h("div", { class: "legend lg" }, parts.filter((p) => p.files > 0 || parts.length <= 5).map((p) => {
+        const inside = [h("i", { style: `background:${p.color}` }), h("span", { class: "nm" }, p.name), h("span", { class: "pc" }, share(value(p), total)), h("span", { class: "sz" }, figure(p))];
         // The legend row is the real control: a slice under 1% is hard to hit, and a slice cannot be reached by keyboard.
-        return p.open && p.files > 0 ? h("button", { type: "button", class: "lrow", title: `${say(p)}. Show these files.`, onclick: () => openFiles(p.open) }, inside) : h("div", { title: say(p) }, inside);
+        return p.open && p.files > 0 ? h("button", { type: "button", class: "lrow", title: `${say(p)}. Show these files.`, onclick: () => openFiles(p.open) }, inside) : h("div", { class: "lrow still", title: say(p) }, inside);
       }))),
     extra || null);
 }
@@ -3994,7 +4098,6 @@ function route() {
   if (state.view === "compare") state.compareId = Number(page) || 0;
   if (state.view === "settings") state.settingsPage = SETTINGS_ALIAS[page] || page || "common";   // each settings page has its own address, so a reload keeps it
   state.monitor = null;       // the monitoring card reads its figures anew when its page is opened
-  state.fileDates = null;     // so does the panel for the dates of converted files
   state.monitorKey = null;    // a key just made is shown once: it is gone from the page when the page is left
   state.jobs = []; state.jobsTotal = 0;
   if (state.view === "library") { state.libraryView = page === "watched" ? "watched" : "folders"; state.watches = null; }

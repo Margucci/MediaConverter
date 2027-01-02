@@ -67,8 +67,14 @@ step. One process. Port 7645. Everything the program keeps is under the data fol
    is run once more without the extra figures. Where the self-test allows, decoded frames stay on the
    GPU (`encoders.GPU_FRAMES`, `GPU_FRAME_FILTER`); if that encode fails it is run once more through
    memory and `detail.decode.encode_frames` says why.
-7. **Verify**, when the job's turn at verification comes: structure (duration, frame count, frame
-   rate, every track, attachments, chapters, flags) and whole-file VMAF. Frame count and rate are held
+7. **Verify**, when the job's turn at verification comes: structure (duration, start, frame count,
+   frame rate, every track, attachments, chapters, flags) and whole-file VMAF. "start" (0.22.0,
+   `pipeline.starts_late`) holds how long after its beginning the output shows its first picture against
+   the same wait in the source, with a tenth of a second allowed: the length check allows a thousandth
+   of the length and the frame times are counted from each file's first picture, so neither sees a file
+   that begins late as a whole. A source that stores sound before its beginning (a clip cut by copying:
+   `pipeline.stored_before_start`) gets `-copypriorss:a 0`, so a copied audio track is written without
+   it (`detail.before_start`). Frame count and rate are held
    against the frames the source decoded to during the encode; a header that disagrees is a warning,
    and a source labelled with one rate and averaging another (variable frame rate) is held to frame
    count and duration. When "frame times" alone fails and the source's own picture times step back at
@@ -180,8 +186,9 @@ the handles (`Manager.pause`, `resume`, `paused_ids`); the routes are `POST /api
 | `appbackup.py` | The app's own backup: the daily, manual, before-restore and before-update backups, the list, clean-up by age, "Export data" by part, the check of a backup file, restore by part at once or at the next start |
 | `about.py`, `redact.py` | About data; the plain settings file (its route stays, and its list of changes is what a restore of the settings part shows and applies); redaction of exports (the log is redacted file by file with a carried state) |
 | `log.py` | Log files limited by size and age, usage figure, purge |
-| `monitor.py` | Read-only monitoring for an outside program (0.21.0): the key (made, checked, ended), the two addresses' answers, how often they answer, and `Strict`, the filter every text of those answers passes |
-| `filedates.py` | The date of a converted file (0.21.0): the original's plus one minute, stamped on the finished file before it is moved into place, and the repair of files converted by earlier versions (one file, then the rest) |
+| `monitor.py` | Monitoring for an outside program (0.21.0): the key (made, checked, ended), the two reading addresses' answers, how often they answer, and `Strict`, the filter every text of those answers passes; since 0.22.0 the two permissions, the bodies of the two writing addresses and the day's count of requeued files |
+| `serious.py` | The queue's pause at a serious error (0.22.0): what counts as one, the pause with its reason, and the note the Queue page shows; also records a pause asked for with the monitoring key |
+| `filedates.py` | The date of a converted file (0.21.0): the original's plus one minute, stamped on the finished file before it is moved into place |
 | `tools.py` | Running ffmpeg and the other tools, with progress, cancellation and the stall guard; the encode-into-score pipe; a job's `Work` handle (CPU pinning, pause) |
 
 ## Two ffmpeg builds
@@ -210,6 +217,43 @@ location is open to every role.
 The side-by-side player's routes (`/api/compare/<job>/...`) need Operator whatever the method, because
 they start video work; that rule is the first line of `auth.required_role`. They take a job id and never
 a path.
+
+### What the monitoring key may change (0.22.0)
+
+Two addresses take POST and change one thing each (`monitor.WRITES`), decided in the same place as the
+reading ones. Each has a permission in the key's own note (`monitor.PERMISSIONS`: `may_pause`,
+`may_requeue`), off until an Admin switches it on (`PUT /api/settings/monitor-key/pause`, `.../requeue`)
+and kept when the key is replaced. With the right key and the permission off the answer is 403 with a
+code of its own; without the key it is the plain 401 as everywhere. A body must state its length, be
+under 2 KB and have exactly the expected shape; the gate reads it and the route only looks at it
+(`request.state.monitor_body`).
+
+- `POST /api/monitor/pause` `{"reason"}`: `serious.pause(db, "monitor", "remote", reason)`, the same
+  pause the page's button sets, with the reason kept as one plain line (`monitor.reason_text`). A second
+  request changes nothing. There is no address that resumes.
+- `POST /api/monitor/requeue` `{"jobs", "reason"}`: each number goes through `api.run_again(job,
+  by_agent=True)`, the function behind the Retry button, so the same refusals hold (not finished, a
+  conversion that took its original's place, source gone). The answer is `requeued`, `refused` (number
+  and a fixed word) and `left_today`. `monitor.requeue_room` and `note_requeued` hold 100 files in 24
+  hours; the times are in the key's note and pass to a replacing key.
+
+The state (`GET /api/monitor`) carries `may_pause`, `may_requeue`, `requeue_left` and, while a pause
+stands, `queue.paused_by` without the reason's text. The card's directions and the text for an agent
+(`monitorSetup`, `agentText` in `web/app.js`) are built from the card's state and `limits`, so they
+cannot drift from the code, and never hold the key.
+
+### The pause at a serious error (0.22.0)
+
+`serious.after(db, job_id, wait)` runs in the worker once a job has ended as failed and has left the
+running lists (`Manager._run_job`). With the setting `pause_on_serious_error` on and the queue running
+it looks, in this order, for: storage the file must be written to that is missing or not writable
+(`storage_problem`: the backup folder and the file's own folder in replace mode, else the output
+folder, and the temp folder), an encoder that no longer works (`encoder_problem`: a GPU encoder is
+tested again up to three times, 15 seconds apart; a CPU-only setup tests nothing), and the last three
+ended files all failed for one reason (`repeated`; files that were deleted or changed while they waited
+and Test bench runs do not count, and the count starts anew when the queue is resumed). The first one
+found pauses the queue (`serious.pause`) with a sentence for the Queue page (`/api/status` `pause`,
+`pauseNotice`). Nothing ends the pause but a person.
 
 ### Read-only monitoring (0.21.0)
 
@@ -396,16 +440,10 @@ conversions in both output modes, the video copy and a health repair; `detail.fi
 The minute is the owner's idea: the file keeps its place in a library sorted by date, and a media server
 still sees that it changed.
 
-Files converted by earlier versions carry the date of their conversion. `filedates.look` decides for
-one finished conversion whether it can be given its original's date: the file must still be exactly the
-one the app recorded (`Database.ledger_seen` with its size and date, outcome "converted") and not in the
-queue. `filedates.set_one` then sets the date and moves the record and the catalog row with it
-(`Database.file_redated`), so the app does not take its own file for a changed one. A file converted
-twice takes the first original's date (`Database.conversion_into`). `GET/POST /api/settings/file-dates`
-serve the panel under Settings > Quality and files: "Try on one file" first, then "Set the date on the
-other N files" (a thread, `filedates.run`). Nothing of this starts by itself. The original's date comes
-from the job's `source_mtime`, so clearing History before the repair loses it; the page says so where it
-asks before clearing.
+Files converted before 0.21.0 carry the date of their conversion. Version 0.21.0 alone held a repair for
+them (a panel under Settings > Quality and files, one file first and then the rest), which took the
+original's date from the job's record. It ran on the owner's server and was removed in the next version
+at the owner's word; the tag `v0.21.0` holds its code and its tests.
 
 ## Colour measurement (0.21.0)
 

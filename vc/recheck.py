@@ -66,7 +66,7 @@ def run(db) -> dict:
         except OSError:
             continue   # moved or deleted since: nothing to check again
         db.forget_last_outcome(job["path"], job["status"])   # Statistics must not go on counting a verdict that was wrong
-        db.update_job(job["id"], status="queued", place=None, front=None, start_now=0, progress=0, message="", detail={}, output_size=0, output_path="",
+        db.update_job(job["id"], status="queued", place=None, front=None, again="app", start_now=0, progress=0, message="", detail={}, output_size=0, output_path="",
                       source_size=st.st_size, source_mtime=st.st_mtime, started=None, finished=None)
         db.ledger_forget(job["path"])
         db.resolve_job_issues(job["id"])
@@ -98,7 +98,7 @@ def _full_range_again(db, job: dict, busy: set) -> bool:
         return False   # unreadable now: nothing to gain from another run
     if info.converted_by or not full_range_8bit(info):
         return False
-    if not db.retry_job(job["id"], st.st_size, st.st_mtime):   # next in line, in the order found; starts nothing while the queue is paused
+    if not db.retry_job(job["id"], st.st_size, st.st_mtime, by_app=True):   # next in line, in the order found; starts nothing while the queue is paused
         return False
     db.clear_issues_of(path)
     busy.add(path)

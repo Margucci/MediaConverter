@@ -83,8 +83,10 @@ def test_by_size_the_reasons_panel_is_drawn_from_the_sizes():
 def test_by_size_the_brackets_of_every_ring_hold_the_size():
     """What it tests: a ring's legend puts the part's size in the brackets when the page counts by size and the file count otherwise."""
     card = part("function ringCard(", "function barCard(")
-    assert "const bracket = (p) => (sizeInBrackets ? bytes(p.bytes) : p.files.toLocaleString());" in card
-    assert "`${share(value(p), total)} (${bracket(p)})`" in card
-    assert '(inBrackets ? inBrackets === "size" : sized) && parts.every((p) => p.bytes !== undefined)' in card, "a ring without sizes keeps the file count"
+    # Since 0.22.0 the figure stands in a column of its own beside the share, not in brackets, and a size has three figures
+    # so that no line splits (the owner's pick); it still follows the switch, which is what this test holds.
+    assert "const figure = (p) => (inSize ? bytes3(p.bytes) : p.files.toLocaleString());" in card
+    assert 'h("span", { class: "pc" }, share(value(p), total)), h("span", { class: "sz" }, figure(p))' in card
+    assert '(figureAs ? figureAs === "size" : sized) && parts.every((p) => p.bytes !== undefined)' in card, "a ring without sizes keeps the file count"
     # "Space saved by folder" is always drawn by saved size; its brackets follow the switch like the others.
     assert 'bySize ? "size" : "files"' in PAGE[PAGE.index('ringCard("Space saved by folder"'):][:900]

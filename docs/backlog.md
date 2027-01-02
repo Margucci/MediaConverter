@@ -7,7 +7,14 @@ item here when it ships. Nothing is built until the owner says so (see AGENTS.md
 
 New requests go here with the date; nothing is built until the owner says so.
 
-Everything listed here until 2027-01-02 shipped in 0.21.0. Nothing is queued.
+Everything listed here until 2027-01-02 shipped in 0.21.0 and 0.22.0. Nothing is queued.
+
+Known and left as it is in 0.22.0:
+- A trimmed MP4 or MOV that also stores a subtitle before its beginning fails the check "start" after
+  its encode, and the original is kept. Dropping the subtitle could lose a line that is still on screen
+  when the file begins; finding such a file before the encode would save the encode.
+- The repair of a damaged file by remuxing (`health.remux_args`) copies every packet, also the pictures
+  and the sound a trimmed clip hides. No such file has been seen.
 
 Noted, not approved:
 - Taking the slope for the next setting of the further samples from their own rounds once there are two
@@ -16,6 +23,14 @@ Noted, not approved:
 
 ## Next data to collect
 
+From 0.22.0, on the owner's server:
+- Trimmed clips: the line "store up to N s of sound before what the file presents" in the log, that
+  such a file's check "start" passes, and that no other file fails "start" (a failure there that is not
+  a trimmed clip is a fault of the check: the row's text holds both waits). Not yet run with NVENC.
+- The pause at a serious error: every "Queue paused by the app" line, and whether its reason was one
+  the owner would have paused for. "Three in a row" has no data behind it yet.
+- The monitoring key's two permissions: each use is one log line beginning "Remote monitoring:".
+
 From 0.21.0, on the owner's server:
 - Full-range 8-bit video: the difference between a file's samples and its whole-file score should be
   near zero for "yuvj420p" sources now (it was up to 1.8 points, in one direction). The one-time pass
@@ -23,7 +38,7 @@ From 0.21.0, on the owner's server:
   convert. None of this has run with NVENC or with frames decoded on the graphics card.
 - The colour figures of every conversion (`detail.colour`: the two colour planes and the lowest 1% of
   pictures, in dB). A limit is to be set from these, and only then may a file fail on its colours.
-- File dates: whether the media server notices a repaired file and a new conversion, and that `utime`
+- File dates: whether the media server notices a new conversion's date, and that `utime`
   works on the datasets (`detail.file_date`; "File dates: ..." in the log).
 - The Statistics page: "slow answer" lines for it should be gone.
 - The weekly ffmpeg check's first run on GitHub, and what its issue looks like.

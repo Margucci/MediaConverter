@@ -315,6 +315,35 @@ Decided after a run in which the encoder was idle for a third of the time while 
   converted file stands in the original's place.
 - The button that leaves the player says "Go back" wherever the player was opened from (0.21.0, the
   owner's report: it said "Back to History" after the details had been opened on the Queue page).
+- A file that was added to the queue as a retry says so on its line (0.22.0, the owner's request). The
+  developer's choices, open to change: the tag stands before the file's name, reads "Retry" for a press,
+  "App retry" for the app's own requeue and "Agent retry" for the monitoring key's, and is not shown in
+  History.
+- The app can pause the queue at a serious error (0.22.0, the owner's request; on by default, which was
+  proposed to the owner and not objected to). Serious, as proposed to the owner: the graphics card can
+  no longer encode, storage is missing or not writable, several files in a row fail for the same
+  reason. A single failed file does not pause. The developer's choices, open to change: "several" is
+  three; files deleted or changed while they waited and Test bench runs do not count; the count starts
+  anew when the queue is resumed; the pause never ends by itself.
+- The monitoring agent may pause the queue by its own judgement (0.22.0, the owner's decision): a
+  permission of its own, off by default, pause only, never resume, and independent of the app's own
+  pause in both directions (the owner's clarification). It sends a short reason, which the Queue page
+  and the log show.
+- The monitoring agent may queue files again (0.22.0, the owner's request: an option, off by default,
+  so that the agent can run files again after an update is installed). Built as a third switch that
+  needs neither of the others. The developer's choices, open to change: job numbers only and exactly
+  what the Retry button does and refuses, so a finished conversion is never converted again (the owner
+  does not want a conversion of a conversion); a reason is required; at most 20 numbers a request and
+  100 files in 24 hours.
+- The Remote monitoring card carries step-by-step directions for somebody else to set it up (0.22.0,
+  the owner's request): with and without a Cloudflare tunnel, and for any AI agent to connect.
+- On the Statistics page every entry of a ring panel stands on one line (0.22.0, the owner's report
+  that entries split over two lines look untidy, and the owner's pick of four drawn layouts: four wide
+  panels to a row on both of the owner's window sizes, sizes rounded, the exact size on hover).
+- The panel for the dates of earlier conversions was removed once the owner had run it (0.22.0).
+- A conversion must begin where its source does (0.22.0, found on a trimmed clip of the owner's that
+  failed for its length, and on a long one that passed): sound hidden before a clip's beginning is not
+  copied, and a late first picture fails the verification whatever the file's length.
 - In Statistics a file the app has not analyzed is "Unanalyzed", and one it kept is "Kept" (0.21.0,
   the owner's wording).
 - The Statistics page must not take seconds to open (0.21.0, approved; the cause was the whole library
@@ -374,8 +403,8 @@ Decided after a run in which the encoder was idle for a third of the time while 
 
 - A converted file gets the date of its original plus one minute (0.21.0). Keeping the original's date
   was proposed; the minute is the owner's idea, so that a media server notices the changed file. Files
-  converted earlier can be given that date afterwards. The owner tries it on one file first: the repair
-  never starts by itself, and the page offers the rest only after one file was tried.
+  converted earlier could be given that date afterwards in 0.21.0, one file first and the rest after a
+  look at it. Once that repair had run, the owner had its panel removed in the next version.
 - The colours of a conversion are checked as well as its brightness (0.21.0, approved after the owner
   asked what it adds to the processing time: about 3% of the scoring). For now the result is recorded
   and shown only; a limit, and with it a failed file, comes after real results.

@@ -21,7 +21,7 @@ from .log import log
 from .redact import quote
 from .probe import RGB_LABEL, TAG_MARKER, MediaInfo, disposition_args, probe, stores_rgb, unlabelled_wide_colour, use_picture_colours
 from .quality import whole
-from .tools import (FFPROBE, Cancelled, ErrorLines, Stalled, ToolError, Work, encoding, named_reason, out_of_video_memory, run, run_ffmpeg,
+from .tools import (FFMPEG, FFPROBE, Cancelled, ErrorLines, Stalled, ToolError, Work, encoding, named_reason, out_of_video_memory, run, run_ffmpeg,
                     working)
 
 CODEC_NAMES = {"hevc": "hevc", "av1": "av1"}
@@ -302,6 +302,92 @@ def outside_presentation(path: str, v_index: int, expect: int | None) -> list[in
     return [i for i, flag in enumerate(flags) if "D" in flag]
 
 
+# A track may begin this much before the file does and be left as it is: what a sound encoder stores ahead of its
+# first sample (up to 0.1 s at the sample rates seen) is no sound from before a cut. The same figure is the
+# most the output's first picture may come later than the source's (the check "start").
+BEFORE_START = 0.1
+
+
+def stored_before_start(path: str) -> dict[int, float] | None:
+    """How many seconds each stream of an MP4 or MOV stores before what the file presents, by stream number.
+
+    A clip trimmed by copying keeps the sound from the keyframe before the cut, and its edit list starts
+    every track later (see outside_presentation for the pictures). A decoder drops what the file marks
+    "discard", so an encoded track begins where the file does. A copied track takes the marked packets
+    along, and Matroska has no edit list: the output then begins with sound the source never plays and
+    shows its first picture that much later. Only the beginning is read: a track's hidden packets are its
+    first ones. Streams that store nothing before the start are left out. None when the packets cannot be listed.
+    """
+    try:
+        out = run([FFPROBE, "-v", "error", "-read_intervals", "%+5", "-show_entries", "packet=stream_index,pts_time,flags",
+                   "-of", "csv=p=0", path], timeout=300).stdout
+    except (ToolError, subprocess.TimeoutExpired, OSError):
+        return None
+    found: dict[int, float] = {}
+    for line in out.splitlines():
+        parts = line.split(",")
+        try:
+            stream, at = int(parts[0]), float(parts[1])
+        except (ValueError, IndexError):
+            continue
+        if at < 0 and "D" in parts[2]:
+            found[stream] = max(found.get(stream, 0.0), -at)
+    return found
+
+
+def first_shown(path: str, v_index: int) -> float | None:
+    """The time of the first picture a decoder shows, in the file's own seconds. None when that cannot be found.
+
+    A stream's stated start is its first packet's time. A recording that begins between two keyframes
+    stores packets there that no decoder can turn into pictures, so its first picture comes later than
+    the stream says. Decoding stops at the first picture. The times are the file's own (-copyts): left to
+    itself ffmpeg counts from the start of the streams it reads, which for a recording is the video's own.
+    """
+    try:
+        out = run([FFMPEG, "-hide_banner", "-nostdin", "-v", "error", "-copyts", "-i", path, "-map", f"0:{v_index}", "-frames:v", "1",
+                   "-vf", "scale=16:16", "-fps_mode", "passthrough", "-enc_time_base:v", "demux", "-f", "framecrc", "-"], timeout=600).stdout
+    except (ToolError, subprocess.TimeoutExpired, OSError):
+        return None
+    base = 0.0
+    for line in out.splitlines():
+        if line.startswith("#tb"):
+            try:
+                num, _, den = line.split(":", 1)[1].strip().partition("/")
+                base = int(num) / int(den)
+            except (ValueError, IndexError, ZeroDivisionError):
+                return None
+        elif line and not line.startswith("#"):
+            try:
+                return int(line.split(",")[2]) * base if base > 0 else None
+            except (ValueError, IndexError):
+                return None
+    return None
+
+
+def starts_late(info: MediaInfo, out: MediaInfo) -> tuple[bool, str] | None:
+    """The check "start": the output shows its first picture as soon after its beginning as the source does.
+
+    The length of a long film can hide a second of sound carried in from before a cut (the check "duration"
+    allows a thousandth of the length), and the frame times are counted from each file's first picture, so
+    neither sees a whole file that begins late. Returns (passed, the row's text), or None when one of the
+    two files does not state when it begins.
+    """
+    if info.v_start is None or out.v_start is None:
+        return None
+    wait = lambda m: max(0.0, m.v_start - (m.v_start if m.start is None else m.start))
+    shown, was = wait(out), wait(info)
+    if shown - was > BEFORE_START:
+        # the source's first packets may hold nothing a decoder can show: then its first picture comes later than stated
+        decoded = first_shown(info.path, info.v_index)
+        if decoded is not None and info.start is not None:
+            was = max(was, decoded - info.start)
+    late = shown - was
+    said = f"the first picture {shown:.2f}s after the file begins, {was:.2f}s in the source"
+    if late > BEFORE_START:
+        return False, f"{said}: {late:.2f}s late. Something stored before the source's beginning was carried into the output"
+    return True, said
+
+
 def backward_steps(path: str, v_index: int) -> list[float] | None:
     """Where the source's own picture times step back at a keyframe, in seconds from its first picture. None when unreadable.
 
@@ -518,6 +604,7 @@ def source_facts(info: MediaInfo) -> dict:
 class Pipeline:
     _unmeasured: tuple | list = ()   # encoder configurations a search gave up for lack of video memory; none before a search
     _retime = False   # True for the encode after equal picture times in the source misled the decoder
+    _prior: tuple | list = ()   # output options that leave out sound the source stores before its beginning (see _sound_before_start)
 
     def __init__(self, db, job: dict, settings: dict, cancel, stages=None):
         self.db = db
@@ -826,6 +913,7 @@ class Pipeline:
             self.detail["colour_labels"] = {name: {"header": header, "pictures": pictures} for name, (header, pictures) in relabelled.items()}
             log.info("Job %d: the header and the pictures state different colour labels (%s); the encode asks for the pictures', so nothing is converted",
                      self.job["id"], ", ".join(f"{name}: header {header}, pictures {pictures}" for name, (header, pictures) in relabelled.items()))
+        self._prior = self._sound_before_start(info)
         # decoding on the GPU is decided by its self-test alone (the switch was removed in 0.14.0)
         tested = hardware.gpu_decode()
         info.gpu_decode, info.gpu_measure = tested["available"], tested["measure"]
@@ -1813,13 +1901,38 @@ class Pipeline:
         if failed:
             self._restore_audio(info, {a["position"] for a in failed}, len(plan))
 
+    def _sound_before_start(self, info: MediaInfo) -> list[str]:
+        """The output options for a source that stores sound before what it presents: a copied track is written without it.
+
+        Only for a file that hides more than a sound encoder's own lead-in (BEFORE_START), so every other
+        file is written as before: the option also takes the lead-in packet away. It names audio alone.
+        The video is encoded from what the decoder shows, and a subtitle that begins before the file does
+        may still be on screen when it begins, so it is not dropped: the check "start" then decides.
+        """
+        if not any(name in info.container for name in ("mov", "mp4")):
+            return []
+        stored = stored_before_start(info.path)
+        if stored is None:
+            log.warning("Job %d: the first packets of %s could not be listed, so it is not known whether it stores sound before "
+                        "what it presents; the check \"start\" of the verification decides", self.job["id"], quote(info.path))
+            return []
+        tracks = {a.index for a in info.audio}
+        sound = {index: seconds for index, seconds in stored.items() if index in tracks and seconds > BEFORE_START}
+        if not sound:
+            return []
+        self.detail["before_start"] = {"seconds": round(max(sound.values()), 3), "tracks": len(sound)}
+        log.info("Job %d: %d audio track(s) store up to %.2f s of sound before what the file presents (its edit list leaves it out: "
+                 "a clip cut by copying). A copied track is written without it, so the output begins where the source does",
+                 self.job["id"], len(sound), max(sound.values()))
+        return ["-copypriorss:a", "0"]
+
     def _restore_audio(self, info: MediaInfo, positions: set[int], tracks: int) -> None:
         """Rebuild the output with the source's own audio in the given track positions. Nothing is re-encoded."""
         fixed = self.temp_out + ".audio"
         cmd = ["-i", self.temp_out, "-i", info.path, "-map", "0:v:0"]
         for pos in range(tracks):
             cmd += ["-map", f"1:{info.audio[pos].index}" if pos in positions else f"0:a:{pos}"]
-        cmd += ["-map", "0:s?", "-map", "0:t?", "-map_metadata", "0", "-map_chapters", "0", "-c", "copy", *disposition_args(info),
+        cmd += ["-map", "0:s?", "-map", "0:t?", "-map_metadata", "0", "-map_chapters", "0", "-c", "copy", *self._prior, *disposition_args(info),
                 "-max_muxing_queue_size", "4096", "-default_mode", "passthrough", "-f", "matroska", fixed]
         try:
             run_ffmpeg(cmd, cancel=self.cancel)
@@ -1932,6 +2045,9 @@ class Pipeline:
         out = probe(self.temp_out)
         tol = max(0.5, info.duration * 0.001)
         check("duration", abs(out.duration - info.duration) <= tol, f"{out.duration:.2f}s vs {info.duration:.2f}s")
+        late = starts_late(info, out)
+        if late:
+            check("start", *late)
         check("video codec", out.codec == CODEC_NAMES[s["codec"]], out.codec)
         # an encode of an odd-sized picture is the source without its last column or row, and nothing else
         check("resolution", (out.width, out.height) == even_size(info),
@@ -2167,7 +2283,7 @@ class Pipeline:
                              for a in plan if a["action"] != "copy" and a.get("packets")}
         cmd = ["-i", info.path, "-map", f"0:{info.v_index}", "-map", "0:a?", "-map", "0:s?", "-map", "0:t?",
                *[x for spec_ in info.excluded for x in ("-map", "-" + spec_)],
-               "-map_metadata", "0", "-map_chapters", "0", "-ignore_unknown", "-c:v", "copy", *audio.ffmpeg_args(plan), "-c:s", "copy"]
+               "-map_metadata", "0", "-map_chapters", "0", "-ignore_unknown", *self._prior, "-c:v", "copy", *audio.ffmpeg_args(plan), "-c:s", "copy"]
         for pos, sub in enumerate(info.subtitles):
             if sub["codec"] == "mov_text":
                 cmd += [f"-c:s:{pos}", "srt"]
@@ -2210,6 +2326,9 @@ class Pipeline:
             out = probe(self.temp_out)
             tol = max(0.5, info.duration * 0.001)
             check("duration", abs(out.duration - info.duration) <= tol, f"{out.duration:.2f}s vs {info.duration:.2f}s")
+            late = starts_late(info, out)
+            if late:
+                check("start", *late)
             check("video codec", (out.codec, out.pix_fmt) == (info.codec, info.pix_fmt), f"{out.codec} {out.pix_fmt}, copied")
             check("resolution", (out.width, out.height) == (info.width, info.height), f"{out.width}x{out.height}")
             if info.display_matrix or out.display_matrix:
@@ -2368,7 +2487,7 @@ class Pipeline:
             # RETIME only on the encode after one whose frame times failed on equal picture times in the source (see equal_times)
             cmd = [*va.pre_input, *(RETIME if self._retime else []), "-i", info.path, "-map", f"0:{info.v_index}", "-map", "0:a?", "-map", "0:s?", "-map", "0:t?",
                    *[x for spec_ in info.excluded for x in ("-map", "-" + spec_)],  # tracks left out on the owner's choice
-                   "-map_metadata", "0", "-map_chapters", "0", "-ignore_unknown"]
+                   "-map_metadata", "0", "-map_chapters", "0", "-ignore_unknown", *self._prior]
             if va.filters:
                 cmd += ["-vf", ",".join(va.filters)]
             # passthrough hands the encoder every picture with its own time. demux keeps those times in the source's

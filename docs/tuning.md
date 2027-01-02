@@ -292,6 +292,23 @@ The first two whole conversions, on 0.1.0:
    38 attachments: the first full encode failed the 1% floor, the retry two steps higher passed at
    79% smaller (VMAF 97.2, 1% low 92.15) with every structural check passing.
 
+## The start of a conversion (0.22.0)
+
+`pipeline.BEFORE_START` is 0.1 s, used twice: a source's copied audio loses what it stores before the
+file's beginning only when more than that is hidden, and the check "start" fails an output whose first
+picture comes more than that later than the source's. It is not measured on the owner's library. It
+rests on two things: the sound an AAC encoder stores ahead of its first sample is 21 to 48 ms at the
+usual sample rates, which must stay untouched, and the two clips of the owner's that showed the fault
+hid several tenths of a second and more. A clip that hides less than 0.1 s keeps it and begins that
+much late, which is what every MP4 with AAC sound has always done by its lead-in. Revisit the figure if
+a file fails "start" by a small margin, or if low-sample-rate sound (whose lead-in is longer) turns up.
+
+## The pause at a serious error (0.22.0)
+
+`serious.IN_A_ROW` is 3, and a GPU encoder is tested `GPU_TRIES` 3 times `GPU_WAIT` 15 s apart before
+the queue is paused for it. None of the three is measured: they are first values, to be set from the
+log lines "Queue paused by the app" on a real queue.
+
 ## Full-range 8-bit video (0.21.0)
 
 | Value | Where | Basis |

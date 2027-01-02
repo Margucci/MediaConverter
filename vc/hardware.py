@@ -35,6 +35,11 @@ def _test(encoder: str) -> tuple[bool, str]:
         return False, str(exc)
 
 
+def test_encoder(encoder: str) -> tuple[bool, str]:
+    """One test encode now, whatever `detect` found at the start: (whether it worked, the encoder's last line)."""
+    return _test(encoder)
+
+
 def detect(force: bool = False) -> dict[str, dict]:
     """Return {encoder: {available, error, codec, vendor, label}} by running a test encode."""
     global _cache

@@ -64,6 +64,10 @@ class MediaInfo:
     v_index: int = -1
     codec: str = ""
     profile: str = ""
+    # When the file's first picture, sound or subtitle begins and when its video does, in the file's own seconds
+    # (None: not stated). Only their difference says anything: how long after its beginning the file shows a picture.
+    start: float | None = None
+    v_start: float | None = None
     width: int = 0                       # as shown: a picture stored on its side has these two swapped (see turn)
     height: int = 0
     # The stream's display matrix: how a player must turn the stored picture. ffmpeg applies it by itself
@@ -122,6 +126,13 @@ def _int(value, default=0) -> int:
         return int(float(value))
     except (TypeError, ValueError):
         return default
+
+
+def _seconds(value) -> float | None:
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
 
 
 def _rate(value: str) -> float:
@@ -189,10 +200,14 @@ def probe(path: str) -> MediaInfo:
         converted_by=_tag(fmt.get("tags", {}), TAG_MARKER),
     )
     known_audio_bits = 0
+    starts = []
     for s in data.get("streams", []):
         kind = s.get("codec_type")
         tags = s.get("tags", {})
         disp = s.get("disposition", {})
+        begins = _seconds(s.get("start_time"))
+        if begins is not None and kind in ("video", "audio", "subtitle") and not disp.get("attached_pic"):
+            starts.append(begins)   # the container's own figure leaves subtitles out, and a subtitle can be a file's first entry
         if kind == "video":
             if disp.get("attached_pic") or s.get("codec_name") in ("mjpeg", "png", "bmp"):
                 info.other_video += 1
@@ -202,6 +217,7 @@ def probe(path: str) -> MediaInfo:
                 continue
             info.v_index = s["index"]
             info.codec = s.get("codec_name", "")
+            info.v_start = _seconds(s.get("start_time"))
             info.profile = s.get("profile", "")
             info.width, info.height = _int(s.get("width")), _int(s.get("height"))
             info.stored_width, info.stored_height = info.width, info.height
@@ -282,6 +298,7 @@ def probe(path: str) -> MediaInfo:
             info.hdr = "hdr10"
     if info.color_transfer == "smpte2084":
         _inspect_first_frame(info)
+    info.start = min(starts) if starts else None
     return info
 
 

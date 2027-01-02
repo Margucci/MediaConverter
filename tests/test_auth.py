@@ -74,8 +74,8 @@ def test_the_default_account_must_choose_a_name_and_password_first(fresh):
         if (method, path) in auth.OPEN | auth.OWN:
             continue
         res = c.request(method, path, json={})
-        if path in monitor.PATHS:
-            # The two read-only monitoring addresses (0.21.0) answer to their key alone: a session, this one too, gets the plain 401.
+        if path in monitor.PATHS or path in monitor.WRITES:
+            # The monitoring addresses (0.21.0, and the two that change something since 0.22.0) answer to their key alone: a session, this one too, gets the plain 401.
             assert res.status_code == 401 and res.json()["code"] == "signed_out", (method, path)
             continue
         assert res.status_code == 403 and res.json()["code"] == "password_change_required", (method, path)
@@ -156,6 +156,10 @@ def test_roles_limit_what_each_user_can_do(client):
         if method == "GET" or (method, path) in auth.OPEN | auth.OWN:
             continue
         res = viewer.request(method, path, json={})
+        if path in monitor.WRITES:
+            # The two addresses that change something for the monitoring key (0.22.0) know no session: a Viewer gets the plain 401 there.
+            assert res.status_code == 401 and res.json()["code"] == "signed_out", (method, path, res.status_code)
+            continue
         assert res.status_code == 403 and res.json()["code"] == "forbidden", (method, path, res.status_code)
     # The side-by-side player starts video work, so a viewer is refused on its reading routes as well.
     for route in ("start", "stream", "still"):

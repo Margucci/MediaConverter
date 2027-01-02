@@ -282,12 +282,11 @@ class Accounts:
     it stands as a word; any name is replaced where a line is known to name an account (after "by", as the
     one acting on a file, on the lines about signing in and about the accounts). A name read on such a line
     is remembered for the lines that follow, so an account that is gone since is covered too.
-    `numbers`: False treats a number after "by" like any other word ("raised by 2" loses its number); True
-    keeps it, for an export that is read for its figures.
+    A number after "by" stays ("missed the mean by 0.42"): the exports and the monitoring are read for
+    their figures. A number that is an account's name goes like any other name.
     """
 
-    def __init__(self, names: list[str] | None = None, numbers: bool = True):
-        self.numbers = numbers
+    def __init__(self, names: list[str] | None = None):
         self._all: set[str] = set()
         self._names = None
         self.learn(names or [])
@@ -307,7 +306,7 @@ class Accounts:
             return match.group(0)
         if word in self._all:
             return f"{match.group(1)} {USER}{tail}"
-        if word.lower() in BY_WORDS or (self.numbers and NUMBER.match(word)):
+        if word.lower() in BY_WORDS or NUMBER.match(word):
             return match.group(0)
         return f"{match.group(1)} {USER}{tail}"
 

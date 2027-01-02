@@ -59,12 +59,12 @@ def test_a_failed_a_kept_and_an_output_folder_conversion_can_still_be_retried(cl
 
 
 def test_remove_and_the_two_clear_buttons_ask_first():
-    """What it tests: the row's Remove, "Clear history" and "Clear waiting" each call a question and send their request only after a yes; each question says that no video file is touched, and the two that delete History entries name the original's date."""
+    """What it tests: the row's Remove, "Clear history" and "Clear waiting" each call a question and send their request only after a yes; each question says that no video file is touched; none names the date repair, which 0.21.0 alone had."""
     asks = {name: re.search(rf"const {name} = \([^)]*\) => confirm\(`(.*?)`\);", PAGE, re.S) for name in ("confirmRemove", "confirmClearHistory", "confirmClearWaiting")}
     assert all(asks.values()), [name for name, found in asks.items() if not found]
     for name, found in asks.items():
         assert "No video file is touched" in found.group(1), name
-    assert "original's date" in asks["confirmRemove"].group(1) and "original's date" in asks["confirmClearHistory"].group(1)
+    assert all("date" not in found.group(1) for found in asks.values())
     assert "cannot be undone" in asks["confirmClearHistory"].group(1) and "Files in work go on" in asks["confirmClearWaiting"].group(1)
     assert 'if (!confirmRemove(job)) return null; return api(`/jobs/${job.id}`, "DELETE").then(refresh);' in PAGE
     assert '(confirmClearHistory() ? api("/jobs/clear?which=history", "POST").then(refresh) : null)' in PAGE
