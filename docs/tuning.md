@@ -292,6 +292,31 @@ The first two whole conversions, on 0.1.0:
    38 attachments: the first full encode failed the 1% floor, the retry two steps higher passed at
    79% smaller (VMAF 97.2, 1% low 92.15) with every structural check passing.
 
+## Full-range 8-bit video (0.21.0)
+
+| Value | Where | Basis |
+|---|---|---|
+| The reference and the encode of an 8-bit 4:2:0 source with full-range levels are both brought to 10 bits from one limited-range labelled 8-bit picture | `encoders.full_range_8bit`, `as_limited`, `ten_bit`; `quality.vmaf_frames`, `_trial_combined` | ffmpeg's scaler takes such a picture from 8 to 10 bits by a factor of 4 on one path and about 4.014 on another. Which path a chain takes depends on the layout the frames arrive in, so the encoder and the reference of a score could get slightly different pictures, and in opposite directions for the samples and the whole file. On the owner's results the whole-file score of such sources stood about 1.4 to 1.8 points above the samples, while the median over all sources was 0.00. Reproduced with a CPU encoder: the samples read under and the whole file over the one value both give after the change, with identical encoded bytes |
+| Such a file's frames are not kept on the GPU and not selected there | `encoders.frames_on_gpu`, `pipeline` | The chain needs its format steps in memory. *Provisional:* nothing of this has run with NVENC or a GPU decoder |
+| Files kept while the score was out by this are queued again once | `recheck.full_range` | A search that read about a point and a half too low can have kept a file that converts. Never a file the app converted |
+
+## Colour measurement (0.21.0)
+
+VMAF reads brightness only: a generated clip with a clear tint scored the same to a few hundredths as
+the right one. Since 0.21.0 the whole-file score also measures the two colour planes (PSNR, through
+libvmaf's own feature in the same run; about 3% more scoring time on a short clip, and a colour-difference
+feature was far slower). A right encode of a generated clip read about 44 dB on both planes, the tinted
+one about 16. **No limit is set:** the figures are recorded (`detail.colour`, mean and lowest 1% of
+pictures per plane) and shown. Set the limit from the figures of real conversions, then let it fail a
+file, with the owner's word.
+
+## Statistics figures (0.21.0)
+
+| Value | Where | Basis |
+|---|---|---|
+| A reading of the library is handed out for 60 seconds and then renewed beside the pages, never inside a request | `catalog.CACHE_SECONDS`, `shared`, `_renew`, `renew_now` | Until 0.20.0 the first request after 60 seconds, and the first after every finished file, read the whole library itself. On a made-up library of 30,000 files with a record of the same size that took 0.6 to 0.8 seconds each time (the owner's log showed about 2 seconds), and every other request waited for it. Now that request takes under 10 ms, and the renewal about a third of a second in its own thread |
+| The library is read 2,000 rows at a time | `db.READ_ROWS` | One statement over the whole table holds the database connection for its whole length; in pieces a small request beside it waited under 50 ms. The rows no longer carry the stored header facts, which the figures never used and which were half of the reading time |
+
 ## Library scan and log export
 
 - The library is scanned every hour (`catalog.SCAN_EVERY`; daily up to 0.14.0). Basis: on the owner's

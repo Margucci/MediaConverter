@@ -7,19 +7,7 @@ item here when it ships. Nothing is built until the owner says so (see AGENTS.md
 
 New requests go here with the date; nothing is built until the owner says so.
 
-Everything listed here until 2027-01-01 shipped in 0.20.0. Queued since:
-
-- **Marked text stays marked when a page is drawn again** (2027-01-01, the owner's report: the image's
-  address in the install steps could not be marked and copied on the Queue page, which is drawn every
-  two seconds). Prepared on the holding branch: `selectionNoted`, `selectAgain`, `keepSelection` in
-  `web/app.js`, used by every redraw of a page and by History's list and the Library's rows.
-  Waits for the build word.
-- **A button that copies the image's address in the install steps** (2027-01-01, the owner's wish), on
-  the Queue page's notice and in Settings. Prepared on the holding branch (`copyText`, which also
-  works on a plain http address). Waits for the build word.
-- **The Issues page is drawn again after a Retry in the details window** (2027-01-01, the owner's
-  report on 0.20.0: the cleared entries stayed listed until the page was opened again). Prepared on
-  the holding branch (`refreshOnce`). Waits for the build word.
+Everything listed here until 2027-01-02 shipped in 0.21.0. Nothing is queued.
 
 Noted, not approved:
 - Taking the slope for the next setting of the further samples from their own rounds once there are two
@@ -27,6 +15,20 @@ Noted, not approved:
   save rounds and needs the owner's word.
 
 ## Next data to collect
+
+From 0.21.0, on the owner's server:
+- Full-range 8-bit video: the difference between a file's samples and its whole-file score should be
+  near zero for "yuvj420p" sources now (it was up to 1.8 points, in one direction). The one-time pass
+  writes the job numbers it queued again to the log ("Full-range video: ..."); how many of those then
+  convert. None of this has run with NVENC or with frames decoded on the graphics card.
+- The colour figures of every conversion (`detail.colour`: the two colour planes and the lowest 1% of
+  pictures, in dB). A limit is to be set from these, and only then may a file fail on its colours.
+- File dates: whether the media server notices a repaired file and a new conversion, and that `utime`
+  works on the datasets (`detail.file_date`; "File dates: ..." in the log).
+- The Statistics page: "slow answer" lines for it should be gone.
+- The weekly ffmpeg check's first run on GitHub, and what its issue looks like.
+- The monitoring: what an outside program reads from the two addresses behind the owner's own gate, and
+  whether any log line is withheld that should pass (the manifest counts them).
 
 From 0.20.0, on the owner's server:
 - The first odd-sized file and the first file with a corrected colour label on the GPU: converted, and
@@ -165,7 +167,7 @@ From 0.12.0, on the owner's server:
 
 From 0.11.0, on the owner's server:
 
-- Whether the library scan (hourly since 0.15.0) is noticeable beside an encode. (Seen: the first scan found 28,016
+- Whether the library scan (hourly since 0.15.0) is noticeable beside an encode. (Seen: the first scan found about 28,000
   files and the rings were drawn.)
 - A run of episodes and films with the 5,000-frame rule: how much verification time it saves (the
   calculation says 272 to about 164 minutes on the 24-file sample of 0.10.0) and how often a second
@@ -222,9 +224,9 @@ The owner runs the Test bench on their server and exports the results (tests and
 ## The ffmpeg builds under the checks
 
 - Since 0.11.0 the checks use the image's layout with two fixed builds, and since 0.16.0 the image
-  installs the same two (docs/testing.md). Nothing tells anyone of a newer build yet: see the weekly CI
-  job under "Ideas", below. Until then a newer ffmpeg arrives only when someone changes the workflow and
-  the Dockerfile together.
+  installs the same two (docs/testing.md). Since 0.21.0 a weekly workflow proposes newer builds in an
+  issue after running the tests and an image build on them; a newer ffmpeg still arrives only when
+  someone changes the workflow and the Dockerfile together. Its first run on GitHub has not happened yet.
 - x265 4.4 changes sizes at the same quality level and makes single samples disagree with a joined
   run. Look at the CPU encoder's sample method before the image's build moves to it.
 
@@ -300,10 +302,10 @@ The owner runs the Test bench on their server and exports the results (tests and
   stay off the Issues list.
 - A "pause all" in the header. Not built: the owner chose a Pause button on each file's card.
 - An opt-in CPU x265 retry when the GPU encoder cannot save space.
-- A weekly CI job that opens a pull request when ffmpeg or libvmaf publish a new
-  version, so updates are tested and chosen rather than automatic. Python packages, the base image and
-  the CI actions already arrive that way; the two ffmpeg builds are fixed since 0.16.0 and nothing
-  proposes a newer one. Advised against updating components inside a running container. The owner wants to revisit this.
+- (Built in 0.21.0 as a weekly workflow that opens an issue: a weekly check that proposes newer ffmpeg
+  builds, so updates are tested and chosen rather than automatic. It opens no pull request, because
+  that needs a repository setting which allows workflows to create them; with that setting on, the
+  proposal could become a pull request. Advised against updating components inside a running container.)
 - Choosing the Test bench set by library size (three files for each of the ten largest combinations, one
   for each of the next twenty). Declined for now: a run over every type is planned instead.
 - Faster search options that were measured or estimated and not adopted: running two configurations at
@@ -311,14 +313,21 @@ The owner runs the Test bench on their server and exports the results (tests and
 
 ## Planned changes of direction
 
-- The Test bench will be removed once tuning is done. Do not build other features on top of it. Test
-  profiles and `detail.coverage_check` exist only for tuning.
+- The Test bench stays, behind Development mode (the owner's decision of 2027-01-01, which replaces the
+  earlier plan to remove it once tuning is done): the owner has no AMD or Intel graphics card, so
+  whoever tunes for one later needs it. It stays a tool for tuning: do not build other features on top
+  of it. Test profiles and `detail.coverage_check` exist only for tuning.
 - After development ends, all learning must happen inside the app with no outside service.
 - Standalone Windows and macOS versions after the Docker version is complete. Not started.
 - A security test of a live installation before any exposure to the internet, only with the owner's
   written authorization.
 
 ## Decided against
+
+- Converting HDR, and research into it: not to be raised again until the owner asks.
+- Easing off while a media server plays: nearly all playing is direct, without a conversion.
+- Alerts sent by the app (a failed file, low space, a finished queue).
+- A copy button on the two Docker Compose commands of the install steps.
 
 - Renaming the project. Considered and cancelled; the name, repository and image stay as they are.
 - A fixed low-bitrate skip threshold (contradicted by data, see docs/tuning.md).

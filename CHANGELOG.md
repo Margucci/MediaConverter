@@ -3,6 +3,94 @@
 All notable changes are recorded here. Versions follow [Semantic Versioning](https://semver.org/).
 The version number lives in the `VERSION` file and is shown in the web UI under About and Settings.
 
+## [0.21.0] - 2027-01-02
+
+### Highlights
+- **The Queue page keeps its height.** Verify, Encode and Analyze each have a place that always stands,
+  from top to bottom beside the System panel; an idle place is an empty outlined box. Below them one row
+  holds three lists of five lines each: waiting to be verified, waiting to encode, and Recently finished.
+  The lists and the Rundown start at the same height whether one file is in work or three with ten
+  waiting. The history chart is always shown, and the Memory bar shows its breakdown on hover or a tap
+  and has no fold-out any more. Built for a very wide window and for half of a wide one.
+- **A converted file keeps the date of its original, plus one minute.** Until now a converted file was
+  dated the day it was converted, so a media server listed old films as new. The extra minute lets a
+  media server notice that the file changed. Files converted earlier can be given that date under
+  Settings > Quality and files, one file first and the rest after a look at it.
+- **Full-range 8-bit video is scored against what the encoder got.** For such sources the samples and
+  the whole file could read about a point and a half apart, in opposite directions, so a search could
+  keep a file that converts. Files kept that way are queued again once after the update, first in line.
+  Files the app converted are never among them.
+- **Read-only monitoring for an outside program, off by default.** With a key created under Settings >
+  Users, two addresses give a redacted state of the app and a redacted piece of the log: no file names,
+  no folders, no accounts, no visitor addresses. The key can read those two and nothing else, changes
+  nothing, and can be replaced or turned off at any time.
+- **Statistics opens at once.** The page's figures came from a reading of the whole library that a page
+  request made itself once a minute and after every finished file, and everything else waited for it.
+  The reading is now made beside the pages, and a request gets the last one at once.
+- **History and Issues.** Remove, Clear history and Clear waiting ask first. A converted file no longer
+  has a Retry in History, which used to erase its scores. The buttons of a row stand side by side, History
+  has its page buttons above the list too and is a readable list on a phone, and the Issues page shows a
+  file's folder under its name.
+
+### Upgrade notes
+- Once after this update the app reads the header of every file it kept after an analysis and queues
+  the full-range 8-bit ones again at the front of the queue. It works in the background and writes the
+  job numbers to the log ("Full-range video: ..."). A file that was converted, changed or removed since
+  is left alone.
+- The dates of earlier conversions are not touched by the update. The repair under Settings > Quality
+  and files needs History: an entry that was removed or cleared has lost its original's date.
+- The redacted log export shows "(user)" where an account was named and "(address)" for a visitor's
+  address, and drops what was typed as the name at a failed sign-in. The full export is unchanged.
+- The choices a browser stored for the folded chart and the folded memory breakdown are no longer read.
+- New in a job's record and in the exports: `detail.colour`, `detail.file_date`, `detail.full_range`.
+  The answers of the job lists no longer carry `timing.steps`; the single job's answer does.
+- The colour figures decide nothing yet. They are recorded so that a limit can be set from real results.
+- Monitoring stays off until a key is created. A whole restore of an app backup turns it off again; the
+  key's record is in no backup and no export.
+- A file with full-range 8-bit video is decoded by the graphics card as before, but its frames pass
+  through memory. Neither this nor the colour measurement has run on a GPU yet.
+
+### Added
+- `vc/monitor.py` and `api._monitoring`: `GET /api/monitor/state` and `GET /api/monitor/logs`, opened by
+  the header `X-Monitor-Key` alone, decided before the session gate; `POST` and `DELETE
+  /api/settings/monitor-key`; the card "Remote monitoring" under Settings > Users. Limits: one state
+  answer in 5 seconds, one log answer in 60, 48 hours of log per request; a key ends 90 days after it
+  was created.
+- `redact.Accounts`: account names, visitor addresses and typed names in the redacted log export.
+- `vc/filedates.py`, `Database.file_redated`, `GET` and `POST /api/settings/file-dates`, the panel "Dates
+  of converted files", and the date line in a job's details.
+- `quality.vmaf_frames(colour=True)`: PSNR of the two colour planes in the whole-file score's own run;
+  the line "Colour, recorded only" in a job's details.
+- `encoders.full_range_8bit`, `as_limited`, `ten_bit`; the one-time pass `recheck.full_range`.
+- `catalog.renew_now`, `renewing`; `renewing` in the Statistics answer; `db.READ_ROWS`.
+- The button "Copy URL" behind the image's address in the install steps, on the Queue page and in
+  Settings.
+- A weekly workflow (`.github/workflows/ffmpeg-check.yml`) that looks for newer releases of the two
+  ffmpeg builds, runs the tests and an image build on them, and opens an issue with the result. It
+  commits and installs nothing.
+
+### Changed
+- Queue page: places by step (`placesOf`), the three lists (`lineList`, `recentPanel`), the chart and the
+  memory figures without a fold. Below 1,100 pixels the lists stand in two columns, on a phone below one
+  another.
+- History: two pagers, row buttons on one line, a list of cards on a phone (`jobCards`), questions before
+  Remove and both Clear buttons. Issues: the folder as the second line. The day chart of space saved is
+  drawn at its panel's width.
+- Statistics calls a file the app has not analyzed "Unanalyzed" and one it kept "Kept".
+- The button that leaves the player says "Go back".
+- `Database.catalog(for_reading=True)` and `ledger_rows` read in pieces and leave out the stored header
+  facts.
+- `POST /api/jobs/{id}/retry` answers 409 for a finished conversion that stands in its original's place.
+
+### Fixed
+- Text marked on a page was unmarked when the page drew itself again, so an address could not be copied.
+- After a Retry pressed in the details window, the Issues page kept showing the file's entries until it
+  was opened again.
+- In Settings the queue order setting showed a help text as its name, the chosen entry of the side menu
+  was unreadable under the pointer, and a message named a page "Common" that is called General.
+- On a phone the History page was wider than the screen. The details called a file read by the graphics
+  card "Healthy, unknown". Watched folders showed its last scan in another date format than the rest.
+
 ## [0.20.0] - 2027-01-01
 
 ### Highlights

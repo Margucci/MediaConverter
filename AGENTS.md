@@ -76,7 +76,7 @@ updates weekly as pull requests; `tests/test_dependencies.py` checks the files s
 - CI (`.github/workflows/build.yml`) runs the tests and builds the image on pushes to `main` and
   `develop`, on version tags and on pull requests. Other branches build nothing. A pull request builds
   the image without publishing it. After the image of `main` is pushed, the job tags the commit with the
-  version (`v0.20.0`); the app's update notice announces a version only once that tag exists, so never
+  version (`v0.21.0`); the app's update notice announces a version only once that tag exists, so never
   make such a tag by hand before the image is out.
 
 Release checklist:
@@ -198,7 +198,48 @@ Release checklist:
 - The file list (`vc/files.py`) and the Statistics rings read one shared reading of the library
   (`catalog.shared`), so their counts agree; add a new count to that reading, not beside it. A file is
   named by `files.key_of(path)`, looked up in the reading: no route under `/api/library/file/` takes a
-  path. Clear the reading with `catalog.forget_cache()` after a change that must show at once.
+  path. Clear the reading with `catalog.forget_cache()` after a change a person just made, in the
+  request that made it: the next request then reads the library itself and shows the change. A change
+  made in the background (a finished file, the end of a scan) calls `catalog.renew_now(db)` in its own
+  thread instead, never from a request. No request reads the library when a reading is there: an old
+  one is handed out and one thread makes the next (`renewing` in the Statistics answer lets the page ask
+  again). The rows of a reading are shared and carry no `facts`: never change one, and read facts from
+  the database where they are needed. The library is read in pieces of `db.READ_ROWS`; a new statement
+  over a whole table of the library's size belongs in pieces too, because every request waits for the
+  connection's lock while one runs.
+- **The two monitoring addresses** (`monitor.PATHS`) are decided in `api._monitoring` alone, before the
+  session gate. Add nothing else under `/api/monitor`, no other method, and no parameter that turns
+  redaction off or widens an answer. Every text they give out goes through `monitor.Strict`. A refusal
+  there must stay byte for byte what any route answers without a session. The key's record is never in
+  an app backup or an export (`set_meta(..., wiped=True)`, `appbackup.make`). Never log the key or a
+  request's address with its query.
+- **A log line that names an account or a visitor's address** is written in a shape `redact.Accounts`
+  knows (`redact.NAMED`, `WHO`, `BY`, `TYPED`, `FROM`), so the redacted log export can replace the name
+  and the monitoring can drop the line. A static test walks every log call that is given an account
+  name (`tests/test_the_monitoring_answers_hold_no_name_no_address_and_no_account.py`); a new shape is
+  added to `redact.py` first.
+- **File dates**: a finished file is stamped in `Pipeline._place` before it is moved (`filedates.stamp`).
+  Anything that changes the date of a file the app made moves the record with it
+  (`Database.file_redated`), or the app takes its own file for a changed one. The repair of earlier
+  conversions never starts by itself (the owner tries one file first), and leaves a file alone that is
+  not exactly as the app recorded it.
+- **The colour figures** (`detail.colour`) are recorded and shown, and decide nothing. No verdict may
+  read them until a limit has been set from real results and the owner agrees.
+- **Full-range 8-bit video**: every encode chain goes through `encoders.ten_bit` and every reference of
+  a score through `encoders.as_limited`; a new chain for a sample, an encode or a score uses them too,
+  or samples and whole-file scores drift apart again. Such a file's frames are not kept on the GPU.
+- **Retry is not offered for a finished conversion that replaced its original** (the page leaves the
+  button out of History's rows, the server answers 409): the file at that place is the app's own
+  output, and a Retry would clear the entry's scores and the original's date. Remove and both Clear
+  buttons ask first (`confirmRemove`, `confirmClearHistory`, `confirmClearWaiting`); a new button that
+  deletes records asks too and says that no video file is touched.
+- **The Queue page keeps its height**: a file in work is drawn at its step's place (`placesOf`), the
+  three lists below are five lines high whether full or empty, and the chart and the Memory bar cannot
+  be folded away. A new part of that page gets a fixed height or goes below the Rundown. Check every
+  page change at about 3,040, 1,691 and 390 pixels wide: the owner uses the first two.
+- **The weekly ffmpeg check** (`.github/workflows/ffmpeg-check.yml`, `.github/scripts/ffmpeg_candidates.py`)
+  may write an issue and nothing else: no commit, no push, no image, and no token near the programs it
+  downloads. Moving to newer builds stays a person's change of the `Dockerfile` and `build.yml` together.
 - Lists that can grow with the library are read page by page (`GET /api/jobs?paged=1`,
   `/api/library/files`). The page never fetches a whole list on its two-second refresh.
 - `dev_mode` only hides development tools on the page (Test bench tab, Import list). It is not a

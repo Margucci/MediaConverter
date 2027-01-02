@@ -180,6 +180,8 @@ the handles (`Manager.pause`, `resume`, `paused_ids`); the routes are `POST /api
 | `appbackup.py` | The app's own backup: the daily, manual, before-restore and before-update backups, the list, clean-up by age, "Export data" by part, the check of a backup file, restore by part at once or at the next start |
 | `about.py`, `redact.py` | About data; the plain settings file (its route stays, and its list of changes is what a restore of the settings part shows and applies); redaction of exports (the log is redacted file by file with a carried state) |
 | `log.py` | Log files limited by size and age, usage figure, purge |
+| `monitor.py` | Read-only monitoring for an outside program (0.21.0): the key (made, checked, ended), the two addresses' answers, how often they answer, and `Strict`, the filter every text of those answers passes |
+| `filedates.py` | The date of a converted file (0.21.0): the original's plus one minute, stamped on the finished file before it is moved into place, and the repair of files converted by earlier versions (one file, then the rest) |
 | `tools.py` | Running ffmpeg and the other tools, with progress, cancellation and the stall guard; the encode-into-score pipe; a job's `Work` handle (CPU pinning, pause) |
 
 ## Two ffmpeg builds
@@ -208,6 +210,33 @@ location is open to every role.
 The side-by-side player's routes (`/api/compare/<job>/...`) need Operator whatever the method, because
 they start video work; that rule is the first line of `auth.required_role`. They take a job id and never
 a path.
+
+### Read-only monitoring (0.21.0)
+
+Two addresses, `GET /api/monitor` and `GET /api/monitor/logs`, are the one exception to "every route
+needs a session": they answer to a key in the header `X-Monitor-Key` (`monitor.PATHS`, decided in
+`api._monitoring` alone, before the session gate). Off until an Admin makes a key under Settings >
+Users (`/api/settings/monitor-key`, Admin by prefix). The key is 43 random characters behind `vcm_`,
+shown once, stored as a SHA-256 hash in the meta note "monitor" with the time it ends (90 days), and
+compared in constant time. A request without the right key, with the monitoring off, with another
+method or with a session only gets exactly the 401 that any route gives without a session, so nothing
+tells the two addresses from ones that do not exist; a wrong key is not counted against the limits.
+`monitor.Limits` lets the state through every 5 seconds and the logs once a minute, one at a time
+(429 with Retry-After otherwise). Unknown query parameters are refused (400): there is no parameter
+that could widen an answer.
+
+What goes out: `monitor.summary` (figures only: the queue, the files in work by step, what finished,
+failed and was kept since a time, open issues by kind, the system's load, the version) and
+`monitor.logs` (a zip written to disk: the log of the period, settings, issues, the jobs in work and
+waiting, a manifest). Every text passes `monitor.Strict`, which is the redacted export's coding
+(`redact.Redactor`) plus three things: a line that names an account is left out (`monitor.ACCOUNT`),
+account names and visitors' addresses that still occur are replaced (`redact.Accounts`), and a line in
+which something still looks like a path that is not a coded one is withheld and counted in the manifest.
+A known limit: a bare file name without a folder in a line that names no job cannot be told from a word.
+
+The key's record is written with `Database.set_meta(..., wiped=True)` and deleted from every app backup
+(`appbackup.make`, with `secure_delete`), and a restore of the whole database turns the monitoring off
+(`appbackup.note_restored`): a backup file must never carry a way in.
 
 The page itself (`/`) is served by `api._page()` with the version added to the script and style
 addresses and marked to be rechecked every time, so a new version never runs with old page files.
@@ -358,6 +387,48 @@ Routes: `GET /api/backup` (state, list, settings, what waits), `POST now`, `GET 
 `GET parts`, `POST export` and `GET export/<token>`, `POST upload`, `POST inspect`, `POST restore`,
 `DELETE pending`. All Admin. The page is Settings > App backup (`backupPage` in `web/app.js`).
 
+## File dates (0.21.0)
+
+`Pipeline._place` stamps the finished file (`filedates.stamp`) with the source's modification time plus
+`filedates.OFFSET` (60 seconds), never a time in the future, before it is moved into place, so the record
+of analyzed files (path, size, modification time) is written with the date the file keeps. That covers
+conversions in both output modes, the video copy and a health repair; `detail.file_date` records it.
+The minute is the owner's idea: the file keeps its place in a library sorted by date, and a media server
+still sees that it changed.
+
+Files converted by earlier versions carry the date of their conversion. `filedates.look` decides for
+one finished conversion whether it can be given its original's date: the file must still be exactly the
+one the app recorded (`Database.ledger_seen` with its size and date, outcome "converted") and not in the
+queue. `filedates.set_one` then sets the date and moves the record and the catalog row with it
+(`Database.file_redated`), so the app does not take its own file for a changed one. A file converted
+twice takes the first original's date (`Database.conversion_into`). `GET/POST /api/settings/file-dates`
+serve the panel under Settings > Quality and files: "Try on one file" first, then "Set the date on the
+other N files" (a thread, `filedates.run`). Nothing of this starts by itself. The original's date comes
+from the job's `source_mtime`, so clearing History before the repair loses it; the page says so where it
+asks before clearing.
+
+## Colour measurement (0.21.0)
+
+VMAF reads brightness only: an encode with wrong colours scores like a right one. With `colour={}`
+`quality.vmaf_frames` adds `feature=name=psnr` to libvmaf, which writes the PSNR of each plane per scored
+frame into the same log; the VMAF values are identical with and without it. `quality.colour_figures`
+gives the mean of the two colour planes, their lowest 1% of pictures and the brightness plane, in dB.
+The whole-file check stores them as `detail.colour` and the details window shows them as "recorded
+only". Nothing reads them to decide anything: a limit comes from real results first (docs/tuning.md).
+
+## Full-range 8-bit video (0.21.0)
+
+ffmpeg brings 8-bit full-range 4:2:0 pictures ("yuvj420p", or range "pc") to 10 bits by slightly
+different factors on different paths, so the pictures the encoder got and the reference of the score
+differed by a hair, in opposite directions for samples and for the whole file. `encoders.full_range_8bit`
+names such a source. For it every encode chain is `encoders.ten_bit` (to plain yuv420p, labelled limited,
+to the 10-bit layout, labelled full again; no value is changed and `-color_range pc` stays) and every
+reference starts with `encoders.as_limited`, with the distorted side labelled the same way. GPU decoding
+stays on; frames are not kept on the GPU and not picked there for such a file. `detail.full_range`
+records it. `recheck.full_range` is a one-time pass after the update: it reads the header of every file
+that was kept after an analysis, and queues the 8-bit full-range ones again at the front. It never
+queues a file this app converted, one that changed or is gone, or one with a later job.
+
 ## Web UI (`web/`)
 
 `app.js` renders every page from state with a small `h()` element helper and polls the API every two
@@ -366,6 +437,15 @@ Settings page does not redraw while one of its inputs has focus. It is built fro
 `SETTING_FIELDS` (every setting once: label, input, full help), `SHORT` (the one-line description) and
 `SETTINGS_PAGES` (which page and group shows which keys); `SHOWN_WHEN` hides fields that do not apply.
 The page is part of the address (`#settings/<page>`).
+
+The Queue page (0.21.0) keeps its height. `placesOf` gives every file in work its place by step, Verify,
+Encode and Analyze from top to bottom; a place without a file is a dashed box, and the three share the
+height of the System panel beside them (`.worklist>.program{flex:1 1 0}`). Below them one grid row
+(`.trio`) holds `lineList("verify")`, `lineList("encode")` and `recentPanel()`, each five lines of 37
+pixels whether full or empty. The history chart is always drawn and the Memory bar has no fold: its
+breakdown is the box over the bar (pointer, keyboard focus, tap). Several files at one place (more than
+one analyzed at once, by setting) each get a card and the page grows. On a phone (`phone`, 640 pixels)
+History is drawn by `jobCards` instead of the table.
 
 A window opened with `openDialog({title, mono, actions, note}, ...)` has a header that stays in view
 (`.dhead`); the job details, the Library's analysis window and the folder picker use it, and the file
