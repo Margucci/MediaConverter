@@ -318,7 +318,7 @@ function programPanel(job, n, settings, paused) {
   return h("section", { class: "panel program strip" + (paused ? " held" : "") },
     h("div", { class: "line" },
       h("span", { class: "label ch" }, `${job.kind === "test" ? "Test · " : ""}Channel ${n}`, paused ? h("span", { class: "heldtag" }, "Paused") : null),
-      h("span", { class: "file mono", title: job.path }, base(job.path)),
+      h("span", { class: "file mono", title: job.path }, againTag(job), base(job.path)),
       h("div", { class: "stages" }, STAGE_LABEL.map((name, i) => h("div", { class: "stage" + (i < idx ? " done" : i === idx ? " now" : "") }, name))),
       h("span", { class: "label accent codec" }, codec)),
     h("div", { class: "line2" },
@@ -338,13 +338,22 @@ function programPanel(job, n, settings, paused) {
 // that wait at a step, worker.ENCODE_QUEUE and VERIFY_QUEUE), so nothing below it moves when a file joins or leaves.
 // A click on a name opens the file's details.
 const LINE_MAX = 5;
+// A job that was queued again says so before its name, while it waits and while it runs (the owner's wish): "Retry" after
+// someone pressed Retry, "App retry" when a pass of the app's own queued the file again (vc/recheck.py).
+const AGAIN = { retry: ["Retry", "Queued again with Retry"], app: ["App retry", "Queued again by the app itself, after a fix that changes this file's result"] };
+function againTag(job) {
+  const said = AGAIN[job.again];
+  return said && job.status !== "done" && job.status !== "skipped" && job.status !== "failed" && job.status !== "cancelled"
+    ? h("span", { class: "tag again", title: said[1] }, said[0]) : null;
+}
+
 function lineList(what, title, jobs) {
   const rows = jobs.filter((job) => job.detail.waiting === what).sort((a, b) => a.id - b.id);
   return h("section", { class: "panel block linelist", id: `line-${what}` },
     h("div", { class: "between" }, h("span", { class: "label" }, `${title} · ${rows.length} of ${LINE_MAX}`)),
     h("div", { class: "linerows" }, rows.length ? rows.map((job) => h("div", { class: "linerow" },
       h("button", { type: "button", class: "file mono", title: base(job.path), "aria-label": `Details of ${base(job.path)}`, onclick: () => showJob(job.id) },
-        job.kind === "test" ? h("span", { class: "tag" }, "Test") : null, base(job.path)),
+        job.kind === "test" ? h("span", { class: "tag" }, "Test") : null, againTag(job), base(job.path)),
       h("button", { need: "operator", type: "button", class: "linkbtn", "aria-label": `Cancel ${base(job.path)}`, onclick: guard(() => api(`/jobs/${job.id}/cancel`, "POST").then(refresh)) }, "Cancel")))
       : h("div", { class: "empty" }, "No file is waiting")));
 }
@@ -632,7 +641,7 @@ function rundownTable(jobs, st) {
     const cancel = (cls) => h("button", { need: "operator", type: "button", class: cls, onclick: act(job, "cancel") }, "Cancel");
     return h("tr", { class: "click", "data-job": job.id, onclick: () => showJob(job.id) },
       h("td", { class: "mono", style: "font-size:13px" }, pad(first + i + 1)),
-      h("td", { class: "name" }, job.kind === "test" ? h("span", { class: "tag" }, "Test") : job.kind === "check" ? h("span", { class: "tag", title: conversion(job, settings) }, "Check") : null, name),
+      h("td", { class: "name" }, job.kind === "test" ? h("span", { class: "tag" }, "Test") : job.kind === "check" ? h("span", { class: "tag", title: conversion(job, settings) }, "Check") : null, againTag(job), name),
       h("td", { class: "msg folder" }, folderOf(job.path)),
       h("td", { class: "mono", style: "font-size:13px;white-space:nowrap" }, bytes(job.source_size),
         // What similar earlier files saved, applied to this file's size: a rough figure, shown in either queue order.

@@ -39,6 +39,7 @@ CREATE TABLE IF NOT EXISTS jobs (
     estimate INTEGER,                    -- bytes this file is expected to save; NULL until looked at
     place REAL,                          -- set by Move to top (negative) or Move to bottom (positive); NULL = where the queue order puts it
     front REAL,                          -- set by Retry (the time of the press): ahead of every waiting file without one, earliest first; NULL otherwise
+    again TEXT,                          -- how this job came back into the queue: 'retry' (someone pressed Retry), 'app' (a pass of the app's own queued it again); NULL for a first run
     reason TEXT,                         -- a finished job's reason for History's second filter (learn.reason); NULL until it finishes
     warned TEXT,                         -- the kinds of its warnings; a comma stands before and after each; empty for none
     start_now INTEGER NOT NULL DEFAULT 0 -- Start was pressed on this waiting file: it runs although the queue is paused
@@ -211,6 +212,8 @@ class Database:
             self._conn.execute("ALTER TABLE jobs ADD COLUMN start_now INTEGER NOT NULL DEFAULT 0")
         if "front" not in columns:   # a retried file runs next, whatever the queue order
             self._conn.execute("ALTER TABLE jobs ADD COLUMN front REAL")
+        if "again" not in columns:   # a job that was queued again says so on its line in the queue
+            self._conn.execute("ALTER TABLE jobs ADD COLUMN again TEXT")
         if "reason" not in columns:  # 0.15.0: History's second filter
             self._conn.execute("ALTER TABLE jobs ADD COLUMN reason TEXT")
             self._conn.execute("ALTER TABLE jobs ADD COLUMN warned TEXT")
@@ -454,17 +457,18 @@ class Database:
             front = edge["first"] - 1 if to == "top" and edge["first"] is not None else None
             return self._exec("UPDATE jobs SET place=?, front=? WHERE id=? AND status='queued'", (place, front, job_id)).rowcount > 0
 
-    def retry_job(self, job_id: int, source_size: int, source_mtime: float) -> bool:
+    def retry_job(self, job_id: int, source_size: int, source_mtime: float, by_app: bool = False) -> bool:
         """Put a finished job back in line to run next: ahead of every waiting file but those retried before it and one that was started.
 
         This holds whatever the queue order is. The time of the press is the place, so several retried files
         run in the order they were pressed. False when the job is not a finished one any more.
+        `by_app`: a pass of the app's own queues the job again, not a person; the queue's line says which (`again`).
         """
         marks = ",".join("?" * len(FINISHED))
         return self._exec(
-            "UPDATE jobs SET status='queued', place=NULL, front=?, start_now=0, progress=0, message='', detail='{}', output_size=0, output_path='', "
+            "UPDATE jobs SET status='queued', place=NULL, front=?, again=?, start_now=0, progress=0, message='', detail='{}', output_size=0, output_path='', "
             f"source_size=?, source_mtime=?, started=NULL, finished=NULL WHERE id=? AND status IN ({marks})",
-            (time.time(), source_size, source_mtime, job_id, *FINISHED)).rowcount > 0
+            (time.time(), "app" if by_app else "retry", source_size, source_mtime, job_id, *FINISHED)).rowcount > 0
 
     def start_job(self, job_id: int) -> bool:
         """Mark a waiting file to run although the queue is paused."""

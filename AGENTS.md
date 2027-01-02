@@ -320,8 +320,11 @@ Release checklist:
 - A file somebody pressed Retry on runs next, whatever the queue order is (the owner's wish): `jobs.front`
   holds the time of the press and stands in `db.QUEUE_ORDER` ahead of `place` and the chosen order, after
   `start_now`. Several retried files run in the order of the presses. `Database.retry_job` is the only
-  writer of a Retry; a job that is put back in line by the app itself (`recheck`) clears `front`. Move to
-  top puts a file ahead of waiting retried files too, Move to bottom gives the place up.
+  writer of a Retry; the first pass of `recheck` puts a job back in line without `front`, the full-range
+  pass with it. Move to top puts a file ahead of waiting retried files too, Move to bottom gives the
+  place up. How a job came back is kept apart in `jobs.again` ("retry" for a press, "app" for a pass of
+  the app's own; `Database.retry_job(by_app=)`), which the queue's lines show as a tag before the name
+  (`againTag`) while the job waits and runs: never read `front` for that, since Move to top writes it too.
 - The order of the waiting files is one SQL string, `db.QUEUE_ORDER`, read by the list (`db.jobs`) and
   by the worker (`db.claim_next`). Change the order there and nowhere else, or the Rundown stops
   showing what runs next. `place` holds a move to the top or bottom, `start_now` a press on Start.
