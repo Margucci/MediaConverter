@@ -20,11 +20,12 @@ def part(start: str, end: str) -> str:
     return PAGE[PAGE.index(start):PAGE.index(end)]
 
 
-def test_recently_finished_lies_across_the_page_between_the_cards_and_the_rundown():
-    """What it tests: the panel is no longer inside the column of cards; it follows the row of cards and system panel and comes before the Rundown."""
+def test_recently_finished_lies_between_the_cards_and_the_rundown():
+    """What it tests: the panel is not inside the column of cards; it follows the row of cards and system panel and comes before the Rundown. Since 0.21.0 it shares that place with the two lists of waiting files, as the third of a row (the owner's pick); until then it lay across the page by itself."""
     queue = part("function viewQueue() {", "// Pages of a job list.")
     assert 'h("div", { class: "row" }, h("div", { class: "worklist" }, programs), sidePanel(st)),' in queue
-    assert queue.index("sidePanel(st)),") < queue.index("recentPanel(),") < queue.index('h("section", { class: "panel block", id: "rundown" },')
+    assert queue.index("sidePanel(st)),") < queue.index("recentPanel()),") < queue.index('h("section", { class: "panel block", id: "rundown" },')
+    assert 'h("div", { class: "trio", id: "lines" }, lineList("verify", "Waiting to be verified", inLine), lineList("encode", "Waiting to encode", inLine), recentPanel()),' in queue
 
 
 def test_both_headings_open_and_close_their_panel():

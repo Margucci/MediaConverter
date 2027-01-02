@@ -214,7 +214,8 @@ def make(db_path: str, out_path: str, kind: str, parts: list[str], progress=None
 
     `parts` are names of PARTS; all of them make a full backup. The snapshot is taken through a
     connection of its own that only reads, so the app's own connection is never held up and the
-    database is copied exactly as it is: nothing here upgrades it.
+    database is copied exactly as it is: nothing here upgrades it. Left out of every backup: who is
+    signed in, and the key of the read-only monitoring (vc/monitor.py).
     """
     parts = [p for p in PARTS if p in parts]
     full = len(parts) == len(PARTS)
@@ -232,6 +233,9 @@ def make(db_path: str, out_path: str, kind: str, parts: list[str], progress=None
             for table in ("sessions", "signin_failures"):   # who is signed in now is no part of a backup
                 if table in have:
                     dst.execute(f"DELETE FROM {table}")
+            if "settings" in have:   # the key of the read-only monitoring is never part of a backup, also not of a full one
+                dst.execute("PRAGMA secure_delete=ON")
+                dst.execute("DELETE FROM settings WHERE key='_monitor'")
             if not full:
                 _narrow(dst, parts)
             dst.commit()
@@ -1000,6 +1004,9 @@ def note_restored(db, result: dict | None) -> None:
         log.warning("Start: restored %s from the backup of %s, as asked by %s", what, when, result["by"] or "an Admin")
     else:
         log.error("Start: the restore of %s from the backup of %s failed and nothing was changed: %s", what, when, result.get("error"))
+    if result["ok"] and result["everything"]:
+        from . import monitor
+        monitor.turn_off(db)   # a whole database from a file: whatever it held, the read-only monitoring starts switched off
     db.set_meta(RESTORED, {"at": time.time(), "by": result["by"], "made": result.get("made"), "applied": result["parts"], "everything": result["everything"],
                            "ok": result["ok"], "error": result.get("error", "")})
 

@@ -28,6 +28,9 @@ CACHE_SECONDS = 60
 
 _started = time.time()
 _cache: dict = {}
+_renewing = False      # one thread reads the library anew for a request that met an old reading (see shared)
+_generation = 0        # raised by forget_cache: a reading begun before it is thrown away
+_readings = 0          # every reading has a number: an older one never takes the place of a newer one
 _lock = threading.Lock()
 
 
@@ -124,31 +127,125 @@ def summary(db, folder: str = "") -> dict:
                      "probed": scan["probed"], "pool": scan["pool"]}}
 
 
+def _read(db) -> dict:
+    """One reading of the stored library: what the rings and the file list are worked out from."""
+    global _readings
+    with _lock:
+        _readings += 1
+        number, generation = _readings, _generation
+    roots = list(config.MEDIA_ROOTS)
+    # Each file's latest health check, whenever it ran: {path: (verdict, when)}. Oldest first, so the last one stays.
+    verdicts = {r["path"]: (r["category"], r["finished"]) for r in db.outcomes(0.0, "check") if r["path"]}
+    return {"at": time.time(), "number": number, "generation": generation, "rows": db.catalog(roots, for_reading=True), "ledger": db.ledger_rows(),
+            "waiting": db.waiting_paths(), "roots": roots, "verdicts": verdicts, "made": {}, "builders": {}, "used": set()}
+
+
 def shared(db, name: str, build):
-    """A value worked out from the stored library, kept for a minute together with what it was worked out from.
+    """A value worked out from the stored library, kept together with what it was worked out from.
 
     The rings and the file list behind them (vc/files.py) both come from here, from one reading of
     the catalog, the record of analyzed files and the waiting jobs. A slice and the list it opens
     therefore always show the same count, and a file that is deleted leaves both at the next scan.
-    `build` is given {"rows", "ledger", "waiting", "roots", "verdicts"}.
+    `build` is given {"rows", "ledger", "waiting", "roots", "verdicts"}; the rows are shared, never change them.
+
+    A request reads the library itself only when there is nothing to hand out: at the first use and
+    after `forget_cache`. A reading older than CACHE_SECONDS is still handed out at once, and one
+    thread makes the next one beside it (`_renew`); `renewing()` says so and the page asks again. A
+    change made in the background (a finished file, a scan) makes its new reading in its own thread
+    (`renew_now`). Up to 0.20.0 the request that met an old or dropped reading read the whole library
+    while its page waited, which held up every other page for the seconds it took on a large library.
     """
-    now = time.time()
+    global _renewing
+    start = None
     with _lock:
         data = _cache.get("data")
-        if not data or now - data["at"] >= CACHE_SECONDS:
-            roots = list(config.MEDIA_ROOTS)
-            # Each file's latest health check, whenever it ran: {path: (verdict, when)}. Oldest first, so the last one stays.
-            verdicts = {r["path"]: (r["category"], r["finished"]) for r in db.outcomes(0.0, "check") if r["path"]}
-            data = _cache["data"] = {"at": now, "rows": db.catalog(roots), "ledger": db.ledger_rows(), "waiting": db.waiting_paths(),
-                                     "roots": roots, "verdicts": verdicts, "made": {}}
+    if not data:
+        fresh = _read(db)
+        with _lock:
+            data = _cache.get("data")
+            if not data or _newer(fresh, data):
+                data = _cache["data"] = fresh
+    with _lock:
+        if time.time() - data["at"] >= CACHE_SECONDS and not _renewing:
+            _renewing = True
+            start = _asked_for(data, name)
         if name not in data["made"]:
             data["made"][name] = build(data)
-        return data["made"][name]
+            data["builders"][name] = build
+        data["used"].add(name)
+        found = data["made"][name]
+    if start is not None:
+        threading.Thread(target=_renew, name="vc-library-reading", daemon=True, args=(db, start)).start()
+    return found
+
+
+def _asked_for(data: dict, *more: str) -> dict:
+    """What was worked out from this reading since it was made, to be worked out again from the next one. Called under the lock."""
+    names = data["used"] | set(more)
+    return {n: data["builders"][n] for n in names if n in data["builders"]}
+
+
+def _newer(fresh: dict, present: dict) -> bool:
+    return fresh["generation"] == _generation and fresh["number"] > present.get("number", 0)
+
+
+def _install(db, builders: dict) -> bool:
+    """Read the library and work out again what was asked for; hand it out unless a newer reading is there already or
+    `forget_cache` overtook this one (it may then be older than the change that called for it)."""
+    data = _read(db)
+    for name, build in builders.items():
+        data["made"][name] = build(data)
+        data["builders"][name] = build
+    with _lock:
+        present = _cache.get("data")
+        if data["generation"] != _generation or (present and not _newer(data, present)):
+            return False
+        _cache["data"] = data
+        return True
+
+
+def _renew(db, builders: dict) -> None:
+    global _renewing
+    try:
+        _install(db, builders)
+    except Exception:
+        log.exception("The library's figures could not be worked out anew; the earlier ones stay")
+        with _lock:   # not tried again with every request: the earlier reading counts as fresh for another while
+            if _cache.get("data"):
+                _cache["data"]["at"] = time.time()
+    finally:
+        _renewing = False
+
+
+def renewing() -> bool:
+    """Whether what `shared` hands out now is about to be replaced by a newer reading: the page then asks again soon."""
+    with _lock:
+        data = _cache.get("data")
+        return _renewing or bool(data and time.time() - data["at"] >= CACHE_SECONDS)
+
+
+def renew_now(db) -> None:
+    """The stored library changed in the background (a file finished, a scan ended): make the new reading here, in the
+    caller's own thread, so that no page request has to. Never call this from a request; there `forget_cache` is the way.
+    Nothing is read when nobody has asked for the figures since the app started. Never raises."""
+    with _lock:
+        data = _cache.get("data")
+        builders = _asked_for(data) if data else None
+    if builders is None:
+        return
+    try:
+        _install(db, builders)
+    except Exception:
+        log.exception("The library's figures could not be worked out anew; the earlier ones stay")
+        forget_cache()   # the earlier ones are out of date for certain: the next request reads the library itself
 
 
 def forget_cache() -> None:
+    """Drop the reading: the next request reads the library itself and shows the change at once. For a change a person just made."""
+    global _generation
     with _lock:
         _cache.clear()
+        _generation += 1
 
 
 def _folders(db) -> tuple[list[str], list[str]]:
@@ -191,7 +288,7 @@ def scan_all(db) -> bool:
     db.set_meta("library_scan_seconds", round(took, 1))
     log.info("Library scan finished in %s: %d video file(s) in %d media folder(s), %d header(s) read now", _took(took),
              found["files"] if folders else 0, len(folders), found["pool"] if folders else 0)
-    forget_cache()
+    renew_now(db)
     return True
 
 
@@ -220,11 +317,14 @@ def refresh_file(db, path: str, was: str = "") -> None:
     """Read one file's header again, after a conversion has put a new file in its place. Never raises.
 
     `was` is the source's path: when the new file has another name and the source is gone, its row goes too.
+    The library's figures are then worked out anew here, in the job's thread (`renew_now`), so the pages show
+    the finished file without one of them having to read the library.
     """
+    changed = False
     try:
         if was and was != path and not os.path.exists(was):
             db.catalog_forget([was])
-            forget_cache()
+            changed = True
         if not path or not any(under(path, root) for root in config.MEDIA_ROOTS):
             return
         stat = os.stat(path)
@@ -233,6 +333,9 @@ def refresh_file(db, path: str, was: str = "") -> None:
         except Exception:
             info = None
         db.catalog_put([testbench._row(path, stat.st_size, stat.st_mtime, info)])
-        forget_cache()
+        changed = True
     except Exception as exc:
         log.info("Catalog: %s could not be read again after its conversion: %r", quote(path), exc)
+    finally:
+        if changed:
+            renew_now(db)

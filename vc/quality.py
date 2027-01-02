@@ -157,7 +157,8 @@ def model_arg(info: MediaInfo) -> str:
 
 def vmaf_frames(distorted: str, reference: str, info: MediaInfo, workdir: str,
                 subsample: int = 1, on_progress=None, cancel=None, duration: float = 0.0,
-                ref_stream: str = "v:0", ref_start: float = 0.0, note: dict | None = None, frames: int = 0) -> list[float]:
+                ref_stream: str = "v:0", ref_start: float = 0.0, note: dict | None = None, frames: int = 0,
+                colour: dict | None = None) -> list[float]:
     """Per-frame VMAF of `distorted` against `reference` (both decoded from frame 0).
 
     `subsample` is the spacing of the scored frames: 1 every frame, 3 every 3rd, 6 and 12 the
@@ -169,6 +170,9 @@ def vmaf_frames(distorted: str, reference: str, info: MediaInfo, workdir: str,
     frames. The scoring clock gives every frame 40 ms whatever the file's frame rate, and a
     spaced pass writes only the frames it keeps, so time over `duration` reads 100% early for a
     30 fps file and stops near a quarter at every 12th frame.
+    `colour`, when given, is filled with how far the two colour planes of the scored frames are from the
+    reference's (`colour_figures`). VMAF reads brightness only, so a wrong tint does not move it. The
+    figures come from the same run (libvmaf's PSNR feature) and leave the VMAF values as they are.
     """
     log = os.path.join(workdir, f"vmaf_{os.getpid()}_{abs(hash((distorted, reference))) % 10**8}.json")
     model = model_arg(info)
@@ -189,7 +193,7 @@ def vmaf_frames(distorted: str, reference: str, info: MediaInfo, workdir: str,
 
     def graph(select: str, get_d: str = "", get_r: str = "") -> str:
         # n_threads is read here, when the run starts: it is this job's share of the scoring CPUs at that moment.
-        opts = f"log_fmt=json:log_path={_esc(log)}:n_threads={scoring_threads()}:n_subsample={step}{model}"
+        opts = f"log_fmt=json:log_path={_esc(log)}:n_threads={scoring_threads()}:n_subsample={step}{model}{COLOUR_FEATURE if colour is not None else ''}"
         return (f"[0:v:0]{select}{get_d}{retime},{same}format=yuv420p10le[d];"
                 f"[1:{ref_stream}]{marks}{cut}{select}{get_r}{even}{level}{retime},format=yuv420p10le[r];"
                 f"[d][r]libvmaf={opts}")
@@ -248,7 +252,28 @@ def vmaf_frames(distorted: str, reference: str, info: MediaInfo, workdir: str,
     finally:
         if os.path.exists(log):
             os.remove(log)
+    if colour is not None:
+        colour.update(colour_figures(data.get("frames", [])))
     return [f["metrics"]["vmaf"] for f in data.get("frames", []) if "vmaf" in f.get("metrics", {})]
+
+
+COLOUR_FEATURE = ":feature=name=psnr"   # libvmaf then also writes psnr_y, psnr_cb and psnr_cr for every scored frame
+
+
+def colour_figures(frames: list[dict]) -> dict:
+    """How close the colour planes of the scored frames are to the reference's, in dB (higher is closer), from libvmaf's
+    per-frame PSNR: the mean of each plane, and the lowest hundredth of the frames by their worse colour plane. Empty when
+    the run wrote no such figures. Recorded only: no limit is held against them yet."""
+    rows = [f["metrics"] for f in frames if "psnr_cb" in f.get("metrics", {}) and "psnr_cr" in f.get("metrics", {})]
+    if not rows:
+        return {}
+    worse = sorted(min(r["psnr_cb"], r["psnr_cr"]) for r in rows)
+    low = worse[:max(1, len(worse) // 100)]
+    mean = lambda key: round(sum(r[key] for r in rows) / len(rows), 2)   # noqa: E731
+    out = {"blue_db": mean("psnr_cb"), "red_db": mean("psnr_cr"), "low_db": round(sum(low) / len(low), 2), "frames": len(rows)}
+    if all("psnr_y" in r for r in rows):
+        out["brightness_db"] = mean("psnr_y")
+    return out
 
 
 def _esc(path: str) -> str:

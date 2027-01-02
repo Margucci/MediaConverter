@@ -58,7 +58,7 @@ def _locked_storage(output: str, backup: str) -> str:
         held, unlock = f"the output folder is here ({output})", "choose an output folder in another location"
     kept = "they are" if output and backup else "it is"
     return (f"Can't be changed: {held}. Locked so {kept} never scanned or converted as part of a library. "
-            f"To unlock it, {unlock} under Settings > Common.")
+            f"To unlock it, {unlock} under Settings > General.")
 
 
 def listing(db, settings: dict | None = None, in_use=None) -> list[dict]:

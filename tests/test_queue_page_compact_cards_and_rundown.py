@@ -62,7 +62,7 @@ def test_start_only_while_paused_and_the_ends_cannot_move_further():
 
 
 def test_page_buttons_only_with_more_than_one_page():
-    pager = part("function pager(view) {", "// ---------- history ----------")
+    pager = part("function pager(view, top = false) {", "// ---------- history ----------")
     assert 'pages < 2 ? null : h("div", { class: "actions" },' in pager
     assert 'h("label", { class: "msg persize" }, "Per page "' in pager, "the page size can still be chosen on a single page"
 
@@ -79,7 +79,7 @@ def test_a_card_is_two_lines_and_the_side_panel_has_no_space_recovered():
     assert ".strip .stage:not(.now){display:none}" in STYLE, "a phone shows only the current step"
     side = part("function sidePanel(st) {", "// History's table.")
     assert "Space recovered" not in side and "saved_bytes" not in side
-    assert "function linePanel(jobs) {" in PAGE, "files standing in line keep their list"
+    assert "function lineList(what, title, jobs) {" in PAGE, "files standing in line keep their lists (one for each step since 0.21.0)"
 
 
 def test_an_overtaken_redraw_does_not_start_another():

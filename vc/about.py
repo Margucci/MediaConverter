@@ -178,6 +178,9 @@ File and folder names are replaced with codes in square brackets, for example
 export and in later ones from the same installation, so a file can be followed across
 log lines. Recognized file extensions are kept. Track titles are removed.
 
+In the log, account names are replaced with (user) and the addresses of visitors with
+(address); what was typed as the name at a failed sign-in is removed.
+
 Not redacted: codecs, resolutions, bitrates, durations, encoder settings, quality
 scores, hardware names, and program paths inside the application.
 

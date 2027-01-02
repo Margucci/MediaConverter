@@ -115,6 +115,13 @@ def test_the_pictures_matrix_or_range_is_taken_and_nothing_else(place):
         assert {n: getattr(info, n) for n in others} == others, "the other three labels are not touched"
         after = arguments(info)
         assert after[after.index(flag) + 1] == pictures
+        # Since 0.21.0 an 8-bit source whose pictures use the full range also gets the one step to 10 bits
+        # that is the same on every path (encoders.ten_bit). For the "range" clip that step is the
+        # consequence of the label taken from the pictures, so it is set aside here and held by name.
+        step = [a for a in after if a.startswith(("format=", "setparams=range="))]
+        assert step == (["format=yuv420p", "setparams=range=tv", "format=yuv420p10le", "setparams=range=pc"] if kind == "range" else [a for a in before if a.startswith(("format=", "setparams=range="))])
+        if kind == "range":
+            after = [a for a in after if a not in step]
         changed = [i for i, (a, b) in enumerate(zip(before, after)) if a != b]
         assert len(before) == len(after) and changed == [before.index(flag) + 1], "one value of the command changed, and nothing else"
 

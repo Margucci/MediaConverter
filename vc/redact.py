@@ -236,6 +236,117 @@ class Redactor:
         return "\n".join(out)
 
 
+# ---- accounts and visitor addresses ---------------------------------------------------------------
+
+USER, ADDRESS = "(user)", "(address)"
+MIN_USER = 3    # shorter account names are replaced only where an account's name is expected
+# Words the program itself writes after "by". Any other word there may be an account's name ("Settings changed by <name>").
+BY_WORDS = frozenset("""the a an its it itself this that these those what which who whom how where when their them themselves one another
+ some such every each all any both more most now hand eye side size sample samples time timestamp picture pictures bits age path
+ name kind library frame frames filters filter ffmpeg ffprobe libvmaf default design mistake setting settings running pairing pinning naming
+ packet part reason severity watch up operators someone mediaconverter nvenc nvidia intel amd vaapi qsv libx265 svt lavf lavc
+ x264 x265 handbrake makemkv mkvmerge""".split())
+BY = re.compile(r"\b([Bb]y) ([^\s]+)")
+# The other places where a line names the account that acted (vc/storage.py).
+WHO = (re.compile(r"^(.*\bJob \d+: )(\S+)( puts the original back\b)"),
+       re.compile(r"^(.*\bStorage: )(\S+)( (?:deleted|downloads) )"),
+       re.compile(r"^(.*\bJob \d+: )(\S+)( downloads the original\b)"),
+       re.compile(r"^(.*?)(\S+)( cancelled the restore that waited\b)"),
+       re.compile(r"^(.*\bStorage: .* could not be deleted for )(\S+?)(: )"))
+IPV4 = re.compile(r"(?<![0-9.])(?:[0-9]{1,3}\.){3}[0-9]{1,3}(?![0-9.])")
+IPV6 = re.compile(r"(?<![0-9A-Za-z:.])(?:[0-9A-Fa-f]{1,4})?(?::[0-9A-Fa-f]{0,4}){2,7}(?![0-9A-Za-z:.])")
+# Lines about an account itself: the name stands at a fixed place, also the name of an account that is gone since.
+NAMED = (re.compile(r"^(.*?\bSigned (?:in|out): )(\S+)"),
+         re.compile(r"^(.*?\bUser (?:created|changed|deleted): )(\S+)"),
+         re.compile(r"^(.*?\bPassword changed: )(\S+)"),
+         re.compile(r'^(.*?\bAccount set up: "[^"]*" is now )(\S+)'))
+SET_UP = re.compile(r'^(.*?\bAccount set up: )"[^"]*"')
+# What was typed as the name at a failed sign-in is the sender's text: everything up to the last " from " goes.
+TYPED = re.compile(r"^(.*?\bSign-in failed for ).*( from )\S+\s*$")
+FROM = re.compile(r"^(.*?\bSigned in: \S+ \([^)]*\) from )\S+")   # whatever stands as the visitor's address, also one that is no number
+NUMBER = re.compile(r"^[-+]?[0-9][0-9.,:%x/]*[A-Za-z%]{0,3}$")
+
+
+def account_names(db) -> list[str]:
+    """The names of this installation's accounts."""
+    try:
+        return [row["username"] for row in db._exec("SELECT username FROM users")]
+    except Exception:
+        return []
+
+
+class Accounts:
+    """Takes account names and visitor addresses out of log text: "(user)" and "(address)" stand in their place.
+
+    `names`: the accounts of this installation. A name of MIN_USER characters or more is replaced wherever
+    it stands as a word; any name is replaced where a line is known to name an account (after "by", as the
+    one acting on a file, on the lines about signing in and about the accounts). A name read on such a line
+    is remembered for the lines that follow, so an account that is gone since is covered too.
+    `numbers`: False treats a number after "by" like any other word ("raised by 2" loses its number); True
+    keeps it, for an export that is read for its figures.
+    """
+
+    def __init__(self, names: list[str] | None = None, numbers: bool = True):
+        self.numbers = numbers
+        self._all: set[str] = set()
+        self._names = None
+        self.learn(names or [])
+
+    def learn(self, names) -> None:
+        new = {n for n in names if n and n not in self._all and not n.startswith(USER)}
+        if not new:
+            return
+        self._all |= new
+        known = sorted((n for n in self._all if len(n) >= MIN_USER), key=len, reverse=True)
+        self._names = re.compile("|".join(rf"(?<![0-9A-Za-z_]){re.escape(n)}(?![0-9A-Za-z_])" for n in known)) if known else None
+
+    def _by(self, match: re.Match) -> str:
+        word = match.group(2).rstrip(".,:;!?)\"'")
+        tail = match.group(2)[len(word):]
+        if not word or match.group(2).startswith(USER):
+            return match.group(0)
+        if word in self._all:
+            return f"{match.group(1)} {USER}{tail}"
+        if word.lower() in BY_WORDS or (self.numbers and NUMBER.match(word)):
+            return match.group(0)
+        return f"{match.group(1)} {USER}{tail}"
+
+    @staticmethod
+    def _v6(match: re.Match) -> str:
+        text = match.group(0)
+        real = text.count(":") >= 2 and ("::" in text or text.count(":") == 7) and any(c in "0123456789abcdefABCDEF" for c in text)
+        return ADDRESS if real else text
+
+    def line(self, line: str, record: bool = True) -> str:
+        """One line. `record`: False for a line that continues a record (a tool's own output): there only the
+        known names and the addresses are replaced, since its words after "by" are the tool's."""
+        if not line:
+            return line
+        if record:
+            typed = TYPED.match(line)
+            if typed:
+                return f"{typed.group(1)}{USER}{typed.group(2)}{ADDRESS}"
+            line = FROM.sub(lambda m: m.group(1) + ADDRESS, line)
+            for shape in NAMED:
+                found = shape.match(line)
+                if found:
+                    self.learn([found.group(2).rstrip(".,:;")])
+                    line = line[:found.start(2)] + USER + line[found.end(2):]
+            line = SET_UP.sub(lambda m: f'{m.group(1)}"{USER}"', line)
+        if self._names:
+            line = self._names.sub(USER, line)
+        if record:
+            for shape in WHO:
+                line = shape.sub(lambda m: m.group(1) + USER + m.group(3), line)
+            line = BY.sub(self._by, line)
+        line = IPV4.sub(ADDRESS, line)
+        return IPV6.sub(self._v6, line)
+
+    def text(self, text: str) -> str:
+        """Log text: a line that begins with a time opens a record, the lines after it continue it."""
+        return "\n".join(self.line(part, bool(RECORD.match(part))) for part in text.split("\n")) if text else text
+
+
 def coarse(job: dict) -> dict:
     """A job record with the numbers that could single out one release made less exact.
 

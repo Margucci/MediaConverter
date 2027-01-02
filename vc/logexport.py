@@ -118,14 +118,18 @@ def build(db, redact: bool = False, part_bytes: int | None = PART_BYTES) -> dict
             raise
 
 
+def system_facts(db, redact: bool) -> dict:
+    """What `system.json` holds, before any redaction: the version, the machine, the tools and the totals."""
+    return {"version": __version__, "exported": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "platform": platform.platform(),
+            "redacted": redact, "components": about.components(), "encoders": hardware.detect(), "gpus": hardware.gpu_stats(),
+            "cpu": telemetry.cpu_facts(), "cpu_limit": cpu.limits(db.settings()).public(),
+            "half_steps": hardware.half_step_report(),   # per encoder: whether half a quality step acts, and the sizes that showed it
+            "media_roots": list(config.MEDIA_ROOTS), "stats": db.stats(), "ledger": db.ledger_stats()}
+
+
 def _build(db, redact: bool, part_bytes: int | None, token: str, directory: str) -> dict:
     started, stamp = time.time(), about.stamp()
-    settings_now = db.settings()
-    system = {"version": __version__, "exported": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "platform": platform.platform(),
-              "redacted": redact, "components": about.components(), "encoders": hardware.detect(), "gpus": hardware.gpu_stats(),
-              "cpu": telemetry.cpu_facts(), "cpu_limit": cpu.limits(settings_now).public(),
-              "half_steps": hardware.half_step_report(),   # per encoder: whether half a quality step acts, and the sizes that showed it
-              "media_roots": config.MEDIA_ROOTS, "stats": db.stats(), "ledger": db.ledger_stats()}
+    system = system_facts(db, redact)
     settings = about.settings_export(db)
     redactor = None
     if redact:
@@ -146,14 +150,17 @@ def _build(db, redact: bool, part_bytes: int | None, token: str, directory: str)
     # scratch file, so only one log file is in memory at a time.
     names = log.files()                                   # newest first
     if redactor:
+        from .redact import Accounts, account_names
         known = db.job_paths()                            # jobs whose first lines are no longer in the log
         state: dict = {}
+        accounts = Accounts(account_names(db))            # account names and visitor addresses go too; read oldest first,
+                                                          # so an account that is gone since is known from its own lines
         scratch = os.path.join(directory, "logs")
         os.makedirs(scratch, exist_ok=True)
         for path in reversed(names):
             try:
                 with open(path, encoding="utf-8", errors="replace") as f:
-                    text = redactor.log(f.read(), known, state)
+                    text = accounts.text(redactor.log(f.read(), known, state))
             except OSError:
                 continue
             with open(os.path.join(scratch, os.path.basename(path)), "w", encoding="utf-8") as f:
