@@ -457,18 +457,19 @@ class Database:
             front = edge["first"] - 1 if to == "top" and edge["first"] is not None else None
             return self._exec("UPDATE jobs SET place=?, front=? WHERE id=? AND status='queued'", (place, front, job_id)).rowcount > 0
 
-    def retry_job(self, job_id: int, source_size: int, source_mtime: float, by_app: bool = False) -> bool:
+    def retry_job(self, job_id: int, source_size: int, source_mtime: float, by_app: bool = False, by_agent: bool = False) -> bool:
         """Put a finished job back in line to run next: ahead of every waiting file but those retried before it and one that was started.
 
         This holds whatever the queue order is. The time of the press is the place, so several retried files
         run in the order they were pressed. False when the job is not a finished one any more.
-        `by_app`: a pass of the app's own queues the job again, not a person; the queue's line says which (`again`).
+        `by_app`: a pass of the app's own queues the job again, not a person; `by_agent`: a request with the
+        monitoring key does (vc/monitor.py). The queue's line says which (`again`).
         """
         marks = ",".join("?" * len(FINISHED))
         return self._exec(
             "UPDATE jobs SET status='queued', place=NULL, front=?, again=?, start_now=0, progress=0, message='', detail='{}', output_size=0, output_path='', "
             f"source_size=?, source_mtime=?, started=NULL, finished=NULL WHERE id=? AND status IN ({marks})",
-            (time.time(), "app" if by_app else "retry", source_size, source_mtime, job_id, *FINISHED)).rowcount > 0
+            (time.time(), "app" if by_app else "agent" if by_agent else "retry", source_size, source_mtime, job_id, *FINISHED)).rowcount > 0
 
     def start_job(self, job_id: int) -> bool:
         """Mark a waiting file to run although the queue is paused."""

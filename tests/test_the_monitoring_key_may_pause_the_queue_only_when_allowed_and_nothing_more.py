@@ -306,8 +306,8 @@ def test_the_key_with_the_permission_on_opens_no_other_route(running):
     ways = ({"headers": {"X-Monitor-Key": key}}, {"headers": {"Authorization": f"Bearer {key}"}}, {"cookies": {auth.COOKIE: key}},
             {"params": {"key": key, "monitor_key": key, "x-monitor-key": key}})
     for method, path in api_routes(c.app):
-        if (method, path) in auth.OPEN or path in monitor.PATHS or path == PAUSE:
-            continue
+        if (method, path) in auth.OPEN or path in monitor.PATHS or path in monitor.WRITES:
+            continue   # the other address that writes has a permission and a test file of its own
         for way in ways:
             res = TestClient(c.app).request(method, path, json={"paused": True, "reason": "x"}, **way)
             assert res.status_code == 401 and res.json()["code"] == "signed_out", (method, path, list(way))
@@ -386,7 +386,8 @@ def test_the_card_states_the_limits_the_code_holds(running):
     c, _ = running
     key = make_key(c, may_pause=True)
     card = c.get(CARD).json()
-    assert card["limits"] == {"state_every": 5, "logs_every": 60, "pause_every": 30, "max_period_hours": 48, "max_back_days": 31, "max_reason": 200}
+    assert card["limits"] == {"state_every": 5, "logs_every": 60, "pause_every": 30, "max_period_hours": 48, "max_back_days": 31, "max_reason": 200,
+                              "requeue_every": 30, "max_requeue_jobs": 20, "requeue_per_day": 100}
     assert card["limits"]["pause_every"] == monitor.PAUSE_EVERY and card["limits"]["max_reason"] == monitor.MAX_REASON
     assert key not in json.dumps(card) and api.db.meta(monitor.NOTE)["hash"] not in json.dumps(card)
 

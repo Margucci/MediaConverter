@@ -28,16 +28,22 @@ Admin downloads (vc/logexport.py, vc/redact.py). On top of that redaction (`Stri
 The two reading addresses change, start and delete nothing. The only values they write are the key's own
 note: when it was last used, and how often.
 
-One more address changes one thing (PAUSE):
+Two more addresses each change one thing (WRITES), each under a permission of its own:
 
-  /api/monitor/pause  POST with the key and a short reason: the queue is paused, as by the page's "Pause
-                      queue". Files in work go on. It cannot resume the queue, and it takes nothing else.
+  /api/monitor/pause    POST with the key and a short reason: the queue is paused, as by the page's "Pause
+                        queue". Files in work go on. It cannot resume the queue, and it takes nothing else.
+  /api/monitor/requeue  POST with the key, job numbers and a short reason: each named finished file is put
+                        back in line, exactly as the page's Retry does and under the same refusals (a
+                        conversion that took its original's place is never run again). It takes numbers
+                        of jobs the app already knows and nothing else: no path, no new file, no setting.
 
-It answers only while an Admin has switched the permission on in Settings (off unless switched on; kept in
-the key's own note, so it is in no backup and no export, and removing the key ends it). The reason is the
-sender's text: it is cut to plain characters of one line (`reason_text`), shown on the Queue page and
-written to the log. A pause is recorded by vc/serious.py, which also holds the app's own pauses; the two
-do not depend on each other.
+Each answers only while an Admin has switched its permission on in Settings (both off unless switched on,
+neither depends on the other; kept in the key's own note, so they are in no backup and no export, and
+removing the key ends them). A reason is the sender's text: it is cut to plain characters of one line
+(`reason_text`) and written to the log; a pause's reason is also shown on the Queue page. A pause is
+recorded by vc/serious.py, which also holds the app's own pauses; the two do not depend on each other.
+A requeue is held to MAX_REQUEUE_JOBS numbers a request and REQUEUE_PER_DAY files in 24 hours, so a
+program that goes round in a circle cannot keep a library encoding.
 """
 from __future__ import annotations
 
@@ -59,7 +65,10 @@ from . import log as applog
 from .db import ACTIVE, FINISHED
 
 PATHS = ("/api/monitor", "/api/monitor/logs")
-PAUSE = "/api/monitor/pause"     # the one address that changes something: POST only, and only while the permission is on
+PAUSE = "/api/monitor/pause"     # changes one thing: POST only, and only while its permission is on
+REQUEUE = "/api/monitor/requeue" # the same for putting finished files back in line
+WRITES = (PAUSE, REQUEUE)        # every address of the monitoring that changes something
+PERMISSIONS = {PAUSE: "may_pause", REQUEUE: "may_requeue"}   # the name of each one's permission in the key's note
 HEADER = "x-monitor-key"
 PREFIX = "vcm_"
 NOTE = "monitor"                 # the note in the database (Database.meta); never a setting, never in a backup
@@ -70,6 +79,10 @@ LOGS_EVERY = 60.0                # seconds between two answers of /api/monitor/l
 PAUSE_EVERY = 30.0               # seconds between two requests to pause
 MAX_PAUSE_BODY = 2048            # bytes of a request to pause; a longer one is refused unread
 MAX_REASON = 200                 # characters of the reason that is kept
+MAX_BODY = MAX_PAUSE_BODY        # the same limit for a request to requeue
+REQUEUE_EVERY = 30.0             # seconds between two requests to requeue
+MAX_REQUEUE_JOBS = 20            # job numbers one request may name
+REQUEUE_PER_DAY = 100            # files the key may put back in line within 24 hours
 DEFAULT_BACK = 86400             # /api/monitor without `since`
 MAX_BACK = 31 * 86400            # how far back `since` may reach
 MAX_PERIOD = 48 * 3600           # the longest period of one /api/monitor/logs
@@ -111,51 +124,114 @@ def create(db, by: str, now: float | None = None) -> dict:
     key = PREFIX + secrets.token_urlsafe(32)
     with _lock:
         _refused = 0
-        # The permission to pause belongs to the monitoring, not to one key: a key that replaces another keeps it as
-        # the card shows it. Removing the key removes the note and the permission with it.
+        # The permissions belong to the monitoring, not to one key: a key that replaces another keeps them as the card
+        # shows them, and the count of files put back in line with them, or a new key would be a way round the day's
+        # limit. Removing the key removes the note and everything in it.
         before = db.meta(NOTE) or {}
         db.set_meta(NOTE, {"hash": _hash(key), "created": now, "created_by": by, "expires": now + LIFETIME,
-                           "last_used": None, "used": 0, "recent": [], "refused": 0, "may_pause": bool(before.get("may_pause"))}, wiped=True)
+                           "last_used": None, "used": 0, "recent": [], "refused": 0, "may_pause": bool(before.get("may_pause")),
+                           "may_requeue": bool(before.get("may_requeue")), "requeued": list(before.get("requeued") or [])}, wiped=True)
     return {"key": key, **state(db, now)}
+
+
+def _set_may(db, name: str, on: bool) -> bool | None:
+    with _lock:
+        note = db.meta(NOTE)
+        if not note:
+            return None
+        if bool(note.get(name)) == bool(on):
+            return False
+        db.set_meta(NOTE, {**note, name: bool(on)}, wiped=True)
+    return True
 
 
 def set_may_pause(db, on: bool) -> bool | None:
     """Switch the permission to pause the queue on or off. None when there is no key: there is nothing to permit.
     Otherwise whether this changed anything."""
+    return _set_may(db, "may_pause", on)
+
+
+def set_may_requeue(db, on: bool) -> bool | None:
+    """The same for the permission to put finished files back in line. It never touches the permission to pause."""
+    return _set_may(db, "may_requeue", on)
+
+
+def permitted(db, path: str) -> bool:
+    """Whether a request with the key in force may use this address of WRITES now."""
     with _lock:
         note = db.meta(NOTE)
-        if not note:
-            return None
-        if bool(note.get("may_pause")) == bool(on):
-            return False
-        db.set_meta(NOTE, {**note, "may_pause": bool(on)}, wiped=True)
-    return True
+    return bool(note) and bool(note.get(PERMISSIONS[path]))
 
 
 def may_pause(db) -> bool:
     """Whether a request with the key in force may pause the queue now."""
-    with _lock:
-        note = db.meta(NOTE)
-    return bool(note) and bool(note.get("may_pause"))
+    return permitted(db, PAUSE)
+
+
+def may_requeue(db) -> bool:
+    """Whether a request with the key in force may put finished files back in line now."""
+    return permitted(db, REQUEUE)
+
+
+def _plain(text: str, missing: str) -> str:
+    """The sender's text as one line of plain characters: everything that is not a letter, a digit, punctuation
+    or a space becomes a space (line ends, control and formatting characters), runs of spaces become one, and it
+    is cut to MAX_REASON characters. Raises Bad with `missing` when nothing is left."""
+    plain = "".join(c if unicodedata.category(c)[0] in "LNPS" or c == " " else " " for c in text[:4 * MAX_REASON])
+    plain = " ".join(plain.split())[:MAX_REASON].strip()
+    if not plain:
+        raise Bad(missing)
+    return plain
 
 
 def reason_text(body: bytes) -> str:
-    """The reason of a request to pause, from its body: a JSON object with "reason" and nothing else. Raises Bad.
-
-    The text is the sender's. It is kept as one line of plain characters: everything that is not a letter, a
-    digit, punctuation or a space becomes a space (line ends, control and formatting characters), runs of
-    spaces become one, and it is cut to MAX_REASON characters."""
+    """The reason of a request to pause, from its body: a JSON object with "reason" and nothing else. Raises Bad."""
     try:
         sent = json.loads(body.decode("utf-8"))
     except (ValueError, UnicodeDecodeError, RecursionError):
         raise Bad('Send a JSON object with one text: {"reason": "..."}.') from None
     if not isinstance(sent, dict) or set(sent) != {"reason"} or not isinstance(sent["reason"], str):
         raise Bad('Send a JSON object with one text: {"reason": "..."}.')
-    plain = "".join(c if unicodedata.category(c)[0] in "LNPS" or c == " " else " " for c in sent["reason"][:4 * MAX_REASON])
-    plain = " ".join(plain.split())[:MAX_REASON].strip()
-    if not plain:
-        raise Bad("Give a reason: a few words on why the queue should stand.")
-    return plain
+    return _plain(sent["reason"], "Give a reason: a few words on why the queue should stand.")
+
+
+REQUEUE_SHAPE = 'Send a JSON object with job numbers and one text: {"jobs": [1, 2], "reason": "..."}.'
+
+
+def requeue_request(body: bytes) -> tuple[list[int], str]:
+    """The job numbers and the reason of a request to requeue: a JSON object with "jobs" and "reason" and nothing
+    else. Raises Bad. A number is a whole number above nought, written as a number: no text, no fraction, no true
+    or false, none twice, and at most MAX_REQUEUE_JOBS of them."""
+    try:
+        sent = json.loads(body.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError, RecursionError):
+        raise Bad(REQUEUE_SHAPE) from None
+    if not isinstance(sent, dict) or set(sent) != {"jobs", "reason"} or not isinstance(sent["reason"], str) or not isinstance(sent["jobs"], list):
+        raise Bad(REQUEUE_SHAPE)
+    jobs = sent["jobs"]
+    if not jobs or len(jobs) > MAX_REQUEUE_JOBS:
+        raise Bad(f"Name between 1 and {MAX_REQUEUE_JOBS} job numbers in one request.")
+    if any(type(n) is not int or not 0 < n < 2 ** 53 for n in jobs) or len(set(jobs)) != len(jobs):
+        raise Bad("A job number is a whole number above nought, and each is named once.")
+    return list(jobs), _plain(sent["reason"], "Give a reason: a few words on why these files should run again.")
+
+
+def requeue_room(db, now: float | None = None) -> int:
+    """How many more files the key may put back in line now: REQUEUE_PER_DAY within 24 hours."""
+    now = now or time.time()
+    with _lock:
+        note = db.meta(NOTE) or {}
+    return max(0, REQUEUE_PER_DAY - sum(1 for t in note.get("requeued") or [] if t > now - 86400))
+
+
+def note_requeued(db, count: int, now: float | None = None) -> None:
+    """Count files that were put back in line with the key."""
+    now = now or time.time()
+    with _lock:
+        note = db.meta(NOTE)
+        if note and count > 0:
+            kept = [t for t in note.get("requeued") or [] if t > now - 86400][-REQUEUE_PER_DAY:]
+            db.set_meta(NOTE, {**note, "requeued": kept + [now] * count}, wiped=True)
 
 
 def turn_off(db) -> bool:
@@ -171,7 +247,8 @@ def turn_off(db) -> bool:
 def _limits() -> dict:
     """The limits as the card's directions and the text for an agent state them, so neither can drift from the code."""
     return {"state_every": int(STATE_EVERY), "logs_every": int(LOGS_EVERY), "pause_every": int(PAUSE_EVERY), "max_period_hours": MAX_PERIOD // 3600,
-            "max_back_days": MAX_BACK // 86400, "max_reason": MAX_REASON}
+            "max_back_days": MAX_BACK // 86400, "max_reason": MAX_REASON, "requeue_every": int(REQUEUE_EVERY),
+            "max_requeue_jobs": MAX_REQUEUE_JOBS, "requeue_per_day": REQUEUE_PER_DAY}
 
 
 def state(db, now: float | None = None) -> dict:
@@ -181,11 +258,13 @@ def state(db, now: float | None = None) -> dict:
         note = db.meta(NOTE)
         pending = _refused
     if not note:
-        return {"on": False, "may_pause": False, "lifetime_days": LIFETIME // 86400, "limits": _limits()}
+        return {"on": False, "may_pause": False, "may_requeue": False, "lifetime_days": LIFETIME // 86400, "limits": _limits()}
     return {"on": True, "expired": now >= note["expires"], "created": note["created"], "created_by": note.get("created_by", ""),
             "expires": note["expires"], "last_used": note.get("last_used"), "used": note.get("used", 0),
             "used_24h": sum(1 for t in note.get("recent", []) if t > now - 86400), "refused": note.get("refused", 0) + pending,
-            "may_pause": bool(note.get("may_pause")), "lifetime_days": LIFETIME // 86400, "limits": _limits()}
+            "may_pause": bool(note.get("may_pause")), "may_requeue": bool(note.get("may_requeue")),
+            "requeued_24h": sum(1 for t in note.get("requeued") or [] if t > now - 86400),
+            "lifetime_days": LIFETIME // 86400, "limits": _limits()}
 
 
 def allowed(db, sent: str | None, now: float | None = None) -> bool:
@@ -236,13 +315,13 @@ class Limits:
 
     def __init__(self):
         self._guard = threading.Lock()
-        self._last = {PATHS[0]: 0.0, PATHS[1]: 0.0, PAUSE: 0.0}
+        self._last = {PATHS[0]: 0.0, PATHS[1]: 0.0, PAUSE: 0.0, REQUEUE: 0.0}
         self._writing = False
 
     def enter(self, path: str, now: float | None = None) -> float | None:
         """None: go ahead. Otherwise the seconds to wait."""
         now = now or time.time()
-        every = {PATHS[0]: STATE_EVERY, PATHS[1]: LOGS_EVERY, PAUSE: PAUSE_EVERY}[path]
+        every = {PATHS[0]: STATE_EVERY, PATHS[1]: LOGS_EVERY, PAUSE: PAUSE_EVERY, REQUEUE: REQUEUE_EVERY}[path]
         with self._guard:
             if path == PATHS[1] and self._writing:
                 return LOGS_EVERY
@@ -576,7 +655,8 @@ def summary(db, manager, sampler, since: float, now: float) -> dict:
              "mem_used_mb": g.get("mem_used_mb"), "mem_total_mb": g.get("mem_total_mb"), "temp_c": g.get("temp_c")} for g in latest.get("gpus") or []][:4]
     return {
         "schema": 1, "version": __version__, "time": now, "started": STARTED, "since": since, "key_expires": note.get("expires"),
-        "may_pause": bool(note.get("may_pause")),
+        "may_pause": bool(note.get("may_pause")), "may_requeue": bool(note.get("may_requeue")),
+        "requeue_left": max(0, REQUEUE_PER_DAY - sum(1 for t in note.get("requeued") or [] if t > now - 86400)),
         "queue": {"paused": bool(settings["paused"]),
                   "paused_by": {"by": stands.get("by"), "kind": stands.get("kind"), "at": stands.get("at")} if stands else None,
                   "in_schedule": bool(in_schedule(settings)), "waiting": db.waiting_counts(),

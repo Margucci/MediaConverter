@@ -36,7 +36,7 @@ STATE, LOGS = monitor.PATHS
 CARD = "/api/settings/monitor-key"
 # The card of an installation without a key. Since 0.22.0 it also says that the key may not pause the queue, and carries the
 # limits its directions state (held by test_the_monitoring_key_may_pause_the_queue_only_when_allowed_and_nothing_more.py).
-OFF = {"on": False, "may_pause": False, "lifetime_days": 90, "limits": monitor._limits()}
+OFF = {"on": False, "may_pause": False, "may_requeue": False, "lifetime_days": 90, "limits": monitor._limits()}
 
 
 @pytest.fixture(autouse=True)
@@ -143,8 +143,8 @@ def test_the_key_opens_no_other_route(client):
     for method, path in api_routes(c.app):
         if (method, path) in auth.OPEN or path in monitor.PATHS:
             continue
-        if path == monitor.PAUSE:
-            continue   # the one address the key may write to when an Admin allows it (0.22.0): held by a test file of its own
+        if path in monitor.WRITES:
+            continue   # the two addresses the key may write to when an Admin allows it (0.22.0): each held by a test file of its own
         for way in ways:
             res = TestClient(c.app).request(method, path, json={}, **way)
             assert res.status_code == 401 and res.json()["code"] == "signed_out", (method, path, list(way))
@@ -383,11 +383,12 @@ def test_the_gate_decides_the_two_addresses_before_anything_else(client):
     import inspect
     gate, own = inspect.getsource(api.gate), inspect.getsource(api._monitoring)
     assert gate.index("if path in monitor.PATHS") < gate.index('path.startswith("/api/")') < gate.index("accounts.user_for")
-    # Since 0.22.0 one more address is decided there: the one that pauses, which takes POST alone. The two that read take GET alone as before.
-    assert "request.headers.get(monitor.HEADER)" in own and "cookies" not in own and 'method != ("POST" if path == monitor.PAUSE else "GET")' in own
+    # Since 0.22.0 two more addresses are decided there: the ones that change something, which take POST alone. The two that read take GET alone as before.
+    assert "request.headers.get(monitor.HEADER)" in own and "cookies" not in own and 'method != ("POST" if path in monitor.WRITES else "GET")' in own
     source = open(api.__file__, encoding="utf-8").read()
     assert source.count("monitor.HEADER") == 1 and "x-monitor-key" not in source.lower().replace("monitor.header", "")
     assert monitor.PATHS == ("/api/monitor", "/api/monitor/logs") and monitor.HEADER == "x-monitor-key"
     under = sorted(path for _, path in api_routes(api.app) if path.startswith("/api/monitor"))
-    assert under == ["/api/monitor", "/api/monitor/logs", "/api/monitor/pause"], "nothing else lives under the monitoring address"
+    assert under == ["/api/monitor", "/api/monitor/logs", "/api/monitor/pause", "/api/monitor/requeue"], "nothing else lives under the monitoring address"
     assert [m for m, path in api_routes(api.app) if path == monitor.PAUSE] == ["POST"] and monitor.PAUSE == "/api/monitor/pause"
+    assert [m for m, path in api_routes(api.app) if path == monitor.REQUEUE] == ["POST"] and monitor.WRITES == (monitor.PAUSE, "/api/monitor/requeue")

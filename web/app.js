@@ -340,7 +340,8 @@ function programPanel(job, n, settings, paused) {
 const LINE_MAX = 5;
 // A job that was queued again says so before its name, while it waits and while it runs (the owner's wish): "Retry" after
 // someone pressed Retry, "App retry" when a pass of the app's own queued the file again (vc/recheck.py).
-const AGAIN = { retry: ["Retry", "Queued again with Retry"], app: ["App retry", "Queued again by the app itself, after a fix that changes this file's result"] };
+const AGAIN = { retry: ["Retry", "Queued again with Retry"], app: ["App retry", "Queued again by the app itself, after a fix that changes this file's result"],
+  agent: ["Agent retry", "Queued again from outside with the monitoring key"] };
 function againTag(job) {
   const said = AGAIN[job.again];
   return said && job.status !== "done" && job.status !== "skipped" && job.status !== "failed" && job.status !== "cancelled"
@@ -1846,8 +1847,15 @@ function agentText(m) {
     "",
     ...(m.may_pause ? [
       `You may pause the queue when, in your judgement, going on would do harm: POST ${at}/api/monitor/pause with the JSON body {"reason": "a few words"} (at most ${l.max_reason} characters, at most one request every ${l.pause_every} seconds).`,
-      "That is all you can change. Files in work go on, no new file starts, and only I resume the queue. Tell me at once when you have paused it, and why.",
-    ] : ["You can read only. You cannot change, start, pause or delete anything."]),
+      "Files in work go on, no new file starts, and only I resume the queue. Tell me at once when you have paused it, and why.",
+    ] : []),
+    ...(m.may_requeue ? [
+      `You may run finished files again by job number: POST ${at}/api/monitor/requeue with the JSON body {"jobs": [1, 2], "reason": "a few words"} (at most ${l.max_requeue_jobs} numbers a request, at most one request every ${l.requeue_every} seconds, at most ${l.requeue_per_day} files in 24 hours).`,
+      "  It does what the Retry button does: the file runs next. Use it for files that failed or were kept for a fault that a newer version has fixed, after that version is installed (the state names the version), and only for job numbers I gave you or that the state shows as failed.",
+      "  The answer lists each number as requeued or refused with a word: not_found, not_finished, converted (a finished conversion is never run again), source_gone, daily_limit. Do not ask again for a refused number. Tell me which files you queued again.",
+    ] : []),
+    ...(m.may_pause || m.may_requeue ? ["That is all you can change. You cannot add, cancel or delete a file, resume the queue or change a setting."]
+      : ["You can read only. You cannot change, start, pause or delete anything."]),
     ...(ends ? ["", `The key ends on ${ends}. Remind me two weeks before.`] : []),
   ].join("\n");
 }
@@ -1862,7 +1870,7 @@ function monitorSetup(m) {
       h("h3", {}, "1. In this app"),
       h("ol", { class: "plain steps" },
         h("li", {}, "Press ", h("b", {}, "Create key"), ". The key is shown once. Copy it straight into the secret store of the program that will read (step 3). Never paste it into a chat, a prompt, an address or a file that is shared."),
-        h("li", {}, "Optional: switch on ", h("b", {}, "Let the outside program pause the queue"), ". Without it the key reads only."),
+        h("li", {}, "Optional: switch on ", h("b", {}, "Let the outside program pause the queue"), " or ", h("b", {}, "Let the outside program run finished files again"), ". Each is off until you switch it on, and neither needs the other. Without them the key reads only."),
         h("li", {}, "A key ends after ", String(m.lifetime_days), " days. ", h("b", {}, "Replace key"), " makes a new one and ends the old one at once; ", h("b", {}, "Turn off"), " removes it.")),
       h("h3", {}, "2. The way in from outside"),
       h("p", { class: "msg" }, "The key is a secret that travels in a header. Across the internet it must travel over HTTPS only. Never open this app's port to the internet, and never send the key over plain http outside your own network."),
@@ -1908,13 +1916,18 @@ function monitorPanel() {
     state.monitorKey = made.key; delete made.key; state.monitor = made; redraw();
   });
   const off = guard(async () => {
-    if (!confirm("Turn remote monitoring off?\n\nThe key is removed, the monitoring addresses stop answering, and the permission to pause the queue ends with it.")) return;
+    if (!confirm("Turn remote monitoring off?\n\nThe key is removed, the monitoring addresses stop answering, and the permissions to pause the queue and to run files again end with it.")) return;
     state.monitor = await api("/settings/monitor-key", "DELETE"); state.monitorKey = null; toast("Remote monitoring is off."); redraw();
   });
   // The one thing the key may change, and only while this is switched on: pause the queue. Saved when it is changed.
   const mayPause = guard(async (e) => {
     const on = e.target.checked;
-    try { state.monitor = await api("/settings/monitor-key/pause", "PUT", { on }); toast(on ? "The outside program may now pause the queue." : "The outside program reads only."); }
+    try { state.monitor = await api("/settings/monitor-key/pause", "PUT", { on }); toast(on ? "The outside program may now pause the queue." : "The outside program no longer pauses the queue."); }
+    finally { redraw(); }
+  });
+  const mayRequeue = guard(async (e) => {
+    const on = e.target.checked;
+    try { state.monitor = await api("/settings/monitor-key/requeue", "PUT", { on }); toast(on ? "The outside program may now run finished files again." : "The outside program no longer queues files again."); }
     finally { redraw(); }
   });
   const shown = key ? h("div", { class: "keyonce", id: "monitor-key-box" },
@@ -1926,7 +1939,7 @@ function monitorPanel() {
     h("div", { class: "between" }, h("h2", { class: "label", style: "margin:0" }, "Remote monitoring"),
       m.on ? h("span", { class: m.expired ? "st skip" : "st ok", id: "monitor-state" }, m.expired ? "Key expired" : "On") : h("span", { class: "msg", id: "monitor-state" }, "Off")),
     h("div", { class: "monitorbody" },
-      h("p", { class: "msg", style: "margin:0" }, "Lets an outside program read the queue's state and the redacted log. It sees no file names and cannot start or delete anything; it can change one thing, and only if you allow it below: pause the queue. "
+      h("p", { class: "msg", style: "margin:0" }, "Lets an outside program read the queue's state and the redacted log. It sees no file names and cannot add or delete anything; it can change two things, each only if you allow it below: pause the queue, and run finished files again. "
         + "It answers only to its key, sent in the header X-Monitor-Key to /api/monitor and /api/monitor/logs. "
         + `A key ends after ${m.lifetime_days} days.`),
       shown,
@@ -1935,8 +1948,15 @@ function monitorPanel() {
         h("span", {}, h("b", {}, "Let the outside program pause the queue. "),
           "Off unless you switch it on. With it, a request with the key to /api/monitor/pause pauses the queue and gives a reason, which the Queue page shows. Files in work go on. "
           + "It cannot resume the queue or change anything else; resuming is yours. This is apart from the app's own pause at a serious error (Settings > General): either works without the other.")) : null,
+      m.on ? h("label", { class: "field check", id: "monitor-requeue-row" },
+        h("input", { type: "checkbox", id: "monitor-may-requeue", checked: m.may_requeue ? "" : null, onchange: mayRequeue }),
+        h("span", {}, h("b", {}, "Let the outside program run finished files again. "),
+          `Off unless you switch it on. With it, a request with the key to /api/monitor/requeue names job numbers and a reason, and each of those files is put back in line as by Retry: it runs next, and the queue's line marks it "Agent retry". `
+          + `It is refused what Retry is refused: a finished conversion is never run again. It cannot add, cancel or delete a file. At most ${(m.limits || {}).max_requeue_jobs} files a request and ${(m.limits || {}).requeue_per_day} in 24 hours. `
+          + "Meant for running files again after an update that fixes their fault. It does not depend on the permission to pause.")) : null,
       m.on ? kv([["Key created", `${when(m.created)}${m.created_by ? ` by ${m.created_by}` : ""}`], [m.expired ? "Ended" : "Ends", when(m.expires)], ["Last used", when(m.last_used)],
-        ["Requests in the last 24 hours", (m.used_24h || 0).toLocaleString()], ["Refused requests", (m.refused || 0).toLocaleString()]]) : null,
+        ["Requests in the last 24 hours", (m.used_24h || 0).toLocaleString()], ["Refused requests", (m.refused || 0).toLocaleString()],
+        ...(m.may_requeue || m.requeued_24h ? [["Files queued again in the last 24 hours", (m.requeued_24h || 0).toLocaleString()]] : [])]) : null,
       h("div", { class: "actions" },
         h("button", { type: "button", class: m.on ? "quiet" : "", id: "monitor-create", onclick: create }, m.on ? "Replace key" : "Create key"),
         m.on ? h("button", { type: "button", class: "quiet", id: "monitor-off", onclick: off }, "Turn off") : null),
