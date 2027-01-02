@@ -1,0 +1,83 @@
+name: Weekly check for newer ffmpeg builds
+
+# Once a week: are there newer releases of the two ffmpeg builds the image installs? If so, the whole test suite and an
+# image build run on them in this job's own copy of the repository, and an issue proposes the change with the result.
+# Nothing is committed, pushed, published or installed here: the change itself stays a person's commit.
+# (GitHub switches a schedule off after 60 days without activity in a public repository; "Run workflow" starts it by hand.)
+on:
+  schedule:
+    - cron: "17 9 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  look:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write   # for the one issue that proposes the change; nothing else is written
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false   # downloaded programs run below: no token is left where they could read it
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Compare the installed builds with the newest releases
+        id: find
+        env:
+          GITHUB_TOKEN: ${{ github.token }}   # read only, for the two public release lists
+        run: python .github/scripts/ffmpeg_candidates.py find candidates.json
+      - name: Is this proposal open already?
+        id: known
+        if: steps.find.outputs.found == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TITLE: ${{ steps.find.outputs.title }}
+        run: |
+          if gh api "repos/$GITHUB_REPOSITORY/issues?state=open&per_page=100" --jq '.[].title' | grep -Fxq "$TITLE"; then
+            echo "open=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "open=false" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Put the newer builds in this copy of the repository
+        if: steps.find.outputs.testable == 'true' && steps.known.outputs.open == 'false'
+        run: |
+          python .github/scripts/ffmpeg_candidates.py apply candidates.json
+          git diff -- Dockerfile .github/workflows/build.yml > proposal.diff
+          mkdir jf && tar -xJf jf.tar.xz -C jf
+          mkdir ff && tar -xJf ff.tar.xz -C ff --strip-components=1
+          jf/ffmpeg -hide_banner -version | head -n 1
+          ff/bin/ffmpeg -hide_banner -filters | grep -q libvmaf
+          {
+            echo "VC_FFMPEG=$PWD/jf/ffmpeg"
+            echo "VC_FFPROBE=$PWD/jf/ffprobe"
+            echo "VC_FFMPEG_VMAF=$PWD/ff/bin/ffmpeg"
+          } >> "$GITHUB_ENV"
+          echo "$PWD/jf" >> "$GITHUB_PATH"
+      - name: Run the tests on them
+        id: tests
+        if: steps.find.outputs.testable == 'true' && steps.known.outputs.open == 'false'
+        run: |
+          pip install --require-hashes -r requirements.txt -r requirements-dev.txt
+          if pytest -q > tests.txt 2>&1; then echo "result=passed" >> "$GITHUB_OUTPUT"; else echo "result=failed" >> "$GITHUB_OUTPUT"; fi
+          tail -n 40 tests.txt
+      - name: Build the image with them, without publishing it
+        id: image
+        if: steps.find.outputs.testable == 'true' && steps.known.outputs.open == 'false'
+        run: |
+          rm -rf jf ff jf.tar.xz ff.tar.xz candidate.deb   # the downloads are no part of the image
+          if docker build -t ffmpeg-candidate . > image.txt 2>&1; then echo "result=built" >> "$GITHUB_OUTPUT"; else echo "result=failed" >> "$GITHUB_OUTPUT"; fi
+          tail -n 20 image.txt
+      - name: Propose the change in an issue
+        if: steps.find.outputs.found == 'true' && steps.known.outputs.open == 'false'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TITLE: ${{ steps.find.outputs.title }}
+          TESTS: ${{ steps.tests.outputs.result || 'not run' }}
+          IMAGE: ${{ steps.image.outputs.result || 'not run' }}
+        run: |
+          python .github/scripts/ffmpeg_candidates.py report candidates.json "$TESTS" "$IMAGE" tests.txt proposal.diff > issue.md
+          gh api -X POST "repos/$GITHUB_REPOSITORY/issues" -f title="$TITLE" -F body=@issue.md --jq '.html_url'
