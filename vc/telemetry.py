@@ -280,6 +280,11 @@ class Sampler:
         return {"range": name, "seconds": seconds, "points": [p for p in points if p["t"] >= start],
                 "events": [e for e in list(_events) if e["t"] >= start]}
 
+    def latest(self) -> dict:
+        """The newest sample alone, without the history."""
+        with self._lock:
+            return dict(self._latest)
+
     def snapshot(self) -> dict:
         recent = self.history("2m")
         with self._lock:

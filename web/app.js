@@ -14,7 +14,7 @@ const state = { me: null, view: "queue", status: null, jobs: [], jobsTotal: 0, j
   pageSize: [10, 25, 50, 100, 150, 200].includes(Number(localStorage.getItem("vc-page-size"))) ? Number(localStorage.getItem("vc-page-size")) : 50,
   browsePath: "", selected: new Set(), timer: null,
   filter: "", sysRange: ["2m", "15m", "1h"].includes(localStorage.getItem("vc-range")) ? localStorage.getItem("vc-range") : localStorage.getItem("vc-range") ? "1h" : "2m",
-  chartOpen: localStorage.getItem("vc-chart") !== "closed", memOpen: localStorage.getItem("vc-memory") === "open", recent: [],
+  recent: [],
   sysHistory: null, sysHover: null, chartW: 0, stats: null, statsDays: 30, statsAt: 0, statsFolder: "", statsBy: "files", statsOpen: {}, tb: { paths: [], count: 50, share: 0, codec: "hevc", plan: null, planFor: "", seed: null } };
 
 // The two panels under the cards of the Queue page, "Recently finished" and the Rundown, open and close. On a wide
@@ -75,6 +75,24 @@ function toast(text) {
   t.classList.add("show");
   clearTimeout(toast.timer);
   toast.timer = setTimeout(() => t.classList.remove("show"), 3500);
+}
+// Puts a text on the clipboard and says so. The browser's clipboard is open to a page only on https and on
+// localhost; an app opened by its plain address in the home network gets the older way, a field that is selected
+// and copied. The field stands outside the page's content, so no redraw is held up by it. When neither way works
+// the text can still be selected by hand: a selection outlasts the page's redraws (keepSelection).
+async function copyText(text, done) {
+  try {
+    if (navigator.clipboard && window.isSecureContext) { await navigator.clipboard.writeText(text); toast(done); return true; }
+  } catch (e) { /* refused: the older way follows */ }
+  const back = document.activeElement, field = h("textarea", { readonly: "", "aria-hidden": "true", style: "position:fixed;top:0;left:0;width:1px;height:1px;opacity:0" });
+  field.value = text;
+  document.body.append(field);
+  let ok = false;
+  try { field.select(); ok = document.execCommand("copy"); } catch (e) { ok = false; }
+  field.remove();
+  if (back && back.focus) back.focus();
+  toast(ok ? done : "This browser did not allow the copy. Select the text and copy it by hand.");
+  return ok;
 }
 // A handler that asks the server. The control that was pressed shows at once that the press was taken ("busy"),
 // until the answer is in: on a slow line nothing else on the page moves before that.
@@ -315,25 +333,20 @@ function programPanel(job, n, settings, paused) {
     warningLine(job));
 }
 
-// Files that have been analyzed and wait for the encoder, and encoded files that wait to be verified.
-function linePanel(jobs) {
-  if (!jobs.length) return null;
-  const group = (what, title, note) => {
-    const rows = jobs.filter((job) => job.detail.waiting === what).sort((a, b) => a.id - b.id);
-    if (!rows.length) return null;
-    return h("div", { class: "linegroup" },
-      h("div", { class: "between" }, h("span", { class: "label", style: "color:var(--text)" }, `${title} · ${rows.length}`), h("span", { class: "msg" }, note)),
-      rows.map((job) => h("div", { class: "linerow" },
-        h("span", { class: "file mono" }, job.kind === "test" ? h("span", { class: "tag" }, "Test") : null, base(job.path)),
-        h("span", { class: "msg" }, job.message),
-        h("span", { class: "actions" },
-          h("button", { need: "operator", class: "quiet small", onclick: guard(() => api(`/jobs/${job.id}/cancel`, "POST").then(refresh)) }, "Cancel"),
-          h("button", { class: "quiet small", onclick: () => showJob(job.id) }, "Details")))));
-  };
-  return h("section", { class: "panel block inline" },
-    h("div", { class: "label" }, "In line"),
-    group("verify", "Encoded, waiting to be verified", "one file is verified at a time, up to 5 wait"),
-    group("encode", "Analyzed, waiting to encode", "one file encodes at a time, up to 5 wait"));
+// Files that have been analyzed and wait for the encoder, and encoded files that wait to be verified: one list each,
+// side by side with Recently finished below the files in work. A list always has the height of its five lines (the most
+// that wait at a step, worker.ENCODE_QUEUE and VERIFY_QUEUE), so nothing below it moves when a file joins or leaves.
+// A click on a name opens the file's details.
+const LINE_MAX = 5;
+function lineList(what, title, jobs) {
+  const rows = jobs.filter((job) => job.detail.waiting === what).sort((a, b) => a.id - b.id);
+  return h("section", { class: "panel block linelist", id: `line-${what}` },
+    h("div", { class: "between" }, h("span", { class: "label" }, `${title} · ${rows.length} of ${LINE_MAX}`)),
+    h("div", { class: "linerows" }, rows.length ? rows.map((job) => h("div", { class: "linerow" },
+      h("button", { type: "button", class: "file mono", title: base(job.path), "aria-label": `Details of ${base(job.path)}`, onclick: () => showJob(job.id) },
+        job.kind === "test" ? h("span", { class: "tag" }, "Test") : null, base(job.path)),
+      h("button", { need: "operator", type: "button", class: "linkbtn", "aria-label": `Cancel ${base(job.path)}`, onclick: guard(() => api(`/jobs/${job.id}/cancel`, "POST").then(refresh)) }, "Cancel")))
+      : h("div", { class: "empty" }, "No file is waiting")));
 }
 
 function gauge(label, value, pct) {
@@ -439,29 +452,28 @@ function timeline(history, shown) {
 const foldArrow = (open) => svg("svg", { class: "foldarrow", "aria-hidden": "true", width: 12, height: 12, viewBox: "0 0 12 12" },
   svg("path", { d: open ? "M2 4l4 4 4-4" : "M4 2l4 4-4 4", fill: "none", stroke: "currentColor", "stroke-width": 1.8, "stroke-linecap": "round", "stroke-linejoin": "round" }));
 
-// Memory: a heading that opens and closes the four lines of the breakdown (kept in this browser), and a bar that
-// shows the same lines in a box while the pointer or the keyboard is on it. Returns the half-row and the lines.
+// Memory: one bar, and the four lines of its breakdown in a box while the pointer or the keyboard is on the bar. A tap
+// opens and closes the box on a touch screen, which has no pointer to rest on it. (Until 0.20.0 the heading also folded
+// the same lines out below the bar.)
+let memTouched = 0;
 function memoryPanel(sys) {
   const m = sys.memory, gb = (b) => `${(b / 1073741824).toFixed(1)} GB`;
-  if (!m || !m.total) return [null, null];
+  if (!m || !m.total) return null;
   const parts = [["This app", m.app, "var(--s1)"], ["ZFS cache", m.zfs_cache, "var(--s3)"], [m.app === null && m.zfs_cache === null ? "In use" : "Everything else", m.other, "var(--s-other)"]]
     .filter((p) => p[1] !== null && p[1] !== undefined);
   const lines = () => [...parts.map(([name, v, color]) => h("div", {}, h("i", { style: `background:${color}` }), h("span", {}, name), h("span", { class: "mono" }, gb(v)))),
     h("div", {}, h("i", { class: "free" }), h("span", {}, "Free"), h("span", { class: "mono" }, gb(m.free)))];
-  const tip = h("div", { class: "tip memtip", hidden: !state.memHover }, h("b", {}, `${gb(m.total)} installed`), h("div", { class: "legend" }, lines()));
+  const tip = h("div", { class: "tip memtip", id: "memory-breakdown", hidden: !state.memHover }, h("b", {}, `${gb(m.total)} installed`), h("div", { class: "legend" }, lines()));
   const show = (on) => () => { state.memHover = on; tip.hidden = !on; };
-  const open = state.memOpen;
-  const head = h("button", { type: "button", class: "foldhead", id: "memory-fold", "aria-expanded": open ? "true" : "false", "aria-controls": "memory-lines",
-    title: open ? "Hide the breakdown" : "Show the breakdown",
-    onclick: () => { state.memOpen = !open; localStorage.setItem("vc-memory", state.memOpen ? "open" : "closed"); render(); } },
-    foldArrow(open), h("span", { class: "label", style: "color:var(--text)" }, "Memory"));
-  const half = h("div", { class: "gauge membox" },
-    h("div", { class: "between" }, head, h("span", { class: "mono", style: "font-size:13px" }, gb(m.total))),
-    h("div", { class: "stack", tabindex: 0, role: "img", "aria-label": `Memory: ${parts.map((p) => `${p[0]} ${gb(p[1])}`).join(", ")}, free ${gb(m.free)}, ${gb(m.total)} installed`,
-      onmouseenter: show(true), onmouseleave: show(false), onfocus: show(true), onblur: show(false) },
+  // A tap also sends the mouse's events after its own (enter, then leave): those must not close what the tap opened.
+  const byMouse = (on) => () => { if (Date.now() - memTouched > 800) show(on)(); };
+  return h("div", { class: "gauge membox" },
+    h("div", { class: "between" }, h("span", { class: "label", style: "color:var(--text)" }, "Memory"), h("span", { class: "mono", style: "font-size:13px" }, gb(m.total))),
+    h("div", { class: "stack", id: "memory-bar", tabindex: 0, role: "img", "aria-label": `Memory: ${parts.map((p) => `${p[0]} ${gb(p[1])}`).join(", ")}, free ${gb(m.free)}, ${gb(m.total)} installed`,
+      onmouseenter: byMouse(true), onmouseleave: byMouse(false), onfocus: show(true), onblur: show(false),
+      onpointerup: (e) => { if (e.pointerType !== "mouse") { memTouched = Date.now(); show(tip.hidden)(); } } },
       parts.map(([, v, color]) => h("i", { style: `width:${Math.max(0.6, 100 * v / m.total).toFixed(2)}%;background:${color}` }))),
     tip);
-  return [half, open ? h("div", { class: "legend two", id: "memory-lines" }, lines()) : null];
 }
 
 function sidePanel(st) {
@@ -482,25 +494,21 @@ function sidePanel(st) {
   };
   const known = (v) => v !== null && v !== undefined;
   const pair = (...kids) => { const there = kids.filter(Boolean); return there.length ? h("div", { class: there.length > 1 ? "pair" : "pair one" }, there) : null; };
-  const [memory, memoryLines] = memoryPanel(sys);
-  const open = state.chartOpen;
+  const memory = memoryPanel(sys);
   // Top to bottom: the processor, memory beside the processor's temperature, then the graphics card, then the history
-  // of the bars above, which a click on its heading opens and closes.
+  // of the bars above. The history is always shown: the files in work beside this panel share its height, so a chart
+  // that could be hidden would move everything below.
   const kids = [h("div", { class: "label" }, gpu ? `System · ${gpu.name}` : "System"),
     bar("cpu"),
     pair(memory, known(sys.cpu_temp_c) ? gauge("CPU temp", `${Math.round(sys.cpu_temp_c)} °C`, sys.cpu_temp_c) : null),
-    memoryLines,
     bar("gpu"),
     pair(bar("dec"), bar("enc")),
     pair(gpu && gpu.mem_total_mb ? gauge("VRAM", `${(gpu.mem_used_mb / 1024).toFixed(1)} / ${(gpu.mem_total_mb / 1024).toFixed(0)} GB`, 100 * gpu.mem_used_mb / gpu.mem_total_mb) : null,
       gpu && known(gpu.temp_c) ? gauge("GPU temp", `${gpu.temp_c} °C`, gpu.temp_c) : null),
     gpu ? null : h("div", { class: "msg" }, "No GPU telemetry. Load and VRAM are reported for NVIDIA cards (nvidia-smi) and AMD cards (sysfs). Intel does not expose them here."),
-    shown.length ? h("div", { class: "ranges" },
-      h("button", { type: "button", class: "foldhead", id: "chart-fold", "aria-expanded": open ? "true" : "false", title: open ? "Hide the chart" : "Show the chart",
-        onclick: () => { state.chartOpen = !open; localStorage.setItem("vc-chart", state.chartOpen ? "open" : "closed"); render(); if (state.chartOpen) refresh(); } },
-        foldArrow(open), h("span", { class: "msg" }, "History")),
-      open ? RANGES.map(([name, label]) => h("button", { class: name === range ? "solid small" : "quiet small", "aria-pressed": name === range ? "true" : "false", onclick: () => setRange(name) }, label)) : null) : null,
-    ...(shown.length && open ? timeline(history, shown) : [])];
+    shown.length ? h("div", { class: "ranges", id: "chart-ranges" }, h("span", { class: "msg" }, "History"),
+      RANGES.map(([name, label]) => h("button", { class: name === range ? "solid small" : "quiet small", "aria-pressed": name === range ? "true" : "false", onclick: () => setRange(name) }, label))) : null,
+    ...(shown.length ? timeline(history, shown) : [])];
   const panel = h("aside", { class: "panel side" }, kids);
   requestAnimationFrame(() => {  // the chart is drawn in real pixels, so it follows the panel's width
     // A panel that a later redraw has already replaced measures 0 wide: acting on it would redraw again, and two
@@ -521,19 +529,49 @@ function queueFoldHead(key, name) {
     title: open ? `Hide ${name}` : `Show ${name}`, onclick: () => { setQueuePanel(key, !open); render(); } }, foldArrow(open), h("span", { class: "label" }, name));
 }
 function recentPanel() {
-  const rows = state.recent || [];
-  if (!rows.length) return null;
-  return h("section", { class: "panel block recent", id: "recent" },
+  const rows = state.recent || [], open = state.queueOpen.recent;
+  // The third of the three lists below the files in work, always there and five lines high like the two beside it. On a
+  // window narrower than a very wide screen the reason stands in its short form (History's second filter), the whole
+  // sentence in the tooltip; app.css shows the one or the other.
+  return h("section", { class: "panel block recent" + (open ? "" : " closed"), id: "recent" },
     h("div", { class: "between" }, queueFoldHead("recent", "Recently finished"), h("a", { href: "#history", class: "msg" }, "All of History")),
-    !state.queueOpen.recent ? null : h("div", { class: "recentlist", id: "recent-body" }, rows.map((job) => h("button", { type: "button", class: "recentrow", onclick: () => showJob(job.id), "aria-label": `Details of ${base(job.path)}` },
-      h("span", { class: "file mono" }, job.kind === "check" ? h("span", { class: "tag" }, "Check") : null, base(job.path)),
-      h("span", { class: "result" }, statusCell(job), job.status !== "done" || job.kind === "check" ? h("span", { class: "msg" }, job.message) : null),
-      h("span", { class: "msg when" }, job.finished ? timeOfDay(job.finished) : "")))));
+    !state.queueOpen.recent ? null : h("div", { class: "recentlist", id: "recent-body" }, rows.length ? rows.map((job) => h("button", { type: "button", class: "recentrow", onclick: () => showJob(job.id), "aria-label": `Details of ${base(job.path)}` },
+      h("span", { class: "file mono", title: base(job.path) }, job.kind === "check" ? h("span", { class: "tag" }, "Check") : null, base(job.path)),
+      h("span", { class: "result" }, statusCell(job), job.status !== "done" || job.kind === "check"
+        ? h("span", { class: "msg", title: job.message }, h("span", { class: "short" }, job.reason || job.message), h("span", { class: "full" }, job.message)) : null),
+      h("span", { class: "msg when" }, job.finished ? timeOfDay(job.finished) : "")))
+      : h("div", { class: "empty" }, "Nothing has finished yet.")));
+}
+
+// One click used to delete an entry, and one click a whole list: each asks first now, and says what goes with it.
+const confirmRemove = (job) => confirm(`Remove job ${job.id} from History?\n\nThe entry goes with its scores and details${job.kind === "convert" && job.status === "done" ? ", and with the original's date, which the repair of file dates needs" : ""}. No video file is touched.`);
+const confirmClearHistory = () => confirm(`Clear the whole History${state.jobsAll ? ` (${state.jobsAll.toLocaleString()} ${state.jobsAll === 1 ? "entry" : "entries"})` : ""}?\n\nEvery finished entry goes with its scores and details, and with them the buttons to view side by side and to put an original back, and the original's date, which the repair of file dates needs (Settings > Quality and files). No video file is touched. This cannot be undone.`);
+const confirmClearWaiting = (waiting) => confirm(`Take ${waiting ? `all ${waiting.toLocaleString()} waiting ${waiting === 1 ? "file" : "files"}` : "every waiting file"} out of the queue?\n\nFiles in work go on. No video file is touched; a watched folder queues its files again at its next scan.`);
+
+// History on a phone: one entry below the other, each with its file name in full, its result, the time it finished and
+// its sizes (or, where nothing was converted, the short reason). A tap opens the details, which hold everything else and
+// Retry; Remove is offered on a wider screen only. The job number stays, as in every list.
+const phone = window.matchMedia("(max-width:640px)");
+phone.addEventListener("change", () => { if (state.view === "history" && !histRedraw()) render(); });
+const shortDay = (ts) => new Date(ts * 1000).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+function jobCards(jobs) {
+  return h("div", { class: "hcards", id: "hist-cards" }, jobs.map((job) => {
+    const converted = job.status === "done" && job.output_size;
+    const open = () => showJob(job.id);
+    return h("div", { class: "hcard click", role: "button", tabindex: 0, onclick: open, onkeydown: (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); open(); } } },
+      h("div", { class: "hname" }, job.kind === "test" ? h("span", { class: "tag" }, "Test") : job.kind === "check" ? h("span", { class: "tag" }, "Check") : null, base(job.path)),
+      h("div", { class: "hline" }, h("span", {}, statusCell(job)), h("span", { class: "msg finished", title: job.finished ? `Finished ${new Date(job.finished * 1000).toLocaleString()}` : null }, job.finished ? shortDay(job.finished) : "")),
+      warningLine(job),
+      h("div", { class: "hline" },
+        h("span", { class: "hfacts", title: converted || job.kind === "check" ? null : job.message }, converted ? `${bytes(job.source_size)} → ${bytes(job.output_size)}` : job.status === "done" ? bytes(job.source_size) : job.reason || job.message || bytes(job.source_size)),
+        h("span", { class: "hfacts jobno" }, `Job ${job.id}`)));
+  }));
 }
 
 // History's table. (The Queue page lists waiting files in its own table, rundownTable below.)
 function jobTable(jobs, settings) {
   if (!jobs.length) return h("div", { class: "empty" }, "Nothing has finished yet.");
+  if (phone.matches) return jobCards(jobs);
   // The first column is the job number, the one the details, the Issues page, the log and the exports name an entry by.
   // It stands where the place in the list stood until 0.18.0: one number for an entry, the same on every page.
   const rows = jobs.map((job) => h("tr", { class: "click", onclick: () => showJob(job.id) },
@@ -544,9 +582,12 @@ function jobTable(jobs, settings) {
     h("td", { class: "mono", style: "font-size:13px;white-space:nowrap" }, job.status === "done" && job.output_size ? `${bytes(job.source_size)} → ${bytes(job.output_size)}` : bytes(job.source_size)),
     h("td", {}, statusCell(job), warningLine(job), job.status !== "done" || job.kind === "check" ? h("div", { class: "msg", style: "max-width:340px" }, job.message) : null),
     h("td", { class: "mono finished", style: "font-size:13px;white-space:nowrap", title: job.finished ? `Finished ${new Date(job.finished * 1000).toLocaleString()}` : null }, finishedAt(job)),
-    h("td", {}, h("div", { class: "actions" },
+    h("td", {}, h("div", { class: "actions rowbtns" },
+      // No Retry on a converted file: the file at that place is the app's own output, and a Retry would clear the entry's
+      // scores and the original's date (which the repair of file dates needs). The details offer it once the original is back.
+      job.kind === "convert" && job.status === "done" ? null :
       h("button", { need: "operator", class: "quiet small", onclick: guard((e) => { e.stopPropagation(); return api(`/jobs/${job.id}/retry`, "POST").then(() => { state.issues = null; toast("Next in line."); return refresh(); }); }) }, "Retry"),
-      h("button", { need: "operator", class: "quiet small", "aria-label": "Remove from history", onclick: guard((e) => { e.stopPropagation(); return api(`/jobs/${job.id}`, "DELETE").then(refresh); }) }, "Remove")))));
+      h("button", { need: "operator", class: "quiet small", "aria-label": "Remove from history", onclick: guard((e) => { e.stopPropagation(); if (!confirmRemove(job)) return null; return api(`/jobs/${job.id}`, "DELETE").then(refresh); }) }, "Remove")))));
   return h("div", { class: "scroll" }, h("table", {},
     h("thead", {}, h("tr", {}, ["Job", "File", "Conversion", "Quality", "Size", "Status", "Finished", ""].map((t) => h("th", { scope: "col" }, t)))),
     h("tbody", {}, rows)));
@@ -645,8 +686,10 @@ const PREPARE_TEXT = "Finishes the files being worked on now and starts no new o
 const prepareForUpdate = guard(async () => { await api("/update/prepare", "POST"); await refresh(); render(); toast("Preparing for update: no new file starts."); });
 const cancelPrepare = guard(async () => { await api("/update/cancel", "POST"); await refresh(); render(); toast("Cancelled. The queue goes on as it was."); });
 function installSteps(image) {
+  const address = image || "ghcr.io/margucci/mediaconverter:latest";
   return h("ol", { class: "plain steps" },
-    h("li", {}, "Fetch the new image: ", h("span", { class: "mono" }, image || "ghcr.io/margucci/mediaconverter:latest"), "."),
+    h("li", {}, "Fetch the new image: ", h("span", { class: "mono", id: "image-address" }, address), ". ",
+      h("button", { type: "button", class: "quiet small copy", id: "copy-image-address", title: "Copy the image's address", onclick: () => copyText(address, "The address was copied.") }, "Copy URL")),
     h("li", {}, "Start the app again from it. On TrueNAS: open the app under Apps and choose Update, or Edit and Save to redeploy it. With Docker Compose: ", h("span", { class: "mono" }, "docker compose pull"), ", then ", h("span", { class: "mono" }, "docker compose up -d"), "."),
     h("li", {}, "Reload this page. The start ends the preparation, and the queue goes on by itself unless you had paused it before."));
 }
@@ -723,26 +766,35 @@ function doneAround(done, now, locale = []) {
   return `${at.toLocaleDateString(locale, { month: "short", day: "numeric" })} at ${hour}`;
 }
 
+const PLACES = [["verify", "Verify", "No file is being verified", ["verifying", "finalizing"]], ["encode", "Encode", "No file is being encoded", ["encoding"]],
+  ["analyze", "Analyze", "No file is being analyzed", ["analyzing", "sampling"]]];
+// The files in work by place, top to bottom: [{ key, title, none, jobs }]. Every file in work has one place.
+function placesOf(working) {
+  return PLACES.map(([key, title, none, statuses]) => ({ key, title, none, jobs: working.filter((job) => statuses.includes(job.status)) }));
+}
 function viewQueue() {
   const st = state.status;
   if (!st) return [h("div", { class: "panel empty" }, "Connecting…")];
   const active = st.active.filter(Boolean);
-  // A file that is being worked on gets a panel. Files standing in line, for the encoder or to be verified, share one list.
-  // The server sends them by step, the last step first: only one file encodes or is verified at a time, so the file
-  // nearest its end is on top. "Channel N" is the card's place on the page.
+  // Three places that always stand, top to bottom: Verify, Encode, Analyze. A file in work has its card at the place of
+  // its step; a place without a file is a dashed box that says so. Only one file encodes and one is verified at a time,
+  // so the page keeps its height whatever is in work, and the three places share the height of the System panel beside
+  // them. More files at one place (several analyzed at once, by setting) each get a card there, and the page grows.
+  // "Channel N" is the card's place on the page, counted over the files in work.
   const working = active.filter((job) => !job.detail.waiting);
   const preparing = updateState().preparing;
-  const programs = working.length
-    ? working.map((job, i) => programPanel(job, i + 1, st.settings, (st.paused || []).includes(job.id)))
-    : [h("section", { class: "panel program strip idle" }, h("div", { class: "empty" },
-        preparing ? "No file is in work. None starts while the app is prepared for an update." : st.settings.paused ? "The queue is paused." : "No file is in work."))];
-  const line = linePanel(active.filter((job) => job.detail.waiting));
-  if (line) programs.push(line);
+  const why = preparing ? ": none starts while the app is prepared for an update" : st.settings.paused ? ": the queue is paused" : "";
+  let channel = 0;
+  const programs = placesOf(working).flatMap(({ key, title, none, jobs }) => (jobs.length
+    ? jobs.map((job) => programPanel(job, ++channel, st.settings, (st.paused || []).includes(job.id)))
+    : [h("section", { class: "panel program strip idle", id: `place-${key}` }, h("div", { class: "line" }, h("span", { class: "label ch" }, title), h("span", { class: "msg" }, none + (key === "analyze" ? why : ""))))]));
+  const inLine = active.filter((job) => job.detail.waiting);
   const waiting = state.jobsTotal;
   return [
     ...queueNotices(st),
     h("div", { class: "row" }, h("div", { class: "worklist" }, programs), sidePanel(st)),
-    recentPanel(),   // across the page, above the Rundown
+    // One row of three lists above the Rundown: the files that wait for a step, and the last ones that finished.
+    h("div", { class: "trio", id: "lines" }, lineList("verify", "Waiting to be verified", inLine), lineList("encode", "Waiting to encode", inLine), recentPanel()),
     h("section", { class: "panel block", id: "rundown" },
       h("div", { class: "between" },
         // The count stands beside the name, in the style of the header's "3 in work", so it shows while the panel is closed.
@@ -751,7 +803,7 @@ function viewQueue() {
           waiting ? queueFinish(st) : null),
         h("div", { class: "actions" },
           h("button", { need: "operator", class: st.settings.paused ? "solid" : "quiet", onclick: guard(() => { const to = !st.settings.paused; return drawnAhead((now) => { now.settings.paused = to; }, api("/settings", "PUT", { paused: to })); }) }, st.settings.paused ? "Resume queue" : "Pause queue"),
-          h("button", { need: "operator", class: "quiet", onclick: guard(() => api("/jobs/clear?which=queued", "POST").then(refresh)) }, "Clear waiting"),
+          h("button", { need: "operator", class: "quiet", onclick: guard(() => (confirmClearWaiting(waiting) ? api("/jobs/clear?which=queued", "POST").then(refresh) : null)) }, "Clear waiting"),
           h("button", { need: "operator", onclick: () => { location.hash = "library"; } }, "+ Add files or folders"))),
       state.queueOpen.rundown ? h("div", { id: "rundown-body" }, rundownTable(state.jobs, st), pager("queue")) : null),
   ];
@@ -779,13 +831,15 @@ async function loadJobs(view) {
     if (state.hist.sub && ![...found.subs.warnings, ...found.subs.reasons].some((x) => x.key === state.hist.sub)) { state.hist.sub = ""; await loadJobs(view); }
   }
 }
-function pager(view) {
+// `top` is History's second set above its list: the same controls, so a long page need not be scrolled to its end to turn it.
+function pager(view, top = false) {
   const total = state.jobsTotal, size = state.pageSize, at = state.pageAt[view] || 0, pages = Math.max(1, Math.ceil(total / size));
   if (total <= PAGE_SIZES[0]) return null;   // fits on the smallest page: no controls
+  if (top && pages < 2) return null;         // one page: nothing to turn above the list
   const go = guard(async (to) => { state.pageAt[view] = Math.max(0, Math.min(pages - 1, to)); await loadJobs(view); render(); });
-  const btn = (label, name, to, off) => h("button", { type: "button", class: "quiet small", "aria-label": name, disabled: off, onclick: () => go(to) }, label);
+  const btn = (label, name, to, off) => h("button", { type: "button", class: "quiet small" + (/^(First|Last)/.test(name) ? " ends" : ""), "aria-label": name, disabled: off, onclick: () => go(to) }, label);
   const first = at * size + 1, lastShown = Math.min(total, (at + 1) * size);
-  return h("nav", { class: "pager", "aria-label": "Pages of this list" },
+  return h("nav", { class: "pager" + (top ? " top" : ""), "aria-label": top ? "Pages of this list, above it" : "Pages of this list" },
     h("span", { class: "msg" }, `${first.toLocaleString()} to ${lastShown.toLocaleString()} of ${total.toLocaleString()}`),
     // The page buttons only where there is more than one page; the page size can always be chosen.
     pages < 2 ? null : h("div", { class: "actions" },
@@ -825,13 +879,13 @@ const histCount = () => (histFiltered() ? `History · ${state.jobsTotal.toLocale
 // general redraw leaves a page alone while a box on it holds the cursor (see render()).
 function historyList() {
   const st = state.status;
-  return [!state.jobs.length && histFiltered() ? h("div", { class: "empty" }, "No entry matches. Change the name, the status or the sub-status above.") : jobTable(state.jobs, st ? st.settings : null), pager("history")];
+  return [pager("history", true), !state.jobs.length && histFiltered() ? h("div", { class: "empty" }, "No entry matches. Change the name, the status or the sub-status above.") : jobTable(state.jobs, st ? st.settings : null), pager("history")];
 }
 // Draws the list, the count and the "Show all" button in place. False when History is not on screen as a page.
 function histRedraw() {
   const list = $("#hist-list"), count = $("#hist-count");
   if (state.view !== "history" || !list || !count || gated() || "gate" in main.dataset) return false;
-  list.replaceChildren(...historyList().filter(Boolean)); count.textContent = histCount();
+  keepSelection(() => list.replaceChildren(...historyList().filter(Boolean))); count.textContent = histCount();
   const clear = $("#hist-clear-filter"), these = $("#hist-clear-these"), sub = $("#histSub");
   if (clear) clear.hidden = !histFiltered();
   if (these) { these.hidden = !histFiltered() || !state.jobsTotal; these.textContent = `Clear these ${state.jobsTotal.toLocaleString()}`; }
@@ -852,7 +906,7 @@ function viewHistory() {
       options.map(([value, text]) => h("option", { value, selected: state.hist[key] === value }, text))));
   return [h("section", { class: "panel block" },
     h("div", { class: "between" }, h("span", { class: "label", id: "hist-count" }, histCount()),
-      h("button", { need: "operator", class: "quiet", onclick: guard(() => api("/jobs/clear?which=history", "POST").then(refresh)) }, "Clear history")),
+      h("button", { need: "operator", class: "quiet", onclick: guard(() => (confirmClearHistory() ? api("/jobs/clear?which=history", "POST").then(refresh) : null)) }, "Clear history")),
     h("div", { class: "filterbar histbar" },
       h("input", { id: "histName", type: "text", placeholder: "Filter by file or folder name, or job number", "aria-label": "Filter History by file or folder name, or by job number", value: state.hist.name,
         oninput: (e) => { state.hist.name = e.target.value; clearTimeout(histTimer); histTimer = setTimeout(guard(histApply), 250); } }),
@@ -1134,6 +1188,10 @@ const showJob = guard(async (id) => {
       copied ? fig("Audio", "converted", "checked track by track")
         : fig("VMAF 1% low", res.vmaf_p1, floor !== null ? `floor ${floor}` : null),
       fig("Time", total ? secs(total) : "n/a", split ? `${split} min` : null)));
+    // The colours against the source's, which the quality score does not read. Shown as recorded: nothing is decided by it yet.
+    if (d.colour && d.colour.blue_db !== undefined) parts.push(h("div", { class: "msg", id: "colour-figures",
+      title: "How close the two colour planes of the new file are to the original's, in decibels: higher is closer. The quality score reads brightness only, so this is measured beside it. Recorded only: no file is kept or failed for it yet." },
+      `Colour, recorded only: blue ${d.colour.blue_db} dB, red ${d.colour.red_db} dB, lowest 1% of pictures ${d.colour.low_db} dB`));
     if (res.a_conversion_would_have) parts.push(h("div", { class: "msg" }, `A conversion would have: ${res.a_conversion_would_have}`));
     if (job.output_path) parts.push(h("div", { class: "msg outpath" }, "Output: ", h("span", { class: "mono" }, job.output_path)));
   } else if (finishedBadly) {
@@ -1217,7 +1275,8 @@ const showJob = guard(async (id) => {
   }
   const health = [job.kind !== "check" && d.health ? [`File health · ${d.health.depth} check`, d.health] : null, d.source_health ? ["Source health during conversion", d.source_health] : null].filter(Boolean);
   if (health.length || d.decode) {
-    const verdicts = health.map(([, r]) => r.verdict ? healthName(r.verdict) : null).filter(Boolean);
+    // "unknown" is no verdict (the source was decoded on the GPU, which reports no decoding errors): it is not put beside a real one.
+    const verdicts = health.map(([, r]) => r.verdict && r.verdict !== "unknown" ? healthName(r.verdict) : null).filter(Boolean);
     fold("Source and file health", verdicts.length ? [...new Set(verdicts)].join(", ") : d.decode ? "how the file was decoded" : "", [
       ...health.flatMap(([title, report]) => [h("div", { class: "label", style: "margin-top:6px" }, title), ...healthNodes(report)]),
       d.decode ? h("div", { class: "label", style: "margin-top:10px" }, "Decoding") : null,
@@ -1302,11 +1361,12 @@ function viewIssues() {
   const when = (ts) => new Date(ts * 1000).toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
   const row = (x) => h("tr", {},
     h("td", { class: "mono jobno", style: "font-size:13px" }, x.job || "–"),   // the number the log and the exports name this entry by
-    h("td", { class: "name" }, base(x.path), h("div", { class: "msg mono", style: "font-size:12px" }, x.path)),
+    // Under the name only the folder: the whole path would say the name a second time.
+    h("td", { class: "name" }, base(x.path), h("div", { class: "msg mono issuefolder", style: "font-size:12px" }, x.path.slice(0, x.path.lastIndexOf("/")) || "/")),
     h("td", {}, h("span", { class: "tag" }, x.label)),
     h("td", { style: "max-width:520px" }, x.message),
     h("td", { class: "mono", style: "font-size:13px;white-space:nowrap" }, when(x.created), h("div", { class: "msg" }, `version ${x.version}`)),
-    h("td", {}, h("div", { class: "actions" },
+    h("td", {}, h("div", { class: "actions rowbtns" },
       x.job ? h("button", { class: "quiet small", onclick: () => showJob(x.job) }, "Details") : null,
       h("button", { need: "operator", class: "quiet small", onclick: guard(() => dismiss([x])) }, "Dismiss"))));
   // Two lists, as History shows a result in red or in yellow: errors (the job failed with it) first, then warnings (the job went on).
@@ -1401,7 +1461,7 @@ async function refreshBrowse() {
     redrawLibrary();
     return;
   }
-  body.replaceChildren(...libRows(fresh));
+  keepSelection(() => body.replaceChildren(...libRows(fresh)));
   libSync();
 }
 
@@ -1509,7 +1569,7 @@ function libSync() {
   if (total && b.total) total.textContent = `In this folder: ${b.total.files.toLocaleString()} file${b.total.files === 1 ? "" : "s"}, ${bytes(b.total.bytes)}${b.total.complete ? "" : " and more (some folders are still being added up)"}`;
 }
 // What the app knows of a library file, as the Statistics rings name it.
-const FILE_STATE = { new: ["wait", "○ Not looked at yet"], waiting: ["run", "◌ Waiting"], kept: ["skip", "■ Kept as is"], converted: ["ok", "✓ Converted"], failed: ["bad", "✗ Failed"] };
+const FILE_STATE = { new: ["wait", "○ Unanalyzed"], waiting: ["run", "◌ Waiting"], kept: ["skip", "■ Kept"], converted: ["ok", "✓ Converted"], failed: ["bad", "✗ Failed"] };
 function libRows(b) {
   const library = b.role === "library";
   return b.entries.map((e) => h("tr", { "data-name": e.name, hidden: libHit(e.name) ? null : "" },
@@ -1644,7 +1704,7 @@ function viewWatch() {
       try { await api(`/watch/${w.id}`, "PUT", { enabled: wanted }); } catch (err) { field.checked = !wanted; throw err; }
       w.enabled = wanted;
     }) })),
-    h("td", { class: "mono", style: "font-size:13px" }, w.last_scan ? new Date(w.last_scan * 1000).toLocaleString() : "never"),
+    h("td", { class: "mono", style: "font-size:13px" }, w.last_scan ? day(w.last_scan) : "never"),
     h("td", {}, h("div", { class: "actions" },
       h("button", { need: "operator", class: "quiet small", onclick: guard(async () => { const r = await api(`/watch/${w.id}/scan`, "POST"); toast(`${r.added} of ${r.found} video files added.`); reload(); }) }, "Scan now"),
       h("button", { need: "admin", class: "quiet small", onclick: guard(() => api(`/watch/${w.id}`, "DELETE").then(reload)) }, "Stop watching")))));
@@ -1657,7 +1717,7 @@ function viewWatch() {
 // ---------- sign-in and accounts ----------
 async function signOut() {
   try { await api("/auth/logout", "POST"); } catch (e) { /* already signed out */ }
-  state.me = null; state.status = null; state.users = null; state.usersAsked = false;
+  state.me = null; state.status = null; state.users = null; state.usersAsked = false; state.monitor = null; state.monitorKey = null;
   if ($("#dialog").open) $("#dialog").close();
   render();
 }
@@ -1733,6 +1793,84 @@ function passwordDialog() {
   $("#dialog-body").replaceChildren(h("div", { class: "between" }, h("span", { class: "label" }, "Change password")),
     passwordForm(() => { $("#dialog").close(); toast("Password changed. Other sessions of this account were signed out."); }, false));
   if (!$("#dialog").open) $("#dialog").showModal();
+}
+
+// Read-only monitoring for an outside program, under Settings > Users. Admin only. Off until a key is made here;
+// the key is shown once, right after it is made, and is never sent to the page again.
+function monitorPanel() {
+  if (!can("admin")) return null;
+  const redraw = () => (state.view === "settings" ? redrawSettings() : render());
+  if (!state.monitor) { api("/settings/monitor-key").then((m) => { state.monitor = m; redraw(); }).catch((e) => toast(e.message)); return null; }
+  const m = state.monitor, key = state.monitorKey;
+  const when = (ts) => (ts ? new Date(ts * 1000).toLocaleString([], { dateStyle: "medium", timeStyle: "short" }) : "never");
+  const create = guard(async () => {
+    if (m.on && !confirm("Replace the key?\n\nThe key in use stops working at once. The outside program needs the new one.")) return;
+    const made = await api("/settings/monitor-key", "POST");
+    state.monitorKey = made.key; delete made.key; state.monitor = made; redraw();
+  });
+  const off = guard(async () => {
+    if (!confirm("Turn remote monitoring off?\n\nThe key is removed and the two monitoring addresses stop answering.")) return;
+    state.monitor = await api("/settings/monitor-key", "DELETE"); state.monitorKey = null; toast("Remote monitoring is off."); redraw();
+  });
+  const shown = key ? h("div", { class: "keyonce", id: "monitor-key-box" },
+    h("p", { class: "once", style: "margin:0 0 6px" }, "This is the key. It is shown this once: store it now where the outside program reads it."),
+    h("span", { class: "mono", id: "monitor-key" }, key), " ",
+    h("button", { type: "button", class: "quiet small", id: "copy-monitor-key", title: "Copy the key", onclick: () => copyText(key, "The key was copied.") }, "Copy key"), " ",
+    h("button", { type: "button", class: "quiet small", id: "hide-monitor-key", onclick: () => { state.monitorKey = null; redraw(); } }, "Done, hide it")) : null;
+  return h("section", { class: "panel block", id: "monitor-panel" },
+    h("div", { class: "between" }, h("h2", { class: "label", style: "margin:0" }, "Remote monitoring"),
+      m.on ? h("span", { class: m.expired ? "st skip" : "st ok", id: "monitor-state" }, m.expired ? "Key expired" : "On") : h("span", { class: "msg", id: "monitor-state" }, "Off")),
+    h("div", { class: "monitorbody" },
+      h("p", { class: "msg", style: "margin:0" }, "Lets an outside program read the queue's state and the redacted log. It cannot change, start or delete anything, and sees no file names. "
+        + "It answers only to its key, sent in the header X-Monitor-Key to /api/monitor and /api/monitor/logs. "
+        + `A key ends after ${m.lifetime_days} days.`),
+      shown,
+      m.on ? kv([["Key created", `${when(m.created)}${m.created_by ? ` by ${m.created_by}` : ""}`], [m.expired ? "Ended" : "Ends", when(m.expires)], ["Last used", when(m.last_used)],
+        ["Requests in the last 24 hours", (m.used_24h || 0).toLocaleString()], ["Refused requests", (m.refused || 0).toLocaleString()]]) : null,
+      h("div", { class: "actions" },
+        h("button", { type: "button", class: m.on ? "quiet" : "", id: "monitor-create", onclick: create }, m.on ? "Replace key" : "Create key"),
+        m.on ? h("button", { type: "button", class: "quiet", id: "monitor-off", onclick: off }, "Turn off") : null)));
+}
+
+// The date of converted files (vc/filedates.py), under Settings > Quality and files. New conversions get the original's date
+// plus one minute by themselves; files converted by earlier versions get it here, one file first, then the rest. Admin only.
+const FILE_DATE_WHY = { right: "had the date already", gone: "no longer there", changed: "changed since the app made them", busy: "waiting for a job or in work",
+  unknown: "without a date on record", failed: "refused by the file system", none: "no file left to set" };
+function fileDatesPanel() {
+  if (!can("admin")) return null;
+  const redraw = () => (state.view === "settings" ? redrawSettings() : render());
+  const load = () => api("/settings/file-dates").then((d) => { state.fileDates = d; redraw(); }).catch((e) => toast(e.message));
+  if (!state.fileDates) { load(); return null; }
+  const d = state.fileDates, last = d.last || {}, run = d.running;
+  const when = (ts) => (ts ? new Date(ts * 1000).toLocaleString([], { dateStyle: "medium", timeStyle: "short" }) : "unknown");
+  if (run) { clearTimeout(state.fileDatesTimer); state.fileDatesTimer = setTimeout(() => { if (state.view === "settings" && state.settingsPage === "quality") load(); else state.fileDates = null; }, 2000); }
+  const one = guard(async () => {
+    const got = await api("/settings/file-dates", "POST", {});
+    state.fileDates = got;
+    const done = got.done || {};
+    toast(done.state === "set" ? `Job ${done.job}: the date was set.` : done.state === "failed" ? `Job ${done.job}: the date could not be set (${done.error || "refused"}).` : "No converted file was found whose date can be set.");
+    redraw();
+  });
+  const all = guard(async () => {
+    if (!confirm(`Set the date on the other ${d.open.toLocaleString()} converted files?\n\nEach gets the date of its original plus one minute. Nothing else about a file is changed, and a file that is not exactly as the app left it is left alone. This cannot be undone by the app.`)) return;
+    state.fileDates = await api("/settings/file-dates", "POST", { everything: true }); redraw();
+  });
+  const left = (counts) => Object.entries(counts || {}).map(([k, n]) => `${n.toLocaleString()} ${FILE_DATE_WHY[k] || k}`).join(", ");
+  const tried = last.tried, ran = last.run;
+  return h("section", { class: "panel block", id: "file-dates-panel" },
+    h("h2", { class: "label", style: "margin:0" }, "Dates of converted files"),
+    h("div", { class: "monitorbody" },
+      h("p", { class: "msg", style: "margin:0" }, "A converted file gets the date of its original plus one minute: it keeps its place when a library is sorted by date, and a media server still sees that the file changed. "
+        + "Files converted by earlier versions carry the date of their conversion. They can be given the original's date here: one file first, so you can check it where you use it, then the rest."),
+      h("div", { id: "file-dates-facts" }, kv([["Converted files without a date on record", d.open.toLocaleString()],
+        ["Tried on", tried ? `Job ${tried.job}: now ${when(tried.to)}, was ${when(tried.from)}` : null],
+        ["Running", run ? `${run.seen.toLocaleString()} of ${run.total.toLocaleString()} looked at, ${run.set.toLocaleString()} set` : null],
+        ["Last run", ran && !run ? `${when(ran.finished)}: ${ran.set.toLocaleString()} of ${ran.total.toLocaleString()} set`
+          + (left(ran.left) ? `; left as they are: ${left(ran.left)}` : "") + (ran.stopped ? "; stopped before the end" : "") : null]])),
+      h("div", { class: "actions" },
+        h("button", { type: "button", class: tried ? "quiet" : "", id: "file-dates-one", disabled: !!run || !d.open, onclick: one }, tried ? "Try on another file" : "Try on one file"),
+        h("button", { type: "button", class: "quiet", id: "file-dates-all", disabled: !!run || !d.open || !tried,
+          title: tried ? null : "Try one file first", onclick: all }, `Set the date on the other ${d.open.toLocaleString()} files`))));
 }
 
 function usersPanel() {
@@ -1817,7 +1955,7 @@ const SETTING_FIELDS = [
     ["source_check", "Health check before converting", "select", [["off", "Off"], ["quick", "Quick: read every packet"], ["thorough", "Thorough: decode everything on the CPU"]], "Runs before the quality search. A damaged file is handled as set under Sources with damaged data."],
     ["cpu_limit_pct", "Max CPU usage (%)", "cpu", null, "The share of the server's CPU threads that video work may use: decoding, encoding on the CPU, quality scoring and audio checks. The web pages are not limited. Whole cores are used with both their threads, split evenly over the processors, and a few of them are kept free of scoring so the encoder is not held up. If the container itself has a CPU limit (Docker's --cpus), remove it or set it no lower than this: work that uses up the container's limit stalls everything in it."],
     ["concurrency", "Files analyzed at once", "number", null, "How many files have their settings searched at the same time. Analysis runs ahead of the encoder: one file encodes and one is verified at a time, up to 5 analyzed files wait to encode and up to 5 encoded files wait to be verified. Encoding also waits when the output folder is short of space for the next file while others are still to be verified."],
-    ["queue_order", "Queue order", "select", [["added", "In the order added"], ["savings", "Biggest possible savings first"]], "Possible savings are the file's size times the share that similar earlier files saved (same codec, resolution, dynamic range and bitrate range). Before any file has finished, the largest files go first. Files the settings would leave untouched go last. It only ranks the queue; every file is still measured. The figure is shown in the Rundown in either order: it is a rough guide, not a promise."],
+    ["queue_order", "Queue order", "select", [["added", "In the order added"], ["savings", "Biggest possible savings first"]], "Possible savings are the file's size times the share that similar earlier files saved (same codec, resolution, dynamic range and bitrate range). Before any file has finished, the largest files go first. Files the settings would leave untouched go last. It only ranks the queue; every file is still measured. The figure is shown in the Rundown in either order: it is a rough guide, not a promise. A file you press Retry on runs next, whatever the order is. Several retried files run in the order you pressed them."],
     ["audio_mode", "Audio", "select", [["copy", "Copy untouched"], ["auto", "Automatic: decide per file by saving"], ["lossless", "Repack PCM as FLAC (bit-exact)"], ["transparent", "Lossless tracks to high-bitrate Opus"]], "Automatic re-encodes a file's lossless tracks to high-bitrate Opus only when that saves at least the threshold, and copies them otherwise. Every re-encoded track is measured against the source (FLAC bit for bit; Opus by perceptual score, level and sync) and the original track is kept if it fails. Atmos, DTS:X and already-lossy tracks are always copied, and channel count, language, title and flags are kept."],
     ["audio_offer_pct", "Audio saving threshold (% of file)", "number", null, "Automatic applies the audio change at or above this saving. Copy mode only reports it in the job details."],
   ]],
@@ -1864,7 +2002,7 @@ const SHORT = {
   audio_mode: ["Automatic re-encodes lossless tracks only when it saves enough."],
   cpu_limit_pct: ["Share of the server's threads for video work. 100 means no limit."],
   concurrency: ["Searches run ahead of the one encode and one verification."],
-  queue_order: ["Ranks the queue only. Every file is still measured.", "A file you press Retry on runs next, whatever the order is. Several retried files run in the order you pressed them."],
+  queue_order: ["Ranks the queue only: every file is still measured. A file you press Retry on runs next."],
   vmaf_floor: ["Protects difficult scenes that an average would hide.", "VMAF floor (worst 1%)"],
   max_attempts: ["Retries after a whole file misses the target."],
   learned_start: ["Saves search time on files like ones already done.", "Start from similar earlier files"],
@@ -2049,7 +2187,7 @@ function learnedPanel() {
         h("button", { need: "admin", class: "quiet", onclick: reset }, "Reset learned quality settings"))));
 }
 
-// Settings > Storage: every location mounted into the container and what it is for. An Admin chooses the role of a
+// Settings > Hardware and storage: every location mounted into the container and what it is for. An Admin chooses the role of a
 // location that has none, and can change a chosen one; the two roles that are set by themselves are only shown.
 function locationsPanel() {
   const rows = places().map((p) => h("tr", {},
@@ -2279,7 +2417,7 @@ function viewSettings() {
   const group = ([title, keys]) => h("section", { class: "panel block" }, h("h2", { class: "label", style: "margin:0" }, title), h("div", { class: "form" }, keys.map(field)));
   if (can("admin") && !state.backup) loadBackup();   // a failed backup is shown above every settings page
   let body;
-  if (page.id === "users") body = [usersPanel()];
+  if (page.id === "users") body = [usersPanel(), monitorPanel()];
   else if (page.id === "backup") body = [backupPage(group(page.groups[0]))];
   else if (page.id === "about") body = aboutPanels();
   else if (page.id === "system") {
@@ -2293,6 +2431,7 @@ function viewSettings() {
   else if (page.id === "hardware") body = [group(page.groups[0]), locationsPanel(), group(page.groups[1])];
   else {
     body = page.groups.map(group);
+    if (page.id === "quality") body.push(fileDatesPanel());
     if (page.note) body.push(h("section", { class: "panel block" }, h("h2", { class: "label", style: "margin:0" }, page.note[0]), h("div", { class: "msg" }, page.note[1])));
   }
   return [
@@ -2334,14 +2473,28 @@ function queueSavings(q) {
 /* Space saved per day: one series, so one colour and no legend. Columns grow from a single
    baseline, are capped at 24px wide and have a rounded top. Hover shows the day's figures. */
 function dayChart(days) {
-  const W = 900, H = 220, left = 64, right = 12, top = 12, bottom = 28;
+  // Drawn 900 wide and scaled to its panel up to the height the chart may have; in a panel wider than that (a large
+  // screen) it is drawn again at the panel's own width, so the days spread over all of it and the text keeps its size.
+  const tip = h("div", { class: "tip", hidden: true }), box = h("div", { class: "chartbox" });
+  let drawn = 0;
+  const draw = (width) => {
+    const W = Math.max(900, Math.round(width)), H = Math.round(Math.min(260, 220 * W / 900));
+    if (W === drawn) return;
+    drawn = W;
+    box.replaceChildren(dayChartDrawing(days, W, H, tip), tip);
+  };
+  draw(900);
+  if (window.ResizeObserver) new ResizeObserver((seen) => draw(seen[0].contentRect.width)).observe(box);
+  return box;
+}
+function dayChartDrawing(days, W, H, tip) {
+  const left = 64, right = 12, top = 12, bottom = 28;
   const max = Math.max(...days.map((d) => d.saved_bytes), 1);
   const unit = 1024 ** Math.min(4, Math.floor(Math.log(max) / Math.log(1024)));
   const step = [1, 2, 5, 10, 20, 50, 100, 200, 500, 1000].find((s) => max / unit / s <= 4) * unit;
   const peak = Math.ceil(max / step) * step;
   const y = (v) => top + (H - top - bottom) * (1 - v / peak);
   const band = (W - left - right) / days.length, bar = Math.min(24, Math.max(2, band - 2));
-  const tip = h("div", { class: "tip", hidden: true });
   const show = (d, e) => {
     tip.replaceChildren(h("b", {}, d.day), h("div", {}, `Saved ${bytes(d.saved_bytes)}`),
       h("div", {}, `${d.converted} converted, ${d.kept} kept, ${d.failed} failed`));
@@ -2363,7 +2516,7 @@ function dayChart(days) {
         i % every === 0 ? svg("text", { x: x + bar / 2, y: H - 8, "text-anchor": "middle", class: "tick" }, d.day.slice(5)) : null,
         svg("rect", { x: left + band * i, y: top, width: band, height: H - top - bottom, class: "hit", onmousemove: (e) => show(d, e), onmouseleave: () => { tip.hidden = true; } }));
     }));
-  return h("div", { class: "chartbox" }, chart, tip);
+  return chart;
 }
 
 /* A ring: parts of a whole. parts: [{ name, value, color }], middle: [big text, small text],
@@ -2398,7 +2551,7 @@ const ago = (ts) => {
   return `${Math.round(sec / 86400)} days ago`;
 };
 const SLOT_COLOR = (slot) => (slot === "other" ? "var(--s-other)" : `var(--s${slot + 1})`);
-const LIBRARY_STATE = { new: ["Not looked at yet", "var(--border)"], kept: ["Kept as is", "var(--accent)"], converted: ["Converted", "var(--ok)"],
+const LIBRARY_STATE = { new: ["Unanalyzed", "var(--border)"], kept: ["Kept", "var(--accent)"], converted: ["Converted", "var(--ok)"],
   waiting: ["Waiting", "var(--s-other)"], failed: ["Failed", "var(--bad)"], damaged: ["Damaged", "var(--s2)"], unreadable: ["Unreadable", "var(--s4)"] };
 // How long a library scan took, in whole seconds rounded up: "took 2 s", "took 1 min 5 s".
 const took = (sec) => { const s = Math.max(1, Math.ceil(sec)); return s < 60 ? `${s} s` : `${Math.floor(s / 60)} min ${s % 60} s`; };
@@ -2453,6 +2606,8 @@ function loadStats() {
     const changed = !!state.statsFailed || JSON.stringify(fresh) !== JSON.stringify(state.stats);
     state.stats = fresh; state.statsAt = Date.now(); state.statsFailed = "";
     if (changed && state.view === "stats") render();   // only when something moved, so a tooltip or an open table is not redrawn away
+    // The server hands out the library's figures as last worked out and works them out anew beside the answer: ask again soon.
+    if (fresh.renewing) setTimeout(() => { if (state.view === "stats" && url === statsUrl()) loadStats(); }, 1500);
   }).catch((e) => {
     state.statsFailed = e.message || "the server did not answer"; state.statsAt = Date.now();
     if (state.view === "stats") render();
@@ -2793,7 +2948,9 @@ function viewCompare(id = state.compareId, from = state.compareFrom) {
   const E = c.el;
   E.title = h("span", { class: "mono cmpname" }, `Job ${id}`);
   E.figures = h("span", { class: "msg" });
-  E.backTo = h("button", { class: "quiet", onclick: () => { location.hash = c.from || "#history"; } }, "Back");
+  // "Go back", whichever page the player was opened from: it leads to that page, and a label naming History was wrong when the
+  // details had been opened on the Queue, Issues or Statistics page.
+  E.backTo = h("button", { class: "quiet", id: "compare-back", onclick: () => { location.hash = c.from || "#history"; } }, "Go back");
   E.divider = h("div", { class: "cmpdivider", role: "slider", tabindex: "0", "aria-label": "Divider: original on its left, optimized on its right", "aria-valuemin": "0", "aria-valuemax": "100", "aria-orientation": "horizontal" }, h("span", { class: "grip", "aria-hidden": "true" }, "◀▶"));
   E.wait = h("div", { class: "cmpwait", hidden: true }, "Loading exact frame…");
   E.view = h("div", { class: "cmpview" }, c.canvas,
@@ -2921,7 +3078,6 @@ function viewCompare(id = state.compareId, from = state.compareFrom) {
       if (cmp !== c) return;
       const r = job.detail.result || {}, test = job.kind === "test";
       E.title.textContent = base(job.path);
-      E.backTo.textContent = `Back to ${test ? "Test bench" : "History"}`;
       if (!c.from) c.from = test ? "#tests" : "#history";
       E.figures.replaceChildren(...[["VMAF", r.vmaf_mean], ["1% low", r.vmaf_p1], ["Saved", r.saving_pct !== undefined ? `${r.saving_pct}%` : undefined]]
         .filter(([, v]) => v !== undefined).flatMap(([k, v]) => [`${k} `, h("b", { class: "mono" }, v), "   "]));
@@ -3571,7 +3727,7 @@ function drawFilesPanel() {
   parts.push(h("h3", {}, "Now"), h("div", { class: "fnow" }, h("i", { style: `background:${look[1]}` }), h("b", {}, look[0]),
     f.status !== "waiting" && rec ? h("span", { class: "msg" }, ` decided ${day(rec.checked)}${rec.version ? ` by version ${rec.version}` : ""}`) : null));
   if (f.status === "waiting") parts.push(h("p", { class: "msg" }, live ? (live.status === "queued" ? "It stands in the queue." : `In work now: ${live.message || live.status}.`) : "It stands in the queue."));
-  else if (f.status === "new") parts.push(h("p", { class: "msg" }, "The app has not looked at this file yet."));
+  else if (f.status === "new") parts.push(h("p", { class: "msg" }, "The app has not analyzed this file yet."));
   else if (rec && rec.reason) parts.push(h("p", { class: "freason" }, rec.reason));
   if (!info.present) parts.push(h("p", { class: "msg" }, "The file was not found where the last library scan saw it. It may have been moved, renamed or deleted since."));
   // 2. From the library scan
@@ -3609,7 +3765,7 @@ function drawFilesPanel() {
         h("button", { type: "button", class: "quiet small", onclick: () => showJob(j.id) }, "Full details")));
     } else {
       const r = e.result;
-      const what = r.kind === "check" ? `Health check: ${healthName(r.category)}` : r.status === "done" ? "Converted" : r.status === "failed" ? `Failed: ${r.category}` : `Kept as is: ${r.category}`;
+      const what = r.kind === "check" ? `Health check: ${healthName(r.category)}` : r.status === "done" ? "Converted" : r.status === "failed" ? `Failed: ${r.category}` : `Kept: ${r.category}`;
       const figures = r.kind === "convert" && r.status === "done" ? `${bytes(r.source_size)} to ${bytes(r.output_size)}${r.vmaf_mean !== null && r.vmaf_mean !== undefined ? `, VMAF ${r.vmaf_mean} / 1% low ${r.vmaf_p1}` : ""}${r.encoder ? `, ${r.encoder}` : ""}` : "";
       parts.push(h("div", { class: "fentry" },
         h("div", { class: "fwhen" }, h("span", { class: "mono msg" }, day(e.at)), h("b", {}, r.kind === "check" ? "Health check" : "Conversion"), h("span", {}, what)),
@@ -3681,6 +3837,50 @@ main.addEventListener("submit", (e) => { for (const t of (e.target && e.target.e
 // moves to the new field of the same id, with the cursor's place and the focus. So a late answer from the server, or
 // the two-second refresh, never puts a stored value back over a number half typed or empties a form half filled.
 // A committed value is not carried: after a save, also one the server refused, the field shows what is stored.
+// Text a person has marked with the pointer or the keyboard is theirs as well: a redraw replaces the elements the
+// selection stood in, and the browser drops it, so an address could not be marked and copied on a page that is drawn
+// every two seconds. The selection is noted as two places (the nearest element with an id above each end, the way
+// down from it, the offset) and set again on the new elements, with its direction. It is set again only when the
+// same text is selected afterwards: where the content under it has changed, it is dropped as before. A selection
+// inside a text field is the field's own and is carried by keepTyped.
+function selectionPlace(node, offset) {
+  const path = [];
+  let at = node;
+  while (at !== main && !(at.nodeType === 1 && at.id)) {
+    const up = at.parentNode;
+    if (!up) return null;
+    path.unshift(Array.prototype.indexOf.call(up.childNodes, at));
+    at = up;
+  }
+  return { id: at === main ? "" : at.id, path, offset };
+}
+function selectionNode(place) {
+  let at = place.id ? document.getElementById(place.id) : main;
+  for (const i of place.path) at = at && at.childNodes[i];
+  if (!at || !main.contains(at)) return null;
+  return place.offset <= (at.nodeType === 3 ? at.length : at.childNodes.length) ? at : null;
+}
+function selectionNoted() {
+  const sel = window.getSelection ? window.getSelection() : null;
+  if (!sel || !sel.rangeCount || sel.isCollapsed || !main.contains(sel.anchorNode) || !main.contains(sel.focusNode)) return null;
+  const from = selectionPlace(sel.anchorNode, sel.anchorOffset), to = selectionPlace(sel.focusNode, sel.focusOffset);
+  return from && to ? { from, to, text: String(sel) } : null;
+}
+function selectAgain(noted) {
+  if (!noted) return;
+  const a = selectionNode(noted.from), b = selectionNode(noted.to), sel = window.getSelection();
+  if (!a || !b) return;
+  try {
+    sel.setBaseAndExtent(a, noted.from.offset, b, noted.to.offset);
+    if (String(sel) !== noted.text) sel.removeAllRanges();
+  } catch (e) { /* a place that no longer takes a selection */ }
+}
+// For a redraw of one part of a page in place (History's list, the Library's rows).
+function keepSelection(draw) {
+  const noted = selectionNoted();
+  draw();
+  selectAgain(noted);
+}
 function keepTyped(draw) {
   const active = document.activeElement, focus = active && active.id && main.contains(active) ? active.id : "";
   const kept = [...main.querySelectorAll("[data-typed='1'][id]")].map((el) => {
@@ -3688,7 +3888,9 @@ function keepTyped(draw) {
     if (el === active) { try { k.start = el.selectionStart; k.end = el.selectionEnd; } catch (e) { /* a field without a text cursor */ } }
     return k;
   });
+  const marked = selectionNoted();
   draw();
+  selectAgain(marked);
   for (const k of kept) {
     const again = document.getElementById(k.id);
     if (!again || again.tagName !== k.tag || again.type !== k.type) continue;
@@ -3743,7 +3945,7 @@ async function refreshOnce() {
     const asked = [api("/status").then((st) => { if (ahead === (state.ahead || 0)) state.status = st; })];
     if (view === "queue" || view === "history") asked.push(loadJobs(view));
     if (view === "queue") asked.push(api("/jobs?view=history&limit=5").then((found) => { state.recent = found; }));
-    if (view === "queue" && state.chartOpen && state.sysRange !== "2m") {   // nothing is fetched for a closed chart
+    if (view === "queue" && state.sysRange !== "2m") {
       const range = state.sysRange;
       asked.push(api("/system/history?range=" + range).then((found) => { if (state.sysRange === range) state.sysHistory = found; }));
     }
@@ -3751,7 +3953,10 @@ async function refreshOnce() {
     if (state.view === "library" && state.libraryView !== "watched" && state.browse && state.browse.root && Date.now() - (state.browseAt || 0) >= BROWSE_EVERY) asked.push(refreshBrowse());
     await Promise.all(asked);
     reloadBar(state.status);
-    if (state.view === "issues" && state.issues && state.issues.issues.length !== state.status.issues) { state.issues = await api("/issues"); render(); }
+    // The Issues page is not drawn every two seconds, so it is drawn here when its list was emptied to be read anew
+    // (a Retry pressed in the details window over it clears the file's entries) or when the count has moved.
+    if (state.view === "issues" && !state.issues) render();
+    else if (state.view === "issues" && state.issues.issues.length !== state.status.issues) { state.issues = await api("/issues"); render(); }
     if (state.view === "stats") {
       if (Date.now() - state.statsAt > 15000) loadStats();   // slow-moving figures: every 15 seconds is enough
       if (!state.stats || !state.stats.library) render();    // still on its first load: the line that says how long it has taken
@@ -3788,6 +3993,9 @@ function route() {
   state.view = VIEWS[view] ? view : "queue";
   if (state.view === "compare") state.compareId = Number(page) || 0;
   if (state.view === "settings") state.settingsPage = SETTINGS_ALIAS[page] || page || "common";   // each settings page has its own address, so a reload keeps it
+  state.monitor = null;       // the monitoring card reads its figures anew when its page is opened
+  state.fileDates = null;     // so does the panel for the dates of converted files
+  state.monitorKey = null;    // a key just made is shown once: it is gone from the page when the page is left
   state.jobs = []; state.jobsTotal = 0;
   if (state.view === "library") { state.libraryView = page === "watched" ? "watched" : "folders"; state.watches = null; }
   if (state.view === "stats") state.statsAt = 0;

@@ -186,10 +186,11 @@ def frames_on_gpu(cand: Candidate, info: MediaInfo) -> bool:
     only frames that pass through memory, so on this path the output would be stored unturned and,
     in a Matroska file, without the mark that tells a player to turn it. Never for an odd-sized picture
     either: its last column or row is left out by a filter in memory (`even_picture`), and the GPU
-    decoder's handling of an odd size has not been proven to give the same pictures.
+    decoder's handling of an odd size has not been proven to give the same pictures. Nor for 8-bit
+    full-range pictures: their step to 10 bits is made by filters in memory (`ten_bit`).
     """
     return (cand.encoder in ("hevc_nvenc", "av1_nvenc") and bool(info.gpu_decode and info.gpu_frames)
-            and not info.display_matrix and not in_memory_only(info))
+            and not info.display_matrix and not in_memory_only(info) and not full_range_8bit(info))
 
 
 def relabel(info: MediaInfo) -> list[str]:
@@ -207,6 +208,46 @@ def relabel(info: MediaInfo) -> list[str]:
 def in_memory_only(info: MediaInfo) -> bool:
     """Whether every picture of this file has to pass through memory: an odd size or a corrected colour label is set right by a filter there."""
     return odd_sized(info) or bool(getattr(info, "relabelled", ""))
+
+
+def full_range_8bit(info: MediaInfo) -> bool:
+    """Whether the source is 8-bit video whose values use the full range (0 to 255), as phone and web clips often do.
+
+    Such pictures are the one case in which ffmpeg's step from 8 to 10 bits does not give the same
+    values on every path: one multiplies by 4, another by 1023/255, depending on the layout the
+    frames arrive in and the layout asked for (`ten_bit`).
+    """
+    fmt = getattr(info, "pix_fmt", "") or ""
+    if info.bit_depth > 8 or not fmt.startswith("yuv"):
+        return False
+    return info.color_range == "pc" or (fmt.startswith("yuvj") and info.color_range != "tv")
+
+
+# Read as limited range while the values are brought to 10 bits: ffmpeg then multiplies by 4 on every path. Only
+# what the frames say about themselves changes, no value. `format=yuv420p` comes first because the layout name
+# "yuvj420p" itself says full range, whatever the frame's own label says after setparams.
+AS_LIMITED = ["format=yuv420p", "setparams=range=tv"]
+
+
+def as_limited(info: MediaInfo) -> list[str]:
+    """The filters a chain that decodes an 8-bit full-range source passes before its step to 10 bits; nothing for other files."""
+    return list(AS_LIMITED) if full_range_8bit(info) else []
+
+
+def ten_bit(info: MediaInfo, layout: str) -> list[str]:
+    """For an 8-bit full-range source: the step to 10 bits in `layout`, made the same way on every path; nothing for other files.
+
+    ffmpeg brings full-range 8-bit values to 10 bits by 4 on one path and by 1023/255 on another:
+    frames decoded on the CPU (yuvj420p) become p010le by 4 and yuv420p10le by 1023/255, frames handed
+    back by the GPU decoder (nv12) the other way round. The encode and the reference of a score take
+    different paths, so a correct encode was compared with pictures a hair brighter or darker than its
+    own: the samples of such a file read about a point and a half too low and the whole-file check
+    about half a point too high (found on the owner's results). Limited-range video is multiplied
+    by 4 everywhere, so the values are read as limited range for this one step and called full range
+    again after it. The pictures an encoder is handed are then, value for value, those of the same
+    video labelled limited range.
+    """
+    return [*AS_LIMITED, f"format={layout}", "setparams=range=pc"] if full_range_8bit(info) else []
 
 
 def odd_sized(info: MediaInfo) -> bool:
@@ -263,6 +304,7 @@ def video_args(cand: Candidate, q: float, info: MediaInfo, measuring: bool = Fal
             pre += GPU_DECODE
         a += ["-preset", cand.preset or NVENC_PRESET, "-tune", "hq", "-rc", "vbr", "-cq", fmt_q(q), "-b:v", "0"]
         if not on_gpu:
+            vf += ten_bit(info, "p010le")
             a += ["-pix_fmt", "p010le"]
         limit = rate_limit(info, measuring)
         a += ["-maxrate", f"{limit['max_mbps']}M", "-bufsize", f"{2 * limit['max_mbps']}M"]
@@ -275,20 +317,23 @@ def video_args(cand: Candidate, q: float, info: MediaInfo, measuring: bool = Fal
         if keyframes:
             a += ["-forced-idr", "1"]
     elif enc in ("hevc_qsv", "av1_qsv"):
+        vf += ten_bit(info, "p010le")
         a += ["-preset", "veryslow", "-global_quality", str(int(q)), "-pix_fmt", "p010le"]
         if enc == "hevc_qsv":
             a += ["-profile:v", "main10"]
     elif enc in ("hevc_vaapi", "av1_vaapi"):
         pre += ["-vaapi_device", VAAPI_DEVICE]
-        vf += ["format=p010", "hwupload"]
+        vf += [*(ten_bit(info, "p010") or ["format=p010"]), "hwupload"]
         a += ["-rc_mode", "CQP", "-qp" if enc == "hevc_vaapi" else "-global_quality", str(int(q))]
         if enc == "hevc_vaapi":
             a += ["-profile:v", "main10"]
     elif enc == "libx265":
+        vf += ten_bit(info, "yuv420p10le")
         a += ["-crf", fmt_q(q), "-pix_fmt", "yuv420p10le"]
         if keyframes:
             a += ["-forced-idr", "1"]
     elif enc == "libsvtav1":
+        vf += ten_bit(info, "yuv420p10le")
         a += ["-crf", str(int(q)), "-pix_fmt", "yuv420p10le"]
 
     a += list(cand.opts)

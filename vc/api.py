@@ -15,8 +15,8 @@ from pydantic import BaseModel
 
 import threading
 
-from . import (__version__, about, appbackup, audio, audiocheck, auth, catalog, classify, compare, config, files, folders, hardware, issues, learn, logexport,
-               locations, log, scanner, storage, telemetry, testbench, testprofile, tools, update)
+from . import (__version__, about, appbackup, audio, audiocheck, auth, catalog, classify, compare, config, filedates, files, folders, hardware, issues, learn, logexport,
+               locations, log, monitor, scanner, storage, telemetry, testbench, testprofile, tools, update)
 from .db import ACTIVE, FINISHED, NO_BACKUP_ACK, Database
 from .probe import probe
 from .redact import quote
@@ -41,6 +41,8 @@ async def lifespan(app: FastAPI):
     log.setup()
     logexport.clean(everything=True)   # a prepared log export does not outlive a restart
     appbackup.clean_temp()
+    monitor.clean()
+    monitor.STARTED = time.time()
     db = Database()
     appbackup.note_restored(db, restored)
     appbackup.note_start(db, backed_up)
@@ -64,6 +66,7 @@ async def lifespan(app: FastAPI):
     manager.start()
     sampler.start()
     yield
+    filedates.stop()
     compare.player.close()
     sampler.stop()
     manager.stop()
@@ -99,6 +102,8 @@ async def gate(request: Request, call_next):
     # The path the router will match, taken from the same place the router takes it. request.url is
     # rebuilt from the Host header, which the client chooses, so it must not decide who gets in.
     path, method = request.scope["path"], request.method
+    if path in monitor.PATHS:
+        return await _monitoring(request, call_next, path, method)
     if not path.startswith("/api/"):
         return await call_next(request)
     if method not in ("GET", "HEAD", "OPTIONS"):
@@ -135,11 +140,34 @@ async def gate(request: Request, call_next):
     return response
 
 
+async def _monitoring(request: Request, call_next, path: str, method: str):
+    """The two addresses of the read-only monitoring (vc/monitor.py) are decided here and nowhere else.
+
+    Only a GET that carries the key in force gets an answer. No session opens them, also not an Admin's:
+    the cookie is not looked at. The key is read from its own header and from nothing else, and no other
+    route reads that header, so it opens nothing but these two. Every refusal is the answer any route
+    gives without a session: it does not say whether monitoring is on.
+    """
+    if method != "GET" or not monitor.allowed(db, request.headers.get(monitor.HEADER)):
+        return _refuse(401, "Sign in to continue.", "signed_out")
+    wait = monitor.limits.enter(path)
+    if wait is not None:
+        return _refuse(429, "Too many requests. Try again later.", "too_many", {"Retry-After": str(int(wait) + 1)})
+    refused = True
+    try:
+        response = await call_next(request)
+        refused = response.status_code == 400
+    finally:
+        monitor.limits.leave(path, refused)
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
 # An answer that took this long is written to the log, so a page that hangs leaves a trace of which request
 # it waited for. Named by method and route only: the address itself is the sender's text and can hold a name.
 SLOW_SECONDS = 2.0
 SLOW_REPEAT = 60.0   # seconds before the same route is written again; the answers in between are counted
-SLOW_EXPECTED = {("POST", "/api/export/logs"), ("GET", "/api/export/logs"),   # these write the export while the page waits
+SLOW_EXPECTED = {("POST", "/api/export/logs"), ("GET", "/api/export/logs"), ("GET", "/api/monitor/logs"),   # these write the export while the page waits
                  ("POST", "/api/backup/export"), ("POST", "/api/backup/upload"), ("POST", "/api/backup/inspect"), ("POST", "/api/backup/restore")}
 _slow_lock = threading.Lock()
 _slow_seen: dict[tuple[str, str], list[float]] = {}   # route -> [when last written, slow answers since then]
@@ -372,6 +400,10 @@ def summary(job: dict) -> dict:
     d = job["detail"]
     slim = {k: d[k] for k in ("source", "content", "prediction", "encoded", "result", "live", "audio_offer", "timing", "test", "health",
                               "warnings", "needs_program_change", "waiting", "waiting_attempt", "restored") if k in d}
+    if isinstance(slim.get("timing"), dict) and "steps" in slim["timing"]:
+        # The list of every step's start and end is read by the details window alone, which asks for the whole job. In a
+        # list it was a quarter of each answer, sent again every two seconds.
+        slim["timing"] = {k: v for k, v in slim["timing"].items() if k != "steps"}
     if "prediction" not in d and "result" not in d and job["status"] in FINISHED:
         # A file that was kept before any setting was chosen: the best score its samples reached, where any were scored.
         scores = [t["vmaf"] for run in d.get("search") or [] for t in run.get("trials") or [] if isinstance(t.get("vmaf"), (int, float))]
@@ -672,6 +704,11 @@ def retry(job_id: int):
     found = db.get_job(job_id)
     if not found or found["status"] not in FINISHED:
         raise HTTPException(409, "only finished jobs can be retried")
+    # A finished conversion that took its original's place: the file at that place is the app's own output. A Retry would
+    # clear the entry's scores and the original's date and then only find "already converted". Not once the original is back.
+    placed = (found.get("detail") or {}).get("original") or {}
+    if found["kind"] == "convert" and found["status"] == "done" and placed.get("replaced") and not placed.get("restored"):
+        raise HTTPException(409, "This entry is a finished conversion: the file at its place is the converted one, and a new run would only find that it is converted already.")
     try:
         st = os.stat(found["path"])
     except OSError:
@@ -875,10 +912,13 @@ def statistics(days: int = 30, folder: str = ""):
     The folder is only compared with stored paths; nothing is opened by it.
     """
     folder = folder[:1024]
+    # Asked before the figures are read: they are handed out as last worked out while a newer reading is made, and the page then asks again soon.
+    renewing = catalog.renewing()
     found = learn.statistics(db, max(1, min(days, 3650)), folder, list(config.MEDIA_ROOTS), [w["path"] for w in db.watches()])
     # "Why files were kept or failed" is counted from the library's files, as the list behind each bar is (files.reasons).
     return {**found, "reasons": files.reasons(files.snapshot(db), folder, float(found["since"] or 0.0)),
-            "library": catalog.summary(db, folder), "queue": db.queue_savings(folder)}
+            "library": catalog.summary(db, folder), "queue": db.queue_savings(folder),
+            "renewing": renewing}
 
 
 # The file list behind the Statistics rings. A file is named by a key from the list, never by a path: the key is
@@ -1613,6 +1653,96 @@ def export_logs_part(token: str, number: int):
     if not found:
         raise HTTPException(404, "This export is no longer kept. Prepare it again.")
     return FileResponse(found[0], media_type="application/zip", headers=_download(found[1]))
+
+
+# Read-only monitoring for an outside program (vc/monitor.py). The gate has checked the key; these two read and answer.
+def _period(request: Request, logs: bool) -> tuple[float, float]:
+    try:
+        return monitor.period(request.query_params.multi_items(), time.time(), logs)
+    except monitor.Bad as exc:
+        raise HTTPException(400, str(exc))
+
+
+@app.get("/api/monitor")
+def monitor_state(request: Request):
+    """The queue's state and what happened since a time, as counts, job numbers and the program's own labels."""
+    since, now = _period(request, logs=False)
+    body = json.dumps(monitor.summary(db, manager, sampler, since, now), separators=(",", ":"))
+    return Response(body, media_type="application/json")
+
+
+@app.get("/api/monitor/logs")
+def monitor_logs(request: Request):
+    """The redacted log data of a period of at most 48 hours, as one zip. There is no way to ask for it unredacted."""
+    since, until = _period(request, logs=True)
+    try:
+        path, name, _ = monitor.logs(db, since, until, [u["username"] for u in accounts.users()])
+    except monitor.TooLarge as exc:
+        raise HTTPException(413, str(exc))
+    # Opened and removed at once: the data stays readable through the open file and no file is left, whatever becomes of the request.
+    fh = open(path, "rb")
+    try:
+        size = os.fstat(fh.fileno()).st_size
+        os.unlink(path)
+    except OSError:
+        fh.close()
+        raise
+
+    def body():
+        try:
+            while chunk := fh.read(256 * 1024):
+                yield chunk
+        finally:
+            fh.close()
+    return StreamingResponse(body(), media_type="application/zip", headers={**_download(name), "Content-Length": str(size)})
+
+
+@app.get("/api/settings/monitor-key")
+def monitor_key_state():
+    """What the Settings card shows. Admins only (auth.required_role). Never the key."""
+    return monitor.state(db)
+
+
+@app.post("/api/settings/monitor-key")
+def monitor_key_create(request: Request):
+    """Make a key, or replace the one in force, and turn the monitoring on. The key is in this answer and is never shown again."""
+    replaced = monitor.state(db)["on"]
+    made = monitor.create(db, request.state.user["username"])
+    log.log.warning("Remote monitoring: key %s by %s. It ends after %d days. The read-only monitoring addresses answer to it.",
+                    "replaced" if replaced else "created", request.state.user["username"], monitor.LIFETIME // 86400)
+    return made
+
+
+@app.delete("/api/settings/monitor-key")
+def monitor_key_remove(request: Request):
+    """Remove the key: the monitoring is off."""
+    if monitor.turn_off(db):
+        log.log.warning("Remote monitoring: turned off by %s. The key was removed.", request.state.user["username"])
+    return monitor.state(db)
+
+
+class FileDates(BaseModel):
+    job: int | None = None    # one file: this job's; without it the newest conversion whose date can be set
+    everything: bool = False  # every converted file that has no date on record yet
+
+
+@app.get("/api/settings/file-dates")
+def file_dates_state():
+    """How many converted files still carry the date of their conversion, what the repair does now and what it did last. Reads no file."""
+    return filedates.state(db)
+
+
+@app.post("/api/settings/file-dates")
+def file_dates_set(body: FileDates, request: Request):
+    """Give files converted by earlier versions the date of their original plus one minute: one file (the first step), or all the
+    others in the background. Admins only. Nothing else about a file is changed, and a file that is not as the app left it is left alone."""
+    who = request.state.user["username"]
+    if body.everything:
+        if not filedates.run(db, who):
+            raise HTTPException(409, "The dates are being set already.")
+        return filedates.state(db)
+    done = filedates.try_one(db, who, body.job)
+    return {**filedates.state(db), "done": done}
 
 
 if os.path.isdir(WEB_DIR):

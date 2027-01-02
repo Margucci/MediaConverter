@@ -10,6 +10,7 @@ import time
 from . import config
 
 ACTIVE = ("analyzing", "sampling", "encoding", "verifying", "finalizing")
+READ_ROWS = 2000   # rows one statement of a whole-library reading takes; the lock is free for other requests between two
 NO_BACKUP_ACK = "no_backup_ack"   # meta: who dismissed the standing warning that originals are deleted, and when
 FINISHED = ("done", "skipped", "failed", "cancelled")
 
@@ -315,9 +316,25 @@ class Database:
         row = self._exec("SELECT value FROM settings WHERE key=?", ("_" + key,)).fetchone()
         return json.loads(row["value"]) if row else default
 
-    def set_meta(self, key: str, value) -> None:
-        self._exec("INSERT INTO settings(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-                   ("_" + key, json.dumps(value)))
+    def forget_meta(self, key: str) -> None:
+        self.set_meta(key, None, wiped=True)
+
+    def set_meta(self, key: str, value, wiped: bool = False) -> None:
+        """Store an internal value; None removes it. With `wiped` the bytes the earlier value took are overwritten with
+        zeros as they are freed, so nothing of it stays in the file for a copy of the database to carry (vc/monitor.py)."""
+        with self._lock:
+            before = self._conn.execute("PRAGMA secure_delete").fetchone()[0] if wiped else None
+            if wiped:
+                self._conn.execute("PRAGMA secure_delete=ON")
+            try:
+                if value is None:
+                    self._conn.execute("DELETE FROM settings WHERE key=?", ("_" + key,))
+                else:
+                    self._conn.execute("INSERT INTO settings(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                                       ("_" + key, json.dumps(value)))
+            finally:
+                if wiped:
+                    self._conn.execute(f"PRAGMA secure_delete={int(before)}")
 
     def add_outcome(self, **fields) -> None:
         cols = ", ".join(fields)
@@ -619,6 +636,41 @@ class Database:
         found = {r["id"]: self._job(r) for r in self._exec(f"SELECT * FROM jobs WHERE id IN ({','.join('?' * len(ids))})", tuple(ids))}
         return [found[i] for i in ids if i in found]
 
+    # for the read-only monitoring (vc/monitor.py): narrow reads of a period ----------------------------
+    def finished_since(self, since: float) -> list[dict]:
+        """What finished from `since` on, as figures: number, kind, status, reason, time, sizes, the possible saving it
+        was given, and how many encodes a conversion took. No path."""
+        marks = ",".join("?" * len(FINISHED))
+        rows = []
+        for r in self._exec(f"SELECT id, kind, status, reason, finished, source_size, output_size, estimate, "
+                            f"CASE WHEN status='done' THEN detail ELSE NULL END AS detail FROM jobs "
+                            f"WHERE status IN ({marks}) AND kind != 'test' AND finished >= ? ORDER BY finished, id", (*FINISHED, since)):
+            row = dict(r)
+            attempts = 0
+            if row.pop("detail", None):
+                try:
+                    attempts = len(json.loads(r["detail"]).get("attempts") or [])
+                except (ValueError, AttributeError, TypeError):
+                    attempts = 0
+            rows.append({**row, "attempts": attempts})
+        return rows
+
+    def finished_between(self, since: float, until: float) -> list[int]:
+        """The numbers of the jobs that finished in the period, newest first."""
+        marks = ",".join("?" * len(FINISHED))
+        return [r["id"] for r in self._exec(f"SELECT id FROM jobs WHERE status IN ({marks}) AND finished >= ? AND finished <= ? "
+                                            "ORDER BY finished DESC, id DESC", (*FINISHED, since, until))]
+
+    def issues_since(self, since: float) -> list[dict]:
+        """Issues entries found from `since` on, newest first: job number, kind, severity and time. No path and no message."""
+        return [{"job": r["job"], "kind": r["kind"], "severity": "warning" if r["severity"] == "warning" else "error", "created": r["created"]}
+                for r in self._exec("SELECT job, kind, severity, created FROM issues WHERE created >= ? ORDER BY created DESC, id DESC", (since,))]
+
+    def job_files(self) -> dict[int, tuple[float, list[str]]]:
+        """Every job's time of creation with its source, output and root folder, by number: job numbers start again
+        after History is cleared, so a log line older than the job on record is not that job's."""
+        return {r["id"]: (r["created"], [r["path"], r["output_path"], r["root"]]) for r in self._exec("SELECT id, created, path, output_path, root FROM jobs")}
+
     def waiting_counts(self) -> dict[str, int]:
         """How many jobs wait, by kind."""
         return {r["kind"]: r["n"] for r in self._exec("SELECT kind, COUNT(*) AS n FROM jobs WHERE status='queued' GROUP BY kind")}
@@ -631,6 +683,41 @@ class Database:
         """Every conversion in History with one of these outcomes, oldest first. Not paged: for the app's own passes."""
         marks = ",".join("?" * len(statuses))
         return [self._job(r) for r in self._exec(f"SELECT * FROM jobs WHERE kind='convert' AND status IN ({marks}) ORDER BY id", tuple(statuses))]
+
+    def kept_conversions(self, after: int, before: float, limit: int) -> list[dict]:
+        """Conversions that ended as a kept original before the time `before`, by job number after `after`: a part of History for a pass of the app's own (vc/recheck.py)."""
+        return [self._job(r) for r in self._exec("SELECT * FROM jobs WHERE kind='convert' AND status='skipped' AND id > ? AND finished < ? ORDER BY id LIMIT ?",
+                                                 (after, before, limit))]
+
+    # for the date of converted files (vc/filedates.py)
+    def conversion_into(self, path: str, before: int) -> dict | None:
+        """The newest finished conversion before job `before` whose output is this file."""
+        row = self._exec("SELECT * FROM jobs WHERE kind='convert' AND status='done' AND output_path=? AND id < ? ORDER BY id DESC LIMIT 1", (path, before)).fetchone()
+        return self._job(row) if row else None
+
+    def job_in_line(self, path: str) -> bool:
+        """Whether a job waits for this file or works on it."""
+        marks = ",".join("?" * (len(ACTIVE) + 1))
+        return self._exec(f"SELECT 1 FROM jobs WHERE path=? AND status IN ({marks}) LIMIT 1", (path, "queued", *ACTIVE)).fetchone() is not None
+
+    def conversions_without_date(self, count: bool = False):
+        """Finished conversions whose output has no note about its date yet, the newest job of each output only: their numbers
+        in rising order, or how many. Reads rows only."""
+        sql = ("SELECT j.id AS id FROM jobs j WHERE j.id IN (SELECT MAX(id) FROM jobs WHERE kind='convert' AND status='done' AND output_path != '' "
+               "GROUP BY output_path) AND instr(j.detail, '\"file_date\"') = 0")
+        if count:
+            return self._exec(f"SELECT COUNT(*) AS n FROM ({sql})").fetchone()["n"]
+        return sorted(r["id"] for r in self._exec(sql))
+
+    def file_redated(self, path: str, size: int, was: float, now: float) -> None:
+        """The app gave its own file another date: its records of the file follow, so the file is not taken for a changed one."""
+        with self._lock:
+            self._conn.execute("UPDATE ledger SET mtime=? WHERE path=? AND size=? AND ABS(mtime - ?) < 2", (now, path, size, was))
+            self._conn.execute("UPDATE catalog SET mtime=? WHERE path=? AND size=? AND ABS(mtime - ?) < 2", (now, path, size, was))
+
+    def later_job(self, path: str, job_id: int) -> bool:
+        """Whether this file got another job after this one, of any kind but a test."""
+        return self._exec("SELECT 1 FROM jobs WHERE path=? AND id > ? AND kind != 'test' LIMIT 1", (path, job_id)).fetchone() is not None
 
     def count_jobs(self, statuses: list[str] | None = None, kind: str | tuple | None = None, name: str = "", sub: str = "") -> int:
         """How many jobs `list_jobs` would give for the same statuses, kinds, name and second filter without a limit."""
@@ -852,8 +939,14 @@ class Database:
         return count
 
     def ledger_rows(self) -> dict[str, dict]:
-        """Every analyzed file's record (outcome, reason, version, when), by path."""
-        return {r["path"]: dict(r) for r in self._exec("SELECT path, outcome, reason, version, checked FROM ledger").fetchall()}
+        """Every analyzed file's record (outcome, reason, version, when), by path. Read in pieces of READ_ROWS, like `catalog`."""
+        rows, after = {}, ""
+        while True:
+            found = self._exec("SELECT path, outcome, reason, version, checked FROM ledger WHERE path>? ORDER BY path LIMIT ?", (after, READ_ROWS)).fetchall()
+            rows.update((r["path"], dict(r)) for r in found)
+            if len(found) < READ_ROWS:
+                return rows
+            after = found[-1]["path"]
 
     def ledger_outcomes(self) -> dict[str, str]:
         """Every analyzed file's outcome (kept, converted, failed), by path."""
@@ -898,12 +991,35 @@ class Database:
         return cur.rowcount
 
     # Test bench catalog ----------------------------------------------------
-    def catalog(self, folders: list[str]) -> list[dict]:
-        """What a Test bench scan found for the files under the folders, in path order."""
+    def catalog(self, folders: list[str], for_reading: bool = False) -> list[dict]:
+        """What a Test bench scan found for the files under the folders, in path order.
+
+        `for_reading`: rows for the shared reading of the library (catalog.shared), which is made for every page
+        that counts files. They carry no `facts` (nothing there reads them, and parsing them was half the time
+        of a reading), and rows whose `traits` text is equal share one parsed object: never change such a row."""
         rows: dict[str, dict] = {}
+        parsed: dict[str, dict] = {}
         for folder in folders:
             base = folder.rstrip("/")
             # Everything from "base/" up to, not including, "base0": "0" is the character after "/".
+            if for_reading:
+                # In pieces of READ_ROWS, by path: one statement over a large library held this connection's lock for its
+                # whole length, and every page request beside it waited that long.
+                piece = self._exec("SELECT path, size, mtime, traits FROM catalog WHERE path=?", (base,)).fetchall()
+                lower, above = base + "/", ">="
+                while True:
+                    for r in piece:
+                        text = r["traits"]
+                        traits = parsed.get(text)
+                        if traits is None:
+                            traits = parsed[text] = json.loads(text)
+                        rows[r["path"]] = {"path": r["path"], "size": r["size"], "mtime": r["mtime"], "traits": traits}
+                    if lower is None:
+                        break
+                    piece = self._exec(f"SELECT path, size, mtime, traits FROM catalog WHERE path{above}? AND path<? ORDER BY path LIMIT ?",
+                                       (lower, base + "0", READ_ROWS)).fetchall()
+                    lower, above = (piece[-1]["path"], ">") if len(piece) == READ_ROWS else (None, ">")
+                continue
             found = self._exec("SELECT * FROM catalog WHERE path=? OR (path>=? AND path<?)", (base, base + "/", base + "0")).fetchall()
             for r in found:
                 rows[r["path"]] = {"path": r["path"], "size": r["size"], "mtime": r["mtime"],

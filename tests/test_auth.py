@@ -6,7 +6,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from conftest import ADMIN_NAME, ADMIN_PASSWORD, sign_in
-from vc import auth, config
+from vc import auth, config, monitor
 
 
 def other(c):
@@ -74,6 +74,10 @@ def test_the_default_account_must_choose_a_name_and_password_first(fresh):
         if (method, path) in auth.OPEN | auth.OWN:
             continue
         res = c.request(method, path, json={})
+        if path in monitor.PATHS:
+            # The two read-only monitoring addresses (0.21.0) answer to their key alone: a session, this one too, gets the plain 401.
+            assert res.status_code == 401 and res.json()["code"] == "signed_out", (method, path)
+            continue
         assert res.status_code == 403 and res.json()["code"] == "password_change_required", (method, path)
     assert c.get("/api/auth/me").json()["must_change"] is True
     change = lambda current, new, name=ADMIN_NAME: c.post("/api/auth/password", json={"current": current, "new": new, "username": name})

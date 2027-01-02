@@ -408,6 +408,8 @@ class Accounts:
             self.end_sessions(row["id"])
         else:
             self.create(DEFAULT_USER, DEFAULT_PASSWORD, "admin", must_change=True, default_ok=True)
+        from . import monitor
+        monitor.turn_off(self.db)   # whoever had to reset the account starts without an open door of any kind
 
     def apply_reset_request(self, value: str | None) -> bool:
         """Act on VC_RESET_ADMIN once per distinct value. True when a reset was done."""
@@ -435,6 +437,9 @@ ADMIN_PREFIXES = ("/api/users", "/api/settings", "/api/watch", "/api/ledger", "/
 # The Issues list is read by every role and dismissed by operators and admins (the default for a change).
 
 
+MONITOR_KEY = "/api/settings/monitor-key"
+
+
 def required_role(method: str, path: str) -> str:
     """The lowest role that may make this request. Reading needs viewer; changing work needs
     operator; settings, watch folders, records, logs and users need admin."""
@@ -447,6 +452,8 @@ def required_role(method: str, path: str) -> str:
         return "operator"
     if path.startswith("/api/storage/"):
         return "admin"   # deleting in storage, and reading what a clean-up would delete
+    if path == MONITOR_KEY or path.startswith(MONITOR_KEY + "/"):
+        return "admin"   # the key of the read-only monitoring: making it, removing it, and reading its state
     if path == "/api/backup" or path.startswith("/api/backup/"):
         return "admin"   # app backups hold the accounts and every path: listing and downloading them is an Admin's too
     if method in ("GET", "HEAD", "OPTIONS"):

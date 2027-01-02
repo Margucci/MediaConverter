@@ -50,7 +50,7 @@ def test_a_page_that_is_opened_asks_at_once_and_does_not_wait_for_the_page_befor
 
 def test_a_list_that_arrives_for_a_page_that_was_left_is_dropped():
     """What it tests: a list of jobs asked for one page is not put on screen when another page was opened before it arrived."""
-    load = part("async function loadJobs(view) {", "function pager(view) {")
+    load = part("async function loadJobs(view) {", "function pager(view, top = false) {")
     assert load.index("if (state.view !== view) return;") < load.index("state.jobs = found.items;")
 
 
@@ -65,9 +65,11 @@ def test_the_page_is_not_drawn_again_under_a_pressed_pointer():
     assert "if (drawOnRelease) { drawOnRelease = false; setTimeout(render, 0); }" in press
 
 
-def test_the_chart_opens_from_what_the_page_holds_and_fetches_afterwards():
-    """What it tests: the chart's heading draws the page first and asks the server second, in both directions."""
-    assert 'localStorage.setItem("vc-chart", state.chartOpen ? "open" : "closed"); render(); if (state.chartOpen) refresh(); } },' in PAGE
+def test_the_chart_is_always_drawn_and_nothing_waits_for_a_heading():
+    """What it tests: since 0.21.0 the chart cannot be hidden (the owner's pick with the Queue layout of three fixed places), so no heading opens it and no stored choice is read: it is drawn from what the page holds at every redraw. Until then this test held that its heading drew the page first and asked the server second."""
+    assert "chartOpen" not in PAGE and '"vc-chart"' not in PAGE and 'id: "chart-fold"' not in PAGE
+    side = part("function sidePanel(st) {", "// The last files that finished, on the Queue page")
+    assert "...(shown.length ? timeline(history, shown) : [])];" in side
 
 
 def test_pause_and_resume_are_drawn_before_the_server_answers():

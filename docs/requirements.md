@@ -288,6 +288,37 @@ Decided after a run in which the encoder was idle for a third of the time while 
   counts at once; if the new run meets the problem again, it is listed anew (0.20.0, the
   owner's wish). The developer's reading: this holds for the Retry buttons (History and the details),
   not for queuing the file again from the Library.
+- After a Retry the Issues page shows its list without the file's entries at once, also when Retry was
+  pressed in the details window opened from that page (0.21.0, the owner's report:
+  the entries stayed listed until the page was opened again).
+- Text marked on a page stays marked while the page is drawn again, so that it can be copied; it is
+  dropped only where the text under it has changed (0.21.0, the owner's report).
+- The install steps have a button behind the image's address that copies it, on the Queue page and in
+  Settings; it works on https, on localhost and on a plain address in the home network (0.21.0, the
+  owner's wish). A copy button on the two commands was offered and declined.
+- The Queue page keeps its height whatever is in work (0.21.0, the owner's pick of four drawn layouts):
+  three places that always stand, Verify, Encode and Analyze from top to bottom, and below them one row
+  of three lists, the files waiting to be verified, those waiting to encode, and Recently finished. With
+  it, by the owner's word: the Memory bar loses its fold-out (the same figures show on hover) and the
+  history chart is fixed and cannot be hidden. It must work on both of the owner's screens, a very wide
+  one (about 3,040 pixels) and half of a wide one (about 1,690 by 1,240). The developer's additions: a
+  tap opens the memory figures on a touch screen, a click on a waiting file opens its details, and below
+  a very wide window Recently finished shows the short reason with the whole sentence as tooltip.
+- History and Issues (0.21.0, approved by the owner from a list of five): Remove, Clear history and Clear
+  waiting ask first; the buttons of a row stand side by side; History has its page buttons above the
+  list too; on a phone History is a list with the whole name, the result, the sizes and the time, a tap
+  for the details and no Remove (the developer kept the job number in it); the Issues page shows the
+  folder under a file's name, not the name twice; the chart of space saved per day fills its panel on
+  the very wide screen.
+- A converted file has no Retry in History (0.21.0, approved): pressing it cleared the entry's scores
+  and the original's date and ended as "already converted". The server refuses it too while the
+  converted file stands in the original's place.
+- The button that leaves the player says "Go back" wherever the player was opened from (0.21.0, the
+  owner's report: it said "Back to History" after the details had been opened on the Queue page).
+- In Statistics a file the app has not analyzed is "Unanalyzed", and one it kept is "Kept" (0.21.0,
+  the owner's wording).
+- The Statistics page must not take seconds to open (0.21.0, approved; the cause was the whole library
+  read inside a request once a minute and after every finished file).
 - Dismissing an Issues entry removes the entry the page showed and never a newer one that a later run
   wrote in its place; the page says when an entry stayed for that reason (0.20.0, approved
   by the owner after a new warning vanished that way).
@@ -339,6 +370,20 @@ Decided after a run in which the encoder was idle for a third of the time while 
 - Exports carry what an analysis of speed needs: processor and thread count, the load per step with its
   start and end, and separate times for the audio check and for scoring.
 
+## File dates and colours
+
+- A converted file gets the date of its original plus one minute (0.21.0). Keeping the original's date
+  was proposed; the minute is the owner's idea, so that a media server notices the changed file. Files
+  converted earlier can be given that date afterwards. The owner tries it on one file first: the repair
+  never starts by itself, and the page offers the rest only after one file was tried.
+- The colours of a conversion are checked as well as its brightness (0.21.0, approved after the owner
+  asked what it adds to the processing time: about 3% of the scoring). For now the result is recorded
+  and shown only; a limit, and with it a failed file, comes after real results.
+- Full-range 8-bit video is scored against what the encoder got (0.21.0, approved), and the files that
+  were kept while the score was out by this are queued again once, first in line, so their results
+  arrive soon (the owner's wish). Never a file the app converted: the owner wants no conversion of a
+  conversion.
+
 ## Access
 
 - Sign-in is required. A new installation has the account `username` / `password` and forces a user
@@ -352,6 +397,13 @@ Decided after a run in which the encoder was idle for a third of the time while 
 - Repeated failed sign-ins are slowed down.
 - Intended for a trusted network. Before any exposure to the internet the owner wants a security test;
   a VPN or reverse proxy was recommended over opening the port.
+- Read-only monitoring for an outside program (0.21.0, the owner's approval of a design with these
+  conditions): off by default, its own key that can be withdrawn, redacted data only and no file names,
+  no way to change, start or delete anything, and tested against attack before it is released. If it
+  had not been sound in time, the release was to go out without it.
+- The redacted log export names no account and no visitor's address (0.21.0, approved), and drops what
+  was typed as the name at a failed sign-in, which can be a password typed into the wrong field.
+- Alerts sent by the app were offered and declined.
 
 ## Issues page
 
@@ -373,7 +425,9 @@ Decided after a run in which the encoder was idle for a third of the time while 
 
 ## Test bench
 
-A development aid the owner intends to remove once tuning is done, so it is kept lean.
+A development aid, shown only with Development mode on, and kept lean. It stays for good (the owner's
+decision of 2027-01-01, which replaces the plan to remove it once tuning is done): the owner has no AMD
+or Intel graphics card, and whoever tunes for one later needs it.
 
 - Chooses files from folders the owner picks, runs the analysis without changing anything, and exports
   the results as JSON for tuning.

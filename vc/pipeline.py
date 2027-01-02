@@ -13,10 +13,10 @@ import time
 from contextlib import contextmanager
 from dataclasses import replace
 
-from . import (__version__, audio, audiocheck, catalog, classify, config, cpu, folders, hardware, health, issues, learn, locations, mpeg4,
+from . import (__version__, audio, audiocheck, catalog, classify, config, cpu, filedates, folders, hardware, health, issues, learn, locations, mpeg4,
                quality, telemetry, testprofile)
 from .db import ACTIVE
-from .encoders import SPECS, Candidate, candidates, even_size, fmt_q, frames_on_gpu, odd_sized, rate_limit, video_args
+from .encoders import SPECS, Candidate, candidates, even_size, fmt_q, frames_on_gpu, full_range_8bit, odd_sized, rate_limit, video_args
 from .log import log
 from .redact import quote
 from .probe import RGB_LABEL, TAG_MARKER, MediaInfo, disposition_args, probe, stores_rgb, unlabelled_wide_colour, use_picture_colours
@@ -854,6 +854,13 @@ class Pipeline:
             log.info("Job %d: the header calls the colours RGB (%s), but the pictures are stored as ordinary video (%s). They are read and "
                      "stored as %s, the standard for this picture size; no colour value is changed. Decoded on the CPU",
                      self.job["id"], RGB_LABEL, info.pix_fmt, info.relabelled)
+        if full_range_8bit(info):
+            # 8-bit video that uses the full range of values: its step to 10 bits is made the same way for the encode
+            # and for every score (encoders.ten_bit), by filters on frames in memory. Decoding on the GPU stays.
+            info.gpu_frames = info.gpu_select = False
+            self.detail["full_range"] = {"pix_fmt": info.pix_fmt, "color_range": info.color_range}
+            log.info("Job %d: 8-bit full-range video (%s); the encode and the quality scores bring it to 10 bits by the same "
+                     "step, so nothing stays on the GPU between decoder and encoder", self.job["id"], info.pix_fmt)
         if tested["applicable"]:
             self.detail["decode"] = {"encode": "GPU" if info.gpu_decode else "CPU", "measure": "GPU" if info.gpu_measure else "CPU",
                                      "select_on_gpu": info.gpu_select, "encode_frames": "kept on the GPU" if info.gpu_frames else "through memory",
@@ -1973,11 +1980,16 @@ class Pipeline:
 
             def scored(step: int) -> tuple[list[float], quality.Score]:
                 note: dict = {}
+                colour: dict = {}
                 with self._step("score", attempt=attempt, frames=spaced(step)) as took:
                     frames = quality.vmaf_frames(self.temp_out, info.path, info, self.workdir, subsample=step,
                                                  on_progress=self._stage_progress, cancel=self.cancel,
-                                                 duration=info.duration, ref_stream=str(info.v_index), note=note, frames=count)
+                                                 duration=info.duration, ref_stream=str(info.v_index), note=note, frames=count, colour=colour)
                     result = quality.pool(frames)
+                if colour:
+                    # How close the colours are to the source's, which the quality score does not read. Recorded only
+                    # (the owner's pick): no file is failed or kept for it until a limit is set from real results.
+                    self.detail["colour"] = {"attempt": attempt, "subsample": step, **colour}
                     took.update(vmaf=round(result.mean, 2), p1=round(result.p1, 2), frames_scored=len(frames), **note)
                 if note.get("fallback"):
                     log.info("Job %d: frames could not be selected on the GPU for this file (%s); they were selected after decoding",
@@ -2581,6 +2593,10 @@ class Pipeline:
             os.chown(self.temp_out, st.st_uid, st.st_gid)
         except OSError:
             pass
+        # The original's date plus one minute (vc/filedates.py), set while the file still has its temporary name:
+        # the record of processed files is written from the file in place and so holds this date.
+        dated = filedates.stamp(self.temp_out, st)
+        self.detail["file_date"] = {"set": dated, "source": st.st_mtime} if dated else {"left": "failed"}
         self._backup_as_set_now()
         self._check_places()  # again, now: the folder may have gone or the name been taken while this file was in work
         self._placing = True   # from here on the app itself moves the original: its absence is no longer "the file is gone"

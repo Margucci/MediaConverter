@@ -16,7 +16,7 @@ before it is kept.
   re-encodes a file's lossless audio only when the saving passes a threshold, and never touches Atmos, DTS:X or lossy tracks.
   Re-encoded audio is measured against the source before the video is encoded, and the original track is kept if it fails.
 - Six tabs: Queue, History, Issues, Statistics, Library, Settings.
-- The Queue page shows the files in work by step, the furthest first, each with its position and time left under the progress bar, the waiting files in pages, and the five files that finished last.
+- The Queue page keeps its height whatever is in work: Verify, Encode and Analyze each have a place from top to bottom that is always there, beside the System panel; below them one row lists the files waiting to be verified, the files waiting to encode and the five files that finished last, five lines each; then the waiting files in pages.
 - Manual queue, watch folders and a schedule window. Analysis runs ahead of the encoder: up to five analyzed files wait to encode, one encodes, up to five wait to be verified, one is verified.
 - Every file the app has looked at is remembered ("Files already processed"), so scans never analyze or re-encode the same file twice.
 - Storage locations: every folder mounted into the container is a media library (converted, never deleted from) or storage (browsed, downloaded, deleted; never converted). A new one can only be browsed until an Admin chooses. The Library page switches between them at the top left.
@@ -46,22 +46,35 @@ before it is kept.
 - Quality levels in half steps where the encoder acts on them, tested on the GPU at start-up and written to the log.
 - Test bench (shown when Development mode is on in Settings > System): scans the chosen folders, builds a test set that covers every combination of source traits, and measures it without changing anything. A pasted [test profile](docs/test-profiles.md) queues a described run: goal, files, settings, several named runs.
 - Settings in a side menu: General, Quality and files, Hardware and storage, Users, System and About.
-- Live system utilization on the Queue page: CPU, memory (split into this app, ZFS cache and everything else on a click or on hover), CPU and GPU temperature, GPU, decoder, encoder and VRAM, and a timeline over 2 minutes to 1 hour with job stage markers that folds away.
+- Live system utilization on the Queue page: CPU, memory (split into this app, ZFS cache and everything else in a box on hover, on keyboard focus or on a tap), CPU and GPU temperature, GPU, decoder, encoder and VRAM, and a timeline over 2 minutes to 1 hour with job stage markers, always shown.
 - Source health: every source is read once before it is converted (Quick check, the default), damaged sources are detected during conversion and left untouched; quick and thorough health checks from the Library; container faults repaired by a verified rebuild without re-encoding.
 - Each waiting file's possible savings in the Rundown, and an optional queue order that puts the biggest possible savings first.
 - A track a Matroska file cannot hold is named; a setting chooses between skipping the file (default), converting an audio track to FLAC, or leaving the track out.
 - NVIDIA encoder preset p5 by default, with p7 as a choice.
 - GPU decoding on NVIDIA, used only after a self-test shows it matches the CPU decoder bit for bit. Frames for verification are picked on the GPU, and encode frames stay on the GPU, where further self-tests pass.
-- Statistics: the whole library as rings (the status of every file: not looked at yet, kept, converted, waiting, failed, damaged or unreadable; codecs, containers, resolutions, dynamic range and audio), for all folders or one, counted by files or by size, with the space saved in total, by watch folder and per day. The library is scanned every hour and on request. A slice, a legend row or a reason opens the list of its files, with search and filters, and a panel with everything the app holds about a file, from which it can be converted or health-checked. The tables by codec, resolution, dynamic range, content and folder are folded away below, with a reset of the counters.
+- Statistics: the whole library as rings (the status of every file: unanalyzed, kept, converted, waiting, failed, damaged or unreadable; codecs, containers, resolutions, dynamic range and audio), for all folders or one, counted by files or by size, with the space saved in total, by watch folder and per day. The library is scanned every hour and on request. A slice, a legend row or a reason opens the list of its files, with search and filters, and a panel with everything the app holds about a file, from which it can be converted or health-checked. The tables by codec, resolution, dynamic range, content and folder are folded away below, with a reset of the counters.
 - Learns from finished files: the quality search for a new file starts where similar earlier files ended, which saves trial encodes. The result is still measured per file.
 - Settings > About with version, license and changelog. Settings > System with the log export, optionally with file and folder names redacted. The log export holds the whole stored log and every finished file, and comes in parts of about 20 MB when it is large.
 - Log size and age limits, with the current size shown and a purge, under Settings > System.
+- A converted file gets the date of its original plus one minute, so it keeps its place in a library sorted by date and a media server still sees that it changed. Files converted by earlier versions can be given that date under Settings > Quality and files: one file first, then the rest.
+- The colours of every conversion are measured beside its quality score (VMAF looks at brightness only) and recorded in the details. The figures decide nothing yet.
+- Full-range 8-bit video (the "yuvj420p" of phones and cameras) is scored against exactly the pictures the encoder got; files kept for a score that was out by this are queued again once, at the front.
+- Read-only monitoring for an outside program, off by default: one key opens two addresses that give the queue's state and the redacted log, and nothing else. See "Read-only monitoring" below.
+- The redacted log export replaces account names with "(user)" and visitors' addresses with "(address)", and drops what was typed as the name at a failed sign-in.
+- History and Issues fit a half-width window (row buttons side by side), History turns its pages from above the list too, and on a phone History is a list with each file's whole name, result, time and sizes. Remove and both Clear buttons ask first; a converted file has no Retry in History.
 - Current version: see `VERSION` and [CHANGELOG.md](CHANGELOG.md).
 
 ## Status
 
 | Area | State |
 |---|---|
+| Full-range 8-bit video scored against what the encoder got, and the one-time requeue of kept full-range files (0.21.0) | The difference was found in the owner's results and reproduced exactly with both ffmpeg builds on a CPU encoder; with the change every path gives identical values. Not yet run with NVENC or with frames decoded on a GPU |
+| File dates, with the repair of earlier conversions (0.21.0) | Whole conversions on a CPU encoder in both output modes, the repair on made-up records and files, and the panel clicked through in a browser. Not yet run on ZFS datasets, and no media server has been watched noticing the date |
+| Colour measurement, recorded only (0.21.0) | A right encode and a tinted one told apart on generated clips with a CPU encoder, with unchanged VMAF values. Not yet run beside frame selection on a GPU; no limit is set until real results are in |
+| Read-only monitoring (0.21.0) | Automated tests of the key, the two addresses and every text they give out, and an attack run with raw requests against a local copy (wrong and malformed keys, every other route, every method, timing). Not run behind a reverse proxy or a tunnel |
+| Queue page with three fixed places and three lists, History on a phone, page buttons above History, the wider day chart, "Go back" (0.21.0) | Automated tests of the page's source and of one function, and browser checks in headless Chromium at 3,040, 1,691 and 390 pixels wide with made-up data. Not seen in Firefox or Safari or on a real phone |
+| Statistics figures worked out beside the pages (0.21.0) | Automated tests with made-up libraries, and timed on a made-up library of tens of thousands of files. Not yet timed on a real server |
+| Weekly check for newer ffmpeg builds (0.21.0) | The choice of releases, the rewritten files and the issue's text are tested on made-up release lists. It has not run on GitHub yet: the first scheduled or manual run shows that |
 | Pipeline (analyze, sample, encode, verify, finalize) | Implemented, covered by automated tests on CPU encoders |
 | NVIDIA, Intel and AMD GPU encoding | HEVC on NVIDIA (NVENC) verified on real hardware. Intel, AMD and AV1 not yet tested on real hardware |
 | NVENC level and maximum bitrate (0.6.0) | Confirmed on an RTX 3050: no bitrate ceiling in 12 searches; measured peaks stay under the limits |
@@ -74,7 +87,7 @@ before it is kept.
 | Pause of one file (0.8.0) | Tried by hand on an RTX 3050 during an encode and during a verification: both continued and finished correctly, and the paused time was recorded |
 | Test profiles (0.8.0) | Two profiles run on a real library (9 files). |
 | Side-by-side player, frame times kept for variable frame rate files (0.10.0) | Frame times confirmed with NVENC on an RTX 3050 (24 files); the player seen working there at 1080p on the GPU. Not confirmed: 2160p files, Safari, Firefox, a reverse proxy |
-| Statistics rings and library scan, 5,000 scored frames for long files, early end of extra samples (0.11.0) | Covered by automated tests and a browser check with a made-up library. The rings and the first scan were seen on a real library of 28,016 files; the 5,000-frame rule and the early end have not yet run on a GPU |
+| Statistics rings and library scan, 5,000 scored frames for long files, early end of extra samples (0.11.0) | Covered by automated tests and a browser check with a made-up library. The rings and the first scan were seen on a real library of tens of thousands of files; the 5,000-frame rule and the early end have not yet run on a GPU |
 | Replace-mode guards, folder checks and folder picker, file list behind the rings, pages in the lists, Development mode (0.12.0) | Covered by automated tests and browser checks in headless Chromium with a made-up library. The check for storage mounted into the container is tested with stand-ins only: not yet run in a real container, on real datasets or on a GPU |
 | Storage locations, delete and download in storage, Restore original, backup clean-up, low space protection, factory reset (0.13.0) | Seen working in a real container on ZFS datasets: the locations listed with the right roles, a delete in storage, a download of an original, and a restore of a 2.4 GB original in 5 seconds with its backup and empty folders removed. Not yet run there: the clean-up by age, the low space hold, the factory reset |
 | Audio check by sample count (0.13.0) | One whole conversion on an RTX 3050 of a file with three lossless tracks: all three Opus tracks accepted with 0.00 ms offset and time labels within 2.8 ms, and the file came out 82% smaller against 63% with the lossless tracks kept. One file so far |
@@ -159,7 +172,7 @@ These steps are documented for testing only. See the warning at the top of this 
    Your own user name and password are asked for before anything else works; `username` cannot be kept.
 4. Settings > System lists every encoder, whether it works on this machine, whether it acts on half
    quality steps, and which GPU self-tests passed. Settings > Users adds more accounts.
-5. To limit CPU use, set **Max CPU usage** under Settings > Common instead of a CPU limit on the
+5. To limit CPU use, set **Max CPU usage** under Settings > General instead of a CPU limit on the
    container. A container limit (`cpus:` in the compose file, or the CPU field of the app) is a time
    quota: when the quality measure uses it up, every process in the container stalls, the encode
    included. If you keep one, set it no lower than the limit in Settings; the app reports a lower one.
@@ -167,7 +180,7 @@ These steps are documented for testing only. See the warning at the top of this 
 The image is published at `ghcr.io/margucci/mediaconverter` and needs no registry sign-in. While testing,
 leave output handling on "Write to output folder" so that source files are never touched.
 
-Before switching to "Replace original", set a **backup folder for originals** (Settings > Common, with
+Before switching to "Replace original", set a **backup folder for originals** (Settings > General, with
 Browse): a folder that exists on storage mounted into the container, for example a folder below
 `/output`, and not the library itself. Each original is moved there, under its path below the media
 folder, once its new file has passed every check. The app refuses a backup folder that is missing, not
@@ -250,6 +263,26 @@ as well. It is a wait, never a lock, and signed-in sessions are not affected. Be
 environment variable `FORWARDED_ALLOW_IPS` to the proxy's address so that the client address it reports is used,
 and list the public host name in `VC_PUBLIC_HOSTS` if the proxy rewrites the Host header. Choose your own
 user name and password right after installing.
+
+### Read-only monitoring
+
+Off by default. An Admin can create one key under Settings > Users > "Remote monitoring". The key is shown
+once, is stored only as a hash, ends after 90 days, and can be replaced or turned off at any time. An
+outside program that sends it in the header `X-Monitor-Key` may read two addresses and nothing else:
+
+- `GET /api/monitor`: the queue's state in figures (waiting, in work, finished, failed and kept since a
+  time, open issues, the system's load, the version), without a file name, a folder, an account or an
+  address. At most one answer every five seconds.
+- `GET /api/monitor/logs?since=...`: a zip with the log since a time, the settings and the jobs in work
+  and waiting, redacted more strictly than the redacted log export: lines that name an account are left
+  out, and a line that could still hold a path is withheld and counted. At most one answer a minute.
+
+The key opens no other route, no other method than GET, and no parameter turns the redaction off. A
+request without the right key gets the same answer as any route without a session, so the two addresses
+cannot be told from ones that do not exist. Send the key only in the header, never in an address: a web
+server writes addresses to its own log. A full app backup does not hold the key's record, and after a
+restore of the whole database the monitoring is off until a new key is made.
+
 ### Outbound requests
 
 The app makes one kind of outbound request: the update check. A few times a day it reads two public
@@ -280,6 +313,9 @@ The image carries two ffmpeg builds: jellyfin-ffmpeg for encoding (it bundles th
 static BtbN build for VMAF measurement, because jellyfin-ffmpeg is built without libvmaf. Both are fixed by
 version and checksum in the `Dockerfile`, and they are the two builds the checks run on; a test fails when
 the `Dockerfile` and the workflow name different ones. To move to newer builds, change both files together.
+Once a week a workflow (`.github/workflows/ffmpeg-check.yml`) looks for newer releases of both, runs the
+tests and an image build on them in its own copy, and opens an issue with the result and the change as a
+diff. It commits and installs nothing.
 
 Notes for whoever continues development, human or AI coding agent, are in [AGENTS.md](AGENTS.md) and [docs/](docs/).
 
