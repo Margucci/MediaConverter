@@ -44,6 +44,7 @@ DEFAULTS: dict = {
     "schedule_start": "00:00",
     "schedule_end": "23:59",
     "paused": False,
+    "pause_on_serious_error": True,  # pause the queue when a file failed for something the next file would meet too (vc/serious.py)
     "theme": "system",               # system | dark | light
     "update_check": True,            # read the published version a few times a day and tell Admins when a newer one is out (vc/update.py)
     "dev_mode": False,               # Development mode: shows the Test bench tab and the Library's Import list button

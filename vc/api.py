@@ -16,7 +16,7 @@ from pydantic import BaseModel
 import threading
 
 from . import (__version__, about, appbackup, audio, audiocheck, auth, catalog, classify, compare, config, files, folders, hardware, issues, learn, logexport,
-               locations, log, monitor, scanner, storage, telemetry, testbench, testprofile, tools, update)
+               locations, log, monitor, scanner, serious, storage, telemetry, testbench, testprofile, tools, update)
 from .db import ACTIVE, FINISHED, NO_BACKUP_ACK, Database
 from .probe import probe
 from .redact import quote
@@ -101,7 +101,7 @@ async def gate(request: Request, call_next):
     # The path the router will match, taken from the same place the router takes it. request.url is
     # rebuilt from the Host header, which the client chooses, so it must not decide who gets in.
     path, method = request.scope["path"], request.method
-    if path in monitor.PATHS:
+    if path in monitor.PATHS or path == monitor.PAUSE:
         return await _monitoring(request, call_next, path, method)
     if not path.startswith("/api/"):
         return await call_next(request)
@@ -140,20 +140,33 @@ async def gate(request: Request, call_next):
 
 
 async def _monitoring(request: Request, call_next, path: str, method: str):
-    """The two addresses of the read-only monitoring (vc/monitor.py) are decided here and nowhere else.
+    """The addresses of the monitoring (vc/monitor.py) are decided here and nowhere else.
 
-    Only a GET that carries the key in force gets an answer. No session opens them, also not an Admin's:
-    the cookie is not looked at. The key is read from its own header and from nothing else, and no other
-    route reads that header, so it opens nothing but these two. Every refusal is the answer any route
-    gives without a session: it does not say whether monitoring is on.
+    Only a GET that carries the key in force gets an answer from the two that read, and only a POST that
+    carries it from the one that pauses the queue. No session opens them, also not an Admin's: the cookie
+    is not looked at. The key is read from its own header and from nothing else, and no other route reads
+    that header, so it opens nothing but these three. Every refusal without the key is the answer any
+    route gives without a session: it does not say whether monitoring is on. Only a holder of the key
+    learns whether the permission to pause is switched on.
     """
-    if method != "GET" or not monitor.allowed(db, request.headers.get(monitor.HEADER)):
+    if method != ("POST" if path == monitor.PAUSE else "GET") or not monitor.allowed(db, request.headers.get(monitor.HEADER)):
         return _refuse(401, "Sign in to continue.", "signed_out")
+    if path == monitor.PAUSE:
+        if not monitor.may_pause(db):
+            return _refuse(403, "Pausing the queue with the monitoring key is not switched on in this app's Settings.", "pause_not_allowed")
+        # The body is a few words. One with no stated length, or a long one, is refused unread.
+        length = request.headers.get("content-length", "")
+        if "transfer-encoding" in request.headers or not length.isdigit():
+            return _refuse(411, "Request refused: it must state its length.")
+        if int(length) > monitor.MAX_PAUSE_BODY:
+            return _refuse(413, f"Request refused: larger than {monitor.MAX_PAUSE_BODY // 1024} KB.")
     wait = monitor.limits.enter(path)
     if wait is not None:
         return _refuse(429, "Too many requests. Try again later.", "too_many", {"Retry-After": str(int(wait) + 1)})
     refused = True
     try:
+        if path == monitor.PAUSE:
+            request.state.pause_body = await request.body()   # read here, where its length was checked; the route only looks at it
         response = await call_next(request)
         refused = response.status_code == 400
     finally:
@@ -448,7 +461,8 @@ def status():
             "locations": locations.listing(db, in_use=_library_in_use), "low_space": manager.low_space, "missing": manager.missing,
             "no_backup_ack": db.meta(NO_BACKUP_ACK) if config.deletes_originals(db.settings()) else None,
             "active": by_step([db.get_job(i) for i in manager.running_ids()]), "paused": manager.paused_ids(), "time": time.time(),
-            "update": _update_state(), "finish": manager.queue_finish(db.settings()), "version": __version__}   # the version: an open page learns that the app under it was updated
+            "update": _update_state(), "finish": manager.queue_finish(db.settings()),
+            "pause": serious.note(db, db.settings()), "version": __version__}   # the version: an open page learns that the app under it was updated
 
 
 def _update_state() -> dict:
@@ -1696,6 +1710,23 @@ def monitor_logs(request: Request):
     return StreamingResponse(body(), media_type="application/zip", headers={**_download(name), "Content-Length": str(size)})
 
 
+@app.post("/api/monitor/pause")
+def monitor_pause(request: Request):
+    """The one thing the monitoring key may change: pause the queue, with a reason. Files in work go on. It cannot
+    resume the queue. The gate has checked the key, the permission and the length."""
+    try:
+        reason = monitor.reason_text(getattr(request.state, "pause_body", b""))
+    except monitor.Bad as exc:
+        raise HTTPException(400, str(exc))
+    changed = serious.pause(db, "monitor", "remote", reason)
+    if changed:
+        log.log.warning("Remote monitoring: the queue was paused from outside with the monitoring key. Reason given: %s. "
+                        "Files in work go on; no new file starts until someone resumes the queue.", json.dumps(reason, ensure_ascii=False))
+    else:
+        log.log.info("Remote monitoring: a pause was asked for from outside while the queue was paused already. Nothing changed.")
+    return {"paused": True, "changed": changed}
+
+
 @app.get("/api/settings/monitor-key")
 def monitor_key_state():
     """What the Settings card shows. Admins only (auth.required_role). Never the key."""
@@ -1717,6 +1748,23 @@ def monitor_key_remove(request: Request):
     """Remove the key: the monitoring is off."""
     if monitor.turn_off(db):
         log.log.warning("Remote monitoring: turned off by %s. The key was removed.", request.state.user["username"])
+    return monitor.state(db)
+
+
+class MayPause(BaseModel):
+    on: bool
+
+
+@app.put("/api/settings/monitor-key/pause")
+def monitor_key_may_pause(body: MayPause, request: Request):
+    """Switch the permission to pause the queue with the monitoring key on or off. Admins only, like the key itself."""
+    changed = monitor.set_may_pause(db, body.on)
+    if changed is None:
+        raise HTTPException(409, "Create a key first: without one there is nothing that could pause the queue from outside.")
+    if changed:
+        log.log.warning("Remote monitoring: pausing the queue from outside was switched %s by %s. %s", "on" if body.on else "off", request.state.user["username"],
+                        "A request with the monitoring key can now pause the queue; it cannot resume it or change anything else."
+                        if body.on else "The monitoring key reads only.")
     return monitor.state(db)
 
 

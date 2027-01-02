@@ -659,6 +659,12 @@ class Database:
             rows.append({**row, "attempts": attempts})
         return rows
 
+    def last_ended(self, limit: int, since: float = 0.0) -> list[dict]:
+        """The last files that ended as converted, kept or failed after `since`, newest first (vc/serious.py).
+        A cancelled file and a Test bench run say nothing about the queue and are left out."""
+        return [self._job(r) for r in self._exec("SELECT * FROM jobs WHERE status IN ('done', 'skipped', 'failed') AND kind != 'test' "
+                                                 "AND finished > ? ORDER BY finished DESC, id DESC LIMIT ?", (since, int(limit)))]
+
     def finished_between(self, since: float, until: float) -> list[int]:
         """The numbers of the jobs that finished in the period, newest first."""
         marks = ",".join("?" * len(FINISHED))

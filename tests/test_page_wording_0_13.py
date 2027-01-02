@@ -29,8 +29,9 @@ def test_the_two_records_have_their_clearer_names_everywhere():
 
 def test_ring_legends_show_the_file_count_after_the_share():
     # Since 0.16.0, by the owner's wish, the brackets hold the size when the page counts by size (tests/test_statistics_by_size.py).
-    assert "`${share(value(p), total)} (${bracket(p)})`" in PAGE, 'the legend reads like "27% (7,564)"'
-    assert "p.files.toLocaleString()" in PAGE[PAGE.index("const bracket = (p) =>"):PAGE.index("`${share(value(p), total)} (${bracket(p)})`")], "the count is files when the page counts files"
+    # Since 0.22.0, by the owner's pick of a layout whose lines never split, the share and the figure stand in columns of their own, without brackets.
+    assert 'h("span", { class: "pc" }, share(value(p), total)), h("span", { class: "sz" }, figure(p))' in PAGE, 'the legend reads like "27%   7,564"'
+    assert "p.files.toLocaleString()" in PAGE[PAGE.index("const figure = (p) =>"):PAGE.index('h("span", { class: "sz" }, figure(p))')], "the count is files when the page counts files"
 
 
 def test_history_has_no_space_saved_panel():

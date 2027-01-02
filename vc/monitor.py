@@ -1,6 +1,6 @@
-"""Read-only monitoring for an outside program: the queue's state and the redacted log, and nothing else.
+"""Monitoring for an outside program: the queue's state and the redacted log, read-only, and one permission to pause.
 
-Two addresses, both GET only (PATHS):
+Two addresses that read, both GET only (PATHS):
 
   /api/monitor        a small JSON answer: what runs, what waits, what finished, failed or was kept since a
                       time, open Issues, how many warnings and errors the log holds, the machine's load
@@ -25,8 +25,19 @@ Admin downloads (vc/logexport.py, vc/redact.py). On top of that redaction (`Stri
   * a line that still holds a path after all that is withheld, not passed on
   * sizes and durations that could single out a release are made less exact (redact.coarse)
 
-Nothing here changes, starts or deletes anything. The only values written are the key's own note: when
-it was last used, and how often.
+The two reading addresses change, start and delete nothing. The only values they write are the key's own
+note: when it was last used, and how often.
+
+One more address changes one thing (PAUSE):
+
+  /api/monitor/pause  POST with the key and a short reason: the queue is paused, as by the page's "Pause
+                      queue". Files in work go on. It cannot resume the queue, and it takes nothing else.
+
+It answers only while an Admin has switched the permission on in Settings (off unless switched on; kept in
+the key's own note, so it is in no backup and no export, and removing the key ends it). The reason is the
+sender's text: it is cut to plain characters of one line (`reason_text`), shown on the Queue page and
+written to the log. A pause is recorded by vc/serious.py, which also holds the app's own pauses; the two
+do not depend on each other.
 """
 from __future__ import annotations
 
@@ -39,14 +50,16 @@ import re
 import secrets
 import threading
 import time
+import unicodedata
 import zipfile
 from collections import OrderedDict
 
-from . import __version__, about, config, hardware, issues, learn, redact, update
+from . import __version__, about, config, hardware, issues, learn, redact, serious, update
 from . import log as applog
 from .db import ACTIVE, FINISHED
 
 PATHS = ("/api/monitor", "/api/monitor/logs")
+PAUSE = "/api/monitor/pause"     # the one address that changes something: POST only, and only while the permission is on
 HEADER = "x-monitor-key"
 PREFIX = "vcm_"
 NOTE = "monitor"                 # the note in the database (Database.meta); never a setting, never in a backup
@@ -54,6 +67,9 @@ LIFETIME = 90 * 86400            # seconds a key is good for
 MAX_HEADER = 200                 # a longer header value is refused unread
 STATE_EVERY = 5.0                # seconds between two answers of /api/monitor
 LOGS_EVERY = 60.0                # seconds between two answers of /api/monitor/logs; one is written at a time
+PAUSE_EVERY = 30.0               # seconds between two requests to pause
+MAX_PAUSE_BODY = 2048            # bytes of a request to pause; a longer one is refused unread
+MAX_REASON = 200                 # characters of the reason that is kept
 DEFAULT_BACK = 86400             # /api/monitor without `since`
 MAX_BACK = 31 * 86400            # how far back `since` may reach
 MAX_PERIOD = 48 * 3600           # the longest period of one /api/monitor/logs
@@ -95,9 +111,51 @@ def create(db, by: str, now: float | None = None) -> dict:
     key = PREFIX + secrets.token_urlsafe(32)
     with _lock:
         _refused = 0
+        # The permission to pause belongs to the monitoring, not to one key: a key that replaces another keeps it as
+        # the card shows it. Removing the key removes the note and the permission with it.
+        before = db.meta(NOTE) or {}
         db.set_meta(NOTE, {"hash": _hash(key), "created": now, "created_by": by, "expires": now + LIFETIME,
-                           "last_used": None, "used": 0, "recent": [], "refused": 0}, wiped=True)
+                           "last_used": None, "used": 0, "recent": [], "refused": 0, "may_pause": bool(before.get("may_pause"))}, wiped=True)
     return {"key": key, **state(db, now)}
+
+
+def set_may_pause(db, on: bool) -> bool | None:
+    """Switch the permission to pause the queue on or off. None when there is no key: there is nothing to permit.
+    Otherwise whether this changed anything."""
+    with _lock:
+        note = db.meta(NOTE)
+        if not note:
+            return None
+        if bool(note.get("may_pause")) == bool(on):
+            return False
+        db.set_meta(NOTE, {**note, "may_pause": bool(on)}, wiped=True)
+    return True
+
+
+def may_pause(db) -> bool:
+    """Whether a request with the key in force may pause the queue now."""
+    with _lock:
+        note = db.meta(NOTE)
+    return bool(note) and bool(note.get("may_pause"))
+
+
+def reason_text(body: bytes) -> str:
+    """The reason of a request to pause, from its body: a JSON object with "reason" and nothing else. Raises Bad.
+
+    The text is the sender's. It is kept as one line of plain characters: everything that is not a letter, a
+    digit, punctuation or a space becomes a space (line ends, control and formatting characters), runs of
+    spaces become one, and it is cut to MAX_REASON characters."""
+    try:
+        sent = json.loads(body.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError, RecursionError):
+        raise Bad('Send a JSON object with one text: {"reason": "..."}.') from None
+    if not isinstance(sent, dict) or set(sent) != {"reason"} or not isinstance(sent["reason"], str):
+        raise Bad('Send a JSON object with one text: {"reason": "..."}.')
+    plain = "".join(c if unicodedata.category(c)[0] in "LNPS" or c == " " else " " for c in sent["reason"][:4 * MAX_REASON])
+    plain = " ".join(plain.split())[:MAX_REASON].strip()
+    if not plain:
+        raise Bad("Give a reason: a few words on why the queue should stand.")
+    return plain
 
 
 def turn_off(db) -> bool:
@@ -110,6 +168,12 @@ def turn_off(db) -> bool:
     return had
 
 
+def _limits() -> dict:
+    """The limits as the card's directions and the text for an agent state them, so neither can drift from the code."""
+    return {"state_every": int(STATE_EVERY), "logs_every": int(LOGS_EVERY), "pause_every": int(PAUSE_EVERY), "max_period_hours": MAX_PERIOD // 3600,
+            "max_back_days": MAX_BACK // 86400, "max_reason": MAX_REASON}
+
+
 def state(db, now: float | None = None) -> dict:
     """What the Settings card shows. Never the key, and never its hash."""
     now = now or time.time()
@@ -117,11 +181,11 @@ def state(db, now: float | None = None) -> dict:
         note = db.meta(NOTE)
         pending = _refused
     if not note:
-        return {"on": False, "lifetime_days": LIFETIME // 86400}
+        return {"on": False, "may_pause": False, "lifetime_days": LIFETIME // 86400, "limits": _limits()}
     return {"on": True, "expired": now >= note["expires"], "created": note["created"], "created_by": note.get("created_by", ""),
             "expires": note["expires"], "last_used": note.get("last_used"), "used": note.get("used", 0),
             "used_24h": sum(1 for t in note.get("recent", []) if t > now - 86400), "refused": note.get("refused", 0) + pending,
-            "lifetime_days": LIFETIME // 86400}
+            "may_pause": bool(note.get("may_pause")), "lifetime_days": LIFETIME // 86400, "limits": _limits()}
 
 
 def allowed(db, sent: str | None, now: float | None = None) -> bool:
@@ -172,13 +236,13 @@ class Limits:
 
     def __init__(self):
         self._guard = threading.Lock()
-        self._last = {PATHS[0]: 0.0, PATHS[1]: 0.0}
+        self._last = {PATHS[0]: 0.0, PATHS[1]: 0.0, PAUSE: 0.0}
         self._writing = False
 
     def enter(self, path: str, now: float | None = None) -> float | None:
         """None: go ahead. Otherwise the seconds to wait."""
         now = now or time.time()
-        every = STATE_EVERY if path == PATHS[0] else LOGS_EVERY
+        every = {PATHS[0]: STATE_EVERY, PATHS[1]: LOGS_EVERY, PAUSE: PAUSE_EVERY}[path]
         with self._guard:
             if path == PATHS[1] and self._writing:
                 return LOGS_EVERY
@@ -480,6 +544,8 @@ def summary(db, manager, sampler, since: float, now: float) -> dict:
             running.append({"job": job_id, "kind": job.get("kind"), "step": stages[job_id], "status": job.get("status"),
                             "progress": job.get("progress"), "started": job.get("started"), "paused": job_id in paused})
     low = manager.low_space or None
+    # Why the queue stands, when the app or this monitoring paused it: who, which kind and when. Never the text.
+    stands = db.meta(serious.NOTE) if settings["paused"] else None
     rows = db.finished_since(since)
     by_status = {status: 0 for status in FINISHED}
     kept: dict[str, int] = {}
@@ -510,7 +576,10 @@ def summary(db, manager, sampler, since: float, now: float) -> dict:
              "mem_used_mb": g.get("mem_used_mb"), "mem_total_mb": g.get("mem_total_mb"), "temp_c": g.get("temp_c")} for g in latest.get("gpus") or []][:4]
     return {
         "schema": 1, "version": __version__, "time": now, "started": STARTED, "since": since, "key_expires": note.get("expires"),
-        "queue": {"paused": bool(settings["paused"]), "in_schedule": bool(in_schedule(settings)), "waiting": db.waiting_counts(),
+        "may_pause": bool(note.get("may_pause")),
+        "queue": {"paused": bool(settings["paused"]),
+                  "paused_by": {"by": stands.get("by"), "kind": stands.get("kind"), "at": stands.get("at")} if stands else None,
+                  "in_schedule": bool(in_schedule(settings)), "waiting": db.waiting_counts(),
                   "order": settings["queue_order"], "finish": manager.queue_finish(settings), "preparing_update": bool(update.preparing(db)),
                   "low_space": {"low": bool(low), "free": low.get("free") if low else None, "limit": low.get("limit") if low else None},
                   "library_missing": bool(manager.missing)},
